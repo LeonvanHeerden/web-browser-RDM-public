@@ -145,7 +145,7 @@ Linux arm64 or macOS 15+ arm64 host.
 | Addons (git, AI, MCP, notify, jobs, lint…) | one Blood module per addon | later phases; several need packages that don't exist yet (MCP exists: `pkg/mcp`) |
 | Secrets at rest (`encryptValue`) | `crypto.blood` (owner decision 2026-12-28) | format-compatible port done; CLI `secret-encrypt`/`secret-decrypt`/`secret-db`; server use lands with P3 |
 | SSH CA, device trust | — | blocked: SSH CA needs an SSH package (`ssh_ca.go` imports `golang.org/x/crypto/ssh`); JIT is not ported (`jit*.go` import only the standard library); device trust needs OIDC and LDAP, which are not ported (`security_posture.go:387-389`) |
-| JIT access | `jit.go`, `jit_manage.go`, `jit_scope.go` | slices 1 to 3 done (policy, schema, requests and decisions, admin rules); slice 4 open, see the JIT section |
+| JIT access | `jit.go`, `jit_manage.go`, `jit_scope.go` | slices 1 to 4 done (policy, schema, requests and decisions, admin rules, the change guard); the gate on opening a connection and break-glass wait for an open route, see the JIT section |
 | `tools/` (test-parts, check-ui, check-links, wiki) | keep as-is (Node/shell) | no change |
 
 ## Phases
@@ -1564,7 +1564,7 @@ A malformed address text is a parse error for the caller, not an input here (Go'
   not in the repository): 31 requests on two seeded databases, 31 of 31 statuses and normalised
   bodies equal; audit rows 8 of 9 equal, the one difference is listed under "Deviations" below.
 - Index decisions made from Go's logic: an admin is exempt from the change guard only (Go's open
-  gate does not exempt admins; that gate is slice 4). Lazy expiry: a grant past `expires_at` reads as
+  gate does not exempt admins; that gate is not ported, as Blood has no open route). Lazy expiry: a grant past `expires_at` reads as
   expired on every call; there is no background loop (Blood's serve has no maintenance loop).
 
 **Slice 3 (done): the admin rule routes.** `access_rules_routes.blood`, routed in `serve.blood`:
@@ -1583,11 +1583,61 @@ Go makes (`rule_refs`).
   texts as Go for the paths they take, including the 405 and the "Bad ID" for a segment that is not
   a rule id.
 
-**Still open after slice 3.**
+**Slice 4 (done): the change guard on the connection routes (`access_gate.blood`, namespace `wrm.serve`).**
+Ported: `jitGuardChange` (jit_scope.go), `losesRule`, `answers` (the connection branch, the scope branch and
+the terms, with `grant_terms_hold` shared by both), `check`, `jitAllows` for a connection, and `jitRecordUse`
+(`access.use`, once per grant, sets `used_at`). `PUT /api/connections/{id}` runs the guard where `jit_blocks`
+ran: after the storage checks and the login-method refusals (Go's `checkAuthRefs` comes first too), and before
+the saved-secret step-up, as Go's `setConn` guard does.
+`DELETE /api/connections/{id}` runs it before the rows are removed. The guard checks each connection that loses
+a rule (a rule covered it and does not cover it after, or it gets another server; a gone connection loses every
+rule that covers it), with the state before the change, as Go does. A change that loses nothing is allowed.
+The index after the change is the index with the connection replaced: `changed_conn` takes the new address,
+protocol, jump host (the folder's when the input gives none; none when it is negative or SERIAL) and tags, and
+`with_conn` takes a deleted connection out (Go's `delete(ix.conns, id)`). Create is not gated, as in Go.
+`jit_blocks` and `CONN_JIT_NOT_PORTED` are removed: no route uses them any more.
 
-- Slice 4: the gate on the connect paths (`jitAllows`, `jitCheckReq`), the break-glass path
-  (`jitBreakGlass`, audit `access.break_glass`, alert, notice), and the per-route `jit_blocks`
-  refusals: `connections_routes.blood` keeps `jit_blocks` on every route whose gate is not yet ported.
+Break-glass is not ported as a path, and that is a change from owner decision (e). In Go the bypass is reached
+only through `jitCheckReq` on the connect paths. A break-glass account is always an administrator
+(`break_glass = 1 AND is_admin = 1`, `users.blood` `is_break_glass`), and the change guard exempts
+administrators, so the bypass has nothing to bypass on the change paths. Blood has no connect route, so the
+bypass has no path here. It lands with the open gate, with its audit `access.break_glass` (the alert for that
+row already exists in `alerts.blood`).
+
+Tests: `access_gate_test.blood` (7 tests): a covered change without a grant is refused with Go's text and
+nothing changes; an uncovered connection changes freely; a change that keeps the server needs no grant; a grant
+lets the change through, is audited once as `access.use`, and ends with its address; an administrator is not
+stopped by a rule on the administrator's own connection, and the guard is off while `jit_enabled` is off;
+a delete needs a grant and a granted delete is audited; a grant counts only from its start to its end, read at
+each check (lazy expiry); `changed_conn` takes the folder's jump, and none for a negative or SERIAL jump.
+`connections_route_test.blood`: the just-in-time test asserts that with no rule a change and a delete return
+200 (the old refusal text is gone). Full suite: 649 passed, 0 failed (642 before slice 4). Lint: 0 warnings,
+advice 7 (the origin baseline).
+
+Checked against Go with `compare_s2.py` (not in the repository): the connection phase is a fresh seed with
+rule 1 on demo-connection. 17 requests, 17 of 17 statuses and normalised bodies equal; audit rows 13 of 13
+equal in order (`connection.updated` x3, `access.request`, `access.approve`, `access.use` x2,
+`connection.deleted`). The earlier 69 requests and the step-up phase are unchanged (69 of 69; step-up 3 of 3).
+
+- Deviations of slice 4:
+  - The `jit_*` marks of a connection view are not ported (Go's `jitMarkViews`: `jit_protected`,
+    `jit_grant_expires`, the effective minutes and reason rule, `jit_break_glass`). The connection list has
+    no lock marker and no request marker for a covered connection. The comparison leaves those keys out on
+    both sides.
+  - Any BMC in the database refuses a change of a covered connection with the unported 403 (the index does
+    not read BMC addresses, `bmc_any`). The matching of a BMC is not ported, so a connection with a BMC is
+    not matched exactly; Go would read its hops.
+  - The break-glass bypass: see above.
+  - A grant's decider has no teams (teams are not read, owner question b).
+  - Grants are read on each check of a changed connection. A database error there is 503 and stops the
+    change. Go logs the error of the `access.use` write and goes on; here that write's error is a 503 too.
+  - A folder move, a folder route, an import and a share do not reach the guard: this build has none of them.
+
+**Still open after slice 4.**
+
+- The gate on opening a connection (`jitAllows` and `jitCheckReq` on the connect paths) and the break-glass
+  bypass: they wait for an open route (no connect route exists in Blood yet).
+- The connection view marks (`jitMarkViews`): see the deviations of slice 4.
 - Not ported, and not planned in these slices: the expiry loop (`jitLoop`, `jitExpireDue`), because
   Blood has no scheduler; session ending on revoke (`jitEndGrantSessions`), because Blood has no
   live-session model.
@@ -1605,10 +1655,10 @@ Go makes (`rule_refs`).
 - Approving keeps the approvers and the maximum minutes of the request as they were; the response
   is built from the old row with the new fields, as Go's response is.
 
-**Owner questions (from the JIT scoping report).** Decided by the owner, as applied in slice 2 and
-the plan above: a (admins are exempt from the change guard only), c (lazy expiry, no loop), e
-(break-glass ported, slice 4), h (per-route `jit_blocks` stays until a route's gate lands). Still
-open: b, d, f, g.
+**Owner questions (from the JIT scoping report).** Decided by the owner, as applied in slices 2 to 4: a
+(admins are exempt from the change guard only), c (lazy expiry, no loop), e (break-glass as Go has it;
+in slice 4 it has no path in Blood, see the slice 4 paragraph), h (done in slice 4: no `jit_blocks`
+remains). Still open: b, d, f, g.
 
 - a. Admins under the gate: with `jit_enabled` on, are administrators also held to a grant?
 - b. Teams as approvers: port team membership, or keep approvers administrator-only? (Membership is ported, see the teams paragraph; the choice is still open.)
@@ -1694,10 +1744,10 @@ as of 2026-12-30.
 - **Blocked:** passkeys/WebAuthn (no P-256 verifier in `blood/`), SSH CA (`ssh_ca.go`
   imports `golang.org/x/crypto/ssh`, so it needs a package) and device trust (needs OIDC and
   LDAP, not ported: `security_posture.go:387-389`).
-- **JIT access:** slices 1 to 3 are done (policy, schema, requests and decisions, admin rules);
-  slice 4 (the gate) is open, see the JIT section. Its blocker is the internal dependencies (vault, proxies, BMC,
-  teams, notification channels, live sessions, folder routes), not a package: `jit*.go` import
-  only the standard library.
+- **JIT access:** slices 1 to 4 are done (policy, schema, requests and decisions, admin rules, the change
+  guard on PUT and DELETE). The gate on opening a connection and break-glass wait for an open route; the
+  view marks wait for the connection list's JIT fields; teams, notice channels and live sessions are
+  internal dependencies, not packages: `jit*.go` import only the standard library.
 - **Alert and SIEM hooks: the local parts (S2, S3) are done; channels remain.** The rules (S1,
   `alerts.blood`), the local write path (S2: the `security.alert` rows, the in-app administrator
   notices, the failed sign-in history) and the local SIEM file (S3: the `jsonl` kind, `siem_jsonl.blood`)
