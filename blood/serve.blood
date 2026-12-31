@@ -333,6 +333,28 @@ service WrmApi {
     @http.post(path: "/api/admin/cli-resets/{id}/reject")
     @http.request(req)
     fn admin_cli_reset_reject(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    // The teams (teams_routes.blood; teams.go): the signed-in list of every team and the caller's own, and the
+    // administrator's directory: the list and the create on the collection, the update and the delete on one team.
+    @http.get(path: "/api/teams")
+    @http.request(req)
+    fn teams_list(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.get(path: "/api/admin/teams")
+    @http.request(req)
+    fn admin_teams_list(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/admin/teams")
+    @http.request(req)
+    fn admin_teams_create(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/api/admin/teams/{id}")
+    @http.request(req)
+    fn admin_teams_update(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/api/admin/teams/{id}")
+    @http.request(req)
+    fn admin_teams_delete(id: str, req: http.Request) -> http.Response fails { http.Answered }
 }
 
 // The layer reads and writes the real database, the same resolution the
@@ -1429,6 +1451,26 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
 
     fn admin_siem_test(id: str, req: http.Request) -> http.Response fails { http.Answered } {
         admin_siem_test_route(id, req)?
+    }
+
+    fn teams_list(req: http.Request) -> http.Response fails { http.Answered } {
+        teams_list_route(req)?
+    }
+
+    fn admin_teams_list(req: http.Request) -> http.Response {
+        admin_teams_list_route(req)
+    }
+
+    fn admin_teams_create(req: http.Request) -> http.Response {
+        admin_teams_create_route(req)
+    }
+
+    fn admin_teams_update(id: str, req: http.Request) -> http.Response {
+        admin_teams_update_route(id, req)
+    }
+
+    fn admin_teams_delete(id: str, req: http.Request) -> http.Response {
+        admin_teams_delete_route(id, req)
     }
 
     fn admin_cli_resets_list(req: http.Request) -> http.Response fails { http.Answered } {

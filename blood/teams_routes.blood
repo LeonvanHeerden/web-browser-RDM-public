@@ -1,0 +1,493 @@
+namespace wrm.serve
+
+// The teams (remote-manager/teams.go): GET /api/teams (apiTeamsHandler), and the administrator's directory
+// GET and POST /api/admin/teams, PUT and DELETE /api/admin/teams/{id} (apiAdminTeamsHandler). The routes are
+// declared in serve.blood; the store is teams.blood's.
+//
+// Go's order of the checks, kept. /api/teams: the sign-in (session_user: the restricted, locked and auditor
+// refusals), then the method (405 for anything but GET). /api/admin/teams: the sign-in, the administrator
+// (requireAdmin, 403 "Admin access required"), the step-up of a change (requireStepUp, under the policy
+// require_step_up, for every method but GET), then the path (the collection, or one id: "Bad ID" 400,
+// "Team not found" 404), then the method (405). A change's body is read after the step-up, and a bad body is
+// "Bad JSON" (400). A change writes its row and its audit entry: admin.team_created, admin.team_updated,
+// admin.team_deleted, with Go's details. The answers are Go's: the list {"mine","teams"} for /api/teams, the
+// team list with members and policies for the administrator, {"id","name","ok"} for a save and {"ok":true}
+// for a delete.
+//
+// The paths the router does not take (another method, a trailing slash, a second segment) are answered
+// before the router by api_catchall.blood: admin_teams_unmatched runs the same answer function as the routes,
+// on the path's rest, and teams_method_unmatched answers /api/teams with another method after the sign-in.
+//
+// Not ported (blood/PORTING.md): the live pushes of a change (revalidateShare, rolesChanged, the hub's
+// ai_policy_changed). A failed read of the teams answers 503 where Go's teamsList answers an empty list.
+
+// The fields of a create or update body (teamInput). An absent or null field is None; members is the list the
+// body names (None: the members are left as they are).
+pub struct TeamWrite {
+    name: Option<str>,
+    description: Option<str>,
+    members: Option<Vec<wrm.teams.MemberIn>>,
+}
+
+// ─── Pure helpers ────────────────────────────────────
+
+// Whether a path is the teams handler's: the collection, or anything under it (Go's mux patterns
+// /api/admin/teams and /api/admin/teams/).
+pub fn teams_handler_path(target: str) -> bool {
+    target == "/api/admin/teams" || target.starts_with("/api/admin/teams/")
+}
+
+// Whether a route takes this method and path under the teams handler: GET and POST on the collection, PUT and
+// DELETE on one id (one non-empty segment). Any other method or shape is answered by admin_teams_unmatched.
+pub fn teams_route_taken(method: http.Method, target: str) -> bool {
+    if target == "/api/admin/teams" {
+        return method is http.Method.Get || method is http.Method.Post
+    }
+    let seg = target[17..target.len()].clone()
+    if seg.len() == 0 || seg.contains("/") {
+        return false
+    }
+    method is http.Method.Put || method is http.Method.Delete
+}
+
+// The rest of an admin teams path after its prefix, without the slashes at either end (Go's
+// strings.Trim(strings.TrimPrefix(path, "/api/admin/teams"), "/")).
+pub fn teams_rest(path: str) -> str {
+    let tail = path[16..path.len()].clone()
+    let b: [u8] = tail
+    let lo: u64 = 0
+    let hi: u64 = b.len()
+    while lo < hi && b[lo] == 47u8 {
+        lo += 1
+    }
+    while hi > lo && b[hi - 1] == 47u8 {
+        hi -= 1
+    }
+    tail[lo..hi].clone()
+}
+
+// strconv.Atoi of the rest, which must be a positive id ("Bad ID" otherwise).
+pub fn team_id_of(rest: str) -> Option<i64> {
+    let parsed: Option<i64> = try { Option.Some(std.num.parse_i64(rest)?) } catch { std.Malformed | std.Overflow => Option.None }
+    match parsed {
+        .Some(n) => if n > 0i64 { .Some(n) } else { .None },
+        .None => .None,
+    }
+}
+
+// ─── Text of the answers ─────────────────────────────
+
+priv fn itext(n: i64) -> str {
+    std.text.show(n)
+}
+
+priv fn btext(b: bool) -> str {
+    if b { "true" } else { "false" }
+}
+
+priv fn join_items(parts: Vec<str>, sep: str) -> str {
+    std.text.join(parts, sep)
+}
+
+// The tables a teams route reads: the store, the accounts, the connections and the shares (the share tables
+// refer to the connections, and the team tables to the shares, so the chain is made as shares_routes.blood makes it).
+priv fn teams_schema() needs { sql.Db } fails { sql.Error } {
+    wrm.store.ensure_schema()?
+    wrm.users.ensure_schema()?
+    wrm.connections.ensure_schema()?
+    wrm.shares.ensure_schema()?
+}
+
+// ─── The body ────────────────────────────────────────
+
+// The body of a create or update (teamInput). Go's decoder: an empty body is an error (EOF), a null is an
+// empty object, a field of the wrong type is an error, and a key matches without case. Keys Go does not know
+// are read past.
+priv fn team_body(bytes: [u8]) -> Option<TeamWrite> {
+    if bytes.len() == 0 {
+        return .None
+    }
+    let root = try { std.json.Value.parse_bytes(bytes)? } catch { std.json.Bad { .. } => return .None }
+    let name: Option<str> = .None
+    let description: Option<str> = .None
+    let members: Option<Vec<wrm.teams.MemberIn>> = .None
+    let bad = false
+    match root {
+        std.json.Value.Null => {},
+        std.json.Value.Object { keys, values } => {
+            for i in 0..keys.len() {
+                let k = std.text.lower(keys[i].clone())
+                let v = values[i].clone()
+                if k == "name" || k == "description" {
+                    match v {
+                        std.json.Value.Str { value } => {
+                            if k == "name" {
+                                name = .Some(value.clone())
+                            } else {
+                                description = .Some(value.clone())
+                            }
+                        },
+                        std.json.Value.Null => {
+                            if k == "name" {
+                                name = .None
+                            } else {
+                                description = .None
+                            }
+                        },
+                        _ => { bad = true },
+                    }
+                } else if k == "members" {
+                    match v {
+                        std.json.Value.List { items } => {
+                            let list = Vec.new<wrm.teams.MemberIn>()
+                            for j in 0..items.len() {
+                                match member_of(items[j].clone()) {
+                                    .Some(m) => list.push(m),
+                                    .None => { bad = true },
+                                }
+                            }
+                            members = .Some(list)
+                        },
+                        std.json.Value.Null => { members = .None },
+                        _ => { bad = true },
+                    }
+                }
+            }
+        },
+        _ => return .None,
+    }
+    if bad {
+        return .None
+    }
+    .Some(TeamWrite { name: name, description: description, members: members })
+}
+
+// One member of the body: an object with user_id (an integer) and lead (true or false). A null element is
+// the zero member, which the store skips (user 0 does not exist), as Go does.
+priv fn member_of(v: std.json.Value) -> Option<wrm.teams.MemberIn> {
+    match v {
+        std.json.Value.Null => .Some(wrm.teams.MemberIn { user_id: 0i64, lead: false }),
+        std.json.Value.Object { keys, values } => {
+            let uid: i64 = 0i64
+            let lead = false
+            let ok = true
+            for i in 0..keys.len() {
+                let k = std.text.lower(keys[i].clone())
+                let x = values[i].clone()
+                if k == "user_id" {
+                    match x {
+                        std.json.Value.Number { value } => {
+                            let n: Option<i64> = try { Option.Some(std.num.parse_i64(value.text)?) } catch { std.Malformed | std.Overflow => Option.None }
+                            match n {
+                                .Some(q) => { uid = q },
+                                .None => { ok = false },
+                            }
+                        },
+                        std.json.Value.Null => { uid = 0i64 },
+                        _ => { ok = false },
+                    }
+                } else if k == "lead" {
+                    match x {
+                        std.json.Value.Bool { value } => { lead = value },
+                        std.json.Value.Null => { lead = false },
+                        _ => { ok = false },
+                    }
+                }
+            }
+            if ok { .Some(wrm.teams.MemberIn { user_id: uid, lead: lead }) } else { .None }
+        },
+        _ => .None,
+    }
+}
+
+// ─── Answers ─────────────────────────────────────────
+
+// GET /api/teams (apiTeamsHandler): every team's id, name and member count, and the teams of the caller.
+priv fn teams_answer(user: i64) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let items = Vec.new<str>()
+    for t in wrm.teams.list_all()? {
+        let id = itext(t.id)
+        let count = itext(t.member_count)
+        let name = jstr(t.name)
+        items.push("{\"id\":${id},\"member_count\":${count},\"name\":${name}}")
+    }
+    let mine = Vec.new<str>()
+    let my_rows = wrm.teams.teams_of_user(user)?
+    for t in my_rows {
+        let id = itext(t.id)
+        let lead = btext(t.lead == 1i64)
+        let name = jstr(t.name)
+        mine.push("{\"id\":${id},\"lead\":${lead},\"name\":${name}}")
+    }
+    let mine_text = join_items(mine, ",")
+    let all_text = join_items(items, ",")
+    let body = "{\"mine\":[${mine_text}],\"teams\":[${all_text}]}"
+    http.Response.text(200, body).with_content_type("application/json")
+}
+
+// The members of the administrator's team list (teamMembers): the user, its name, the lead flag and whether the
+// account is disabled, by user name.
+priv fn members_json(team_id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let items = Vec.new<str>()
+    for m in wrm.teams.members_of_team(team_id)? {
+        let uid = itext(m.user_id)
+        let lead = btext(m.lead == 1i64)
+        let disabled = btext(m.disabled == 1i64)
+        let user_name = jstr(m.username)
+        let display = jstr(m.display_name)
+        items.push("{\"disabled\":${disabled},\"display_name\":${display},\"lead\":${lead},\"user_id\":${uid},\"username\":${user_name}}")
+    }
+    join_items(items, ",")
+}
+
+// The administrator's list (teamsList with members and policies): each team with its members and the
+// who-policies that name it, in Go's key order.
+priv fn admin_list_answer(stored: Map<str, str>, env: Map<str, str>) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let items = Vec.new<str>()
+    for t in wrm.teams.list_all()? {
+        let members = members_json(t.id)?
+        let pols = Vec.new<str>()
+        for p in wrm.teams.policies_naming(t.name, stored, env) {
+            pols.push(jstr(p))
+        }
+        let policies = join_items(pols, ",")
+        let id = itext(t.id)
+        let count = itext(t.member_count)
+        let shares = itext(t.share_count)
+        let created = jstr(t.created_at)
+        let desc = jstr(t.description)
+        let name = jstr(t.name)
+        items.push("{\"created_at\":${created},\"description\":${desc},\"id\":${id},\"member_count\":${count},\"members\":[${members}],\"name\":${name},\"policies\":[${policies}],\"shares\":${shares}}")
+    }
+    let body = join_items(items, ",")
+    http.Response.text(200, "[${body}]").with_content_type("application/json")
+}
+
+// The answer of a save: {"id":N,"name":"...","ok":true} (Go's map, keys sorted).
+priv fn saved_answer(id: i64, name: str) -> http.Response {
+    let id_text = itext(id)
+    let name_text = jstr(name)
+    http.Response.text(200, "{\"id\":${id_text},\"name\":${name_text},\"ok\":true}").with_content_type("application/json")
+}
+
+// The audit details of a save (changes): the keys in Go's sorted order, leads and members only when the body
+// names the members, renamed_from only when the name changed.
+priv fn save_details(id: i64, res: wrm.teams.SaveResult, members_sent: bool, renamed_from: str) -> str {
+    let parts = Vec.new<str>()
+    if members_sent {
+        parts.push("\"leads\":${itext(res.leads)}")
+        parts.push("\"members\":${itext(res.members)}")
+    }
+    if renamed_from.len() > 0 {
+        parts.push("\"renamed_from\":${jstr(renamed_from)}")
+    }
+    parts.push("\"team_id\":${itext(id)}")
+    "{${join_items(parts, ",")}}"
+}
+
+// ─── The writes ──────────────────────────────────────
+
+// saveTeam (teams.go): the body, the name and its rule (the rename of a team a policy names is refused), the
+// writes in one transaction, the audit entry, and the answer. old is the stored name ("" for a create).
+priv fn save_team_answer(req: http.Request, user: i64, stored: Map<str, str>, env: Map<str, str>, id: i64, old: str) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { sql.Error } {
+    let body = match team_body(req.body_bytes()) {
+        .Some(b) => b,
+        .None => return json_error(400, ADM_BAD_JSON),
+    }
+    let name = old.clone()
+    match body.name.clone() {
+        .Some(raw) => {
+            let n = match wrm.teams.valid_name(raw) {
+                .Some(v) => v,
+                .None => return json_error(400, wrm.teams.NAME_MESSAGE),
+            }
+            if id > 0 && !wrm.teams.same_name(n, old) {
+                let pols = wrm.teams.policies_naming(old, stored, env)
+                if pols.len() > 0 {
+                    let named = join_items(pols, ", ")
+                    return json_error(409, "The team is named in the policies ${named}: change them before renaming it")
+                }
+            }
+            name = n
+        },
+        .None => {
+            if id == 0 {
+                return json_error(400, "Enter a team name")
+            }
+        },
+    }
+    let now = wrm.audit.now_rfc()
+    let members_sent = match body.members.clone() {
+        .Some(_) => true,
+        .None => false,
+    }
+    let res = wrm.teams.save(id, name, old, body.description, body.members, now)?
+    if res.duplicate {
+        return json_error(400, wrm.teams.DUPLICATE_MESSAGE)
+    }
+    let renamed_from = if name != old { old } else { "" }
+    let action = if id == 0 { "admin.team_created" } else { "admin.team_updated" }
+    let details = save_details(res.id, res, members_sent, renamed_from)
+    let ip = ip_of(req, stored, env)
+    let username = username_of(user)
+    audit_write(stored, env, ip, user, username, action, name, details)
+    saved_answer(res.id, name)
+}
+
+// DELETE /api/admin/teams/{id} (teams.go): refused while a who-policy names the team (409, the policies in
+// Go's order); otherwise the team, its members and its share links go, and the entry admin.team_deleted is
+// written with the member and share counts.
+priv fn delete_team_answer(req: http.Request, user: i64, stored: Map<str, str>, env: Map<str, str>, id: i64, name: str) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { sql.Error } {
+    let pols = wrm.teams.policies_naming(name, stored, env)
+    if pols.len() > 0 {
+        let named = join_items(pols, ", ")
+        return json_error(409, "The team is named in the policies ${named}: change them first")
+    }
+    let mem = wrm.teams.members_of_team(id)?
+    let members = mem.len().to_i64()
+    let shares = wrm.teams.share_count_of(id)?
+    wrm.teams.delete_team(id)?
+    let details = "{\"members\":${itext(members)},\"shares\":${itext(shares)},\"team_id\":${itext(id)}}"
+    let ip = ip_of(req, stored, env)
+    let username = username_of(user)
+    audit_write(stored, env, ip, user, username, "admin.team_deleted", name, details)
+    ok_answer()
+}
+
+// The administrator's teams answer (apiAdminTeamsHandler): the administrator, the step-up of a change, the
+// path's rest (the collection when empty, else one id), then the method. Go's order, kept.
+priv fn admin_teams_answer(req: http.Request, rest: str) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    let method = req.method()
+    let out = try {
+        let user = admin_user(req)?
+        teams_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        if !(method is http.Method.Get) {
+            adm_step_up(req, user, stored, env, false, "team")?
+        }
+        if rest.len() == 0 {
+            if method is http.Method.Get {
+                admin_list_answer(stored, env)?
+            } else if method is http.Method.Post {
+                save_team_answer(req, user, stored, env, 0i64, "")?
+            } else {
+                json_error(405, "Method not allowed")
+            }
+        } else {
+            let id = match team_id_of(rest) {
+                .Some(n) => n,
+                .None => return json_error(400, "Bad ID"),
+            }
+            let old = match wrm.teams.name_of(id)? {
+                .Some(n) => n,
+                .None => return json_error(404, "Team not found"),
+            }
+            if method is http.Method.Put {
+                save_team_answer(req, user, stored, env, id, old)?
+            } else if method is http.Method.Delete {
+                delete_team_answer(req, user, stored, env, id, old)?
+            } else {
+                json_error(405, "Method not allowed")
+            }
+        }
+    } catch {
+        http.Answered { answer: a } => a,
+        e => {
+            std.sys.Stdio.eprintln("teams: the database cannot be read or written; the request is answered 503")
+            json_error(503, ADM_DB_DOWN)
+        },
+    }
+    out
+}
+
+// ─── The routes ──────────────────────────────────────
+
+// GET /api/teams (apiTeamsHandler). The sign-in first (session_user); a database that cannot be read is 503.
+pub fn teams_list_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock } fails { http.Answered } {
+    let user = session_user(req)?
+    let out = try {
+        teams_schema()?
+        teams_answer(user)?
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+    }
+    out
+}
+
+// GET /api/admin/teams (apiAdminTeamsHandler, the list).
+pub fn admin_teams_list_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    admin_teams_answer(req, "")
+}
+
+// POST /api/admin/teams (apiAdminTeamsHandler, the create: saveTeam with no id).
+pub fn admin_teams_create_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    admin_teams_answer(req, "")
+}
+
+// PUT /api/admin/teams/{id} (apiAdminTeamsHandler, the update).
+pub fn admin_teams_update_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    admin_teams_answer(req, id)
+}
+
+// DELETE /api/admin/teams/{id} (apiAdminTeamsHandler, the delete).
+pub fn admin_teams_delete_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    admin_teams_answer(req, id)
+}
+
+// The answer to an admin teams path that no route takes (the handler's own answers, after the sign-in).
+pub fn admin_teams_unmatched(req: http.Request, path: str) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    admin_teams_answer(req, teams_rest(path))
+}
+
+// The answer to /api/teams with another method: the sign-in and its refusals first, then 405 (Go's requireAuth
+// and then the method check).
+pub fn teams_method_unmatched(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock } {
+    let out = try {
+        let _user = session_user(req)?
+        json_error(405, "Method not allowed")
+    } catch {
+        http.Answered { answer: a } => a,
+    }
+    out
+}
+
+// ─── Tests of the pure parts ─────────────────────────
+
+test "teams paths: the handler's paths, and the routes the router takes" {
+    assert teams_handler_path("/api/admin/teams")
+    assert teams_handler_path("/api/admin/teams/3")
+    assert !teams_handler_path("/api/admin/teamsx")
+    assert !teams_handler_path("/api/teams")
+    assert teams_route_taken(http.Method.Get, "/api/admin/teams")
+    assert teams_route_taken(http.Method.Post, "/api/admin/teams")
+    assert !teams_route_taken(http.Method.Put, "/api/admin/teams")
+    assert teams_route_taken(http.Method.Put, "/api/admin/teams/3")
+    assert teams_route_taken(http.Method.Delete, "/api/admin/teams/abc")
+    assert !teams_route_taken(http.Method.Get, "/api/admin/teams/3")
+    assert !teams_route_taken(http.Method.Delete, "/api/admin/teams/3/")
+    assert !teams_route_taken(http.Method.Put, "/api/admin/teams/")
+}
+
+test "teams paths: the rest is the id part, without slashes at either end" {
+    assert teams_rest("/api/admin/teams") == ""
+    assert teams_rest("/api/admin/teams/") == ""
+    assert teams_rest("/api/admin/teams/3/") == "3"
+    assert teams_rest("/api/admin/teams/3/x") == "3/x"
+}
+
+// The id of a rest, or 0 when it is not an id (for the tests).
+priv fn id_or_zero(rest: str) -> i64 {
+    match team_id_of(rest) {
+        .Some(n) => n,
+        .None => 0i64,
+    }
+}
+
+test "teams ids: a positive number, as strconv.Atoi reads it" {
+    assert id_or_zero("3") == 3i64
+    assert id_or_zero("0") == 0i64
+    assert id_or_zero("-2") == 0i64
+    assert id_or_zero("abc") == 0i64
+    assert id_or_zero("") == 0i64
+}

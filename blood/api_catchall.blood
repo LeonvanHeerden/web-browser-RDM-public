@@ -12,8 +12,9 @@ namespace wrm.serve
 //      Go's mux also redirects a bare subtree path (/api/mcp) to its slash form; this build does not, because
 //      it cannot tell which bare paths Go routes itself (blood/PORTING.md).
 //
-// The CSRF rule (securityMiddleware) runs before this, in static_ui.blood, and the SIEM handler's own paths
-// are answered by admin_siem_unmatched (its administrator check is the handler's, not the mux's).
+// The CSRF rule (securityMiddleware) runs before this, in static_ui.blood, and the SIEM and teams handlers' own
+// paths are answered by admin_siem_unmatched and admin_teams_unmatched (their administrator checks are the
+// handlers', not the mux's); /api/teams with another method is answered by teams_method_unmatched.
 //
 // What this does not copy: the handlers of Go's subtrees answer an unknown sub-path with their own statuses
 // (a "Not found", a "Bad ID", an administrator's 403), and the routes this build does not port are answered by
@@ -124,9 +125,9 @@ priv fn sign_in_refusal(req: http.Request, path: str) -> Option<http.Response> n
     out
 }
 
-// The answer to a request under /api/ after the CSRF rule: the gate, the mux's cleaning redirect, the SIEM
-// handler's paths, then the router. Go's order; each step names its rule above.
-pub fn api_answer(mut req: http.Request, target: str) -> http.Response needs { http.App, sql.Db, std.sys.Env, std.sys.Clock } {
+// The answer to a request under /api/ after the CSRF rule: the gate, the mux's cleaning redirect, the SIEM and
+// teams handlers' paths, then the router. Go's order; each step names its rule above.
+pub fn api_answer(mut req: http.Request, target: str) -> http.Response needs { http.App, sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
     let path = decode_api_path(target)
     let method = req.method()
     match sign_in_refusal(req, path) {
@@ -138,6 +139,12 @@ pub fn api_answer(mut req: http.Request, target: str) -> http.Response needs { h
             }
             if siem_handler_path(path) && !siem_route_taken(method, path) {
                 return admin_siem_unmatched(req)
+            }
+            if teams_handler_path(path) && !teams_route_taken(method, path) {
+                return admin_teams_unmatched(req, path)
+            }
+            if path == "/api/teams" && !(method is http.Method.Get) {
+                return teams_method_unmatched(req)
             }
             // The router's own answer to a request it does not take: 404 for no route, 405 for a route
             // with another method. None when a route takes the request, which the router then answers.
