@@ -1,0 +1,207 @@
+namespace wrm.serve
+
+// The route tests of the SIEM destinations, the jsonl kind (admin_siem_routes.blood): the list, the create
+// with its audit entry and the export of that entry, the refusals (a syslog kind, an unknown kind, a row of
+// another kind), the update, the delete, the names and paths, the sign-in and CSRF order, and the step-up.
+// Accounts and sessions come from admin_settings_route_test.blood (adm_accounts) and serve.blood's helpers.
+// Invented names only: demo-root, demo-user, demo-jsonl, 192.0.2.10. Each test is a fresh in-memory database
+// and an in-memory file system, so the first destination has id 1.
+
+// The accounts, and the audit log's table (the start of the binary creates it; a test database has none).
+priv fn siem_accounts() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    wrm.audit.ensure_schema()?
+    adm_accounts()?
+}
+
+priv fn siem_get(token: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(http.TestReq.get("/api/admin/siem"), token))
+}
+
+priv fn siem_post(token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/admin/siem")), token).body_json(body))
+}
+
+priv fn siem_put(token: str, id: i64, body: str) -> http.TestRes needs { http.App } {
+    let path = "/api/admin/siem/${std.text.show(id)}"
+    http.call_req(with_cookie(csrf_req(http.TestReq.put(path)), token).body_json(body))
+}
+
+priv fn siem_delete(token: str, id: i64) -> http.TestRes needs { http.App } {
+    let path = "/api/admin/siem/${std.text.show(id)}"
+    http.call_req(with_cookie(csrf_req(http.TestReq.delete(path)), token))
+}
+
+// A destination in the in-memory file system's folder, created by the administrator's route.
+priv fn make_jsonl(name: str) -> http.TestRes needs { http.App } {
+    siem_post("tok-demo-root", "{\"name\":\"${name}\",\"kind\":\"jsonl\",\"url\":\"/var/log/wrm/audit.jsonl\",\"config\":{}}")
+}
+
+priv fn siem_rows(name: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM siem_destinations WHERE name = $name".scalar<i64>()?
+}
+
+test "siem admin: the list answers the administrator with no destinations, in Go's shape" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        siem_accounts()?
+        let res = siem_get("tok-demo-root")
+        assert res.status == 200
+        let body = res.body_text()?
+        assert body.starts_with("{\"alerts\":[],\"destinations\":[],\"hostname\":\"")
+        assert body.ends_with("\",\"kinds\":[\"syslog\",\"jsonl\",\"splunk\",\"elastic\",\"sentinel\",\"http\"]}")
+    }
+}
+
+test "siem admin: a jsonl destination is created, listed, and its creation is audited and exported" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        siem_accounts()?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        let created = make_jsonl("demo-jsonl")
+        assert created.status == 200
+        assert (created.body_text()?) == "{\"id\":1}"
+        // the audit entry: the admin's name, and the details with their keys sorted
+        assert (adm_last_details("siem.destination_created")?) == "{\"enabled\":true,\"kind\":\"jsonl\",\"siem_id\":1,\"start_from\":\"now\"}"
+        assert adm_count("siem.destination_created", "demo-jsonl")? == 1
+        let who = sql"SELECT username FROM audit_log WHERE action = 'siem.destination_created' ORDER BY id DESC LIMIT 1".scalar<str>()?
+        assert who == "demo-root"
+        // the list: Go's keys in sorted order, and the new entry is waiting for no one (it was exported)
+        let body = siem_get("tok-demo-root").body_text()?
+        assert body.contains("\"destinations\":[{\"config\":{},\"created_at\":\"")
+        assert body.contains("\"enabled\":true,\"failed\":0,\"has_secret\":false,\"id\":1,\"kind\":\"jsonl\",\"last_error\":\"\",\"last_error_at\":\"\",\"last_ok_at\":\"")
+        assert body.contains("\"name\":\"demo-jsonl\",\"sent\":1,\"state\":\"ok\",\"url\":\"/var/log/wrm/audit.jsonl\",\"waiting\":0}]")
+        // the export wrote the creation entry, as the jsonl line Go writes
+        let text = std.sys.Fs.read_text("/var/log/wrm/audit.jsonl")?
+        assert text.contains("\"action\":\"siem.destination_created\"")
+        assert text.ends_with("\n")
+    }
+}
+
+test "siem admin: a syslog destination is refused, an unknown kind gets Go's text, and nothing is stored" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        siem_accounts()?
+        let syslog = siem_post("tok-demo-root", "{\"name\":\"demo-syslog\",\"kind\":\"syslog\",\"url\":\"192.0.2.10:6514\"}")
+        assert syslog.status == 400
+        assert (syslog.body_text()?).starts_with("{\"error\":\"kind \\\"syslog\\\" sends the audit entries off this machine")
+        let unknown = siem_post("tok-demo-root", "{\"name\":\"demo-ftp\",\"kind\":\"ftp\",\"url\":\"/var/log/wrm/audit.ftp\"}")
+        assert unknown.status == 400
+        assert (unknown.body_text()?) == "{\"error\":\"unknown kind: use syslog, jsonl, splunk, elastic, sentinel or http\"}"
+        let unnamed = siem_post("tok-demo-root", "{\"kind\":\"jsonl\",\"url\":\"/var/log/wrm/audit.jsonl\"}")
+        assert (unnamed.body_text()?) == "{\"error\":\"enter a name, for example Splunk\"}"
+        assert (siem_get("tok-demo-root").body_text()?).contains("\"destinations\":[]")
+        assert siem_rows("demo-syslog")? == 0
+        assert adm_count("siem.destination_created", "demo-syslog")? == 0
+    }
+}
+
+test "siem admin: an update keeps the fields the body does not send, and is audited" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        siem_accounts()?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        assert make_jsonl("demo-jsonl").status == 200
+        let upd = siem_put("tok-demo-root", 1i64, "{\"enabled\":false}")
+        assert upd.status == 200
+        assert (upd.body_text()?) == "{\"ok\":true}"
+        assert (adm_last_details("siem.destination_updated")?) == "{\"enabled\":false,\"kind\":\"jsonl\",\"siem_id\":1}"
+        let body = siem_get("tok-demo-root").body_text()?
+        assert body.contains("\"enabled\":false,\"failed\":0,\"has_secret\":false,\"id\":1,\"kind\":\"jsonl\"")
+        assert body.contains("\"state\":\"off\",\"url\":\"/var/log/wrm/audit.jsonl\"")
+        // a relative path is refused, and the stored one stays
+        let rel = siem_put("tok-demo-root", 1i64, "{\"url\":\"audit.jsonl\"}")
+        assert rel.status == 400
+        assert (rel.body_text()?) == "{\"error\":\"enter an absolute file path, for example /var/log/wrm/audit.jsonl\"}"
+        assert (siem_get("tok-demo-root").body_text()?).contains("\"url\":\"/var/log/wrm/audit.jsonl\"")
+        // the actions replace the config, and the cursor stays where it was
+        let acts = siem_put("tok-demo-root", 1i64, "{\"config\":{\"actions\":[\"auth.\"]}}")
+        assert acts.status == 200
+        assert (siem_get("tok-demo-root").body_text()?).contains("\"config\":{\"actions\":[\"auth.\"]}")
+    }
+}
+
+test "siem admin: a delete removes the row and is audited, and a second delete is not found" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        siem_accounts()?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        assert make_jsonl("demo-jsonl").status == 200
+        let del = siem_delete("tok-demo-root", 1i64)
+        assert del.status == 200
+        assert (del.body_text()?) == "{\"ok\":true}"
+        assert (adm_last_details("siem.destination_deleted")?) == "{\"kind\":\"jsonl\",\"siem_id\":1}"
+        assert adm_count("siem.destination_deleted", "demo-jsonl")? == 1
+        assert siem_rows("demo-jsonl")? == 0
+        assert (siem_get("tok-demo-root").body_text()?).contains("\"destinations\":[]")
+        let again = siem_delete("tok-demo-root", 1i64)
+        assert again.status == 404
+        assert (again.body_text()?) == "{\"error\":\"Not found\"}"
+        let odd = siem_put("tok-demo-root", 0i64, "{}")
+        assert odd.status == 404
+    }
+}
+
+test "siem admin: a row of another kind is refused by update and delete, and stays" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        siem_accounts()?
+        wrm.store.ensure_schema()?
+        let _ = sql"INSERT INTO siem_destinations (name, kind, url, enabled, cursor) VALUES ('demo-syslog', 'syslog', '192.0.2.10:6514', 1, 0)".exec()?
+        let sid = sql"SELECT id FROM siem_destinations WHERE name = 'demo-syslog'".scalar<i64>()?
+        let put = siem_put("tok-demo-root", sid, "{\"enabled\":false}")
+        assert put.status == 400
+        assert (put.body_text()?).contains("sends the audit entries off this machine")
+        let del = siem_delete("tok-demo-root", sid)
+        assert del.status == 400
+        assert siem_rows("demo-syslog")? == 1
+        assert (siem_get("tok-demo-root").body_text()?).contains("\"destinations\":[]")
+    }
+}
+
+test "siem admin: the name is unique without regard to case, and the path must be absolute and named" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        siem_accounts()?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        assert make_jsonl("demo-jsonl").status == 200
+        let dup = make_jsonl("DEMO-JSONL")
+        assert dup.status == 400
+        assert (dup.body_text()?) == "{\"error\":\"a destination with this name already exists\"}"
+        let name_only = siem_post("tok-demo-root", "{\"name\":\"demo-other\",\"kind\":\"jsonl\",\"url\":\"/var/log/wrm/audit.txt\"}")
+        assert (name_only.body_text()?) == "{\"error\":\"the file name must end in .jsonl, .json or .log\"}"
+        assert siem_rows("demo-other")? == 0
+    }
+}
+
+test "siem admin: a body that is not JSON is Bad JSON, and a missing session or a non-administrator is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        siem_accounts()?
+        let bad = siem_post("tok-demo-root", "not json")
+        assert bad.status == 400
+        assert (bad.body_text()?) == "{\"error\":\"Bad JSON\"}"
+        // the sign-in and the administrator come before the body
+        let plain = siem_get("tok-demo-user")
+        assert plain.status == 403
+        assert (plain.body_text()?) == "{\"error\":\"Admin access required\"}"
+        let plain_post = siem_post("tok-demo-user", "{\"name\":\"demo-jsonl\",\"kind\":\"jsonl\",\"url\":\"/var/log/wrm/audit.jsonl\"}")
+        assert plain_post.status == 403
+        let bare = http.call_req(http.TestReq.get("/api/admin/siem"))
+        assert bare.status == 401
+        assert (bare.body_text()?) == "{\"error\":\"Unauthorized\"}"
+        // a write with the header but no session is 401, and a write without the header is the CSRF answer
+        let bare_post = http.call_req(csrf_req(http.TestReq.post("/api/admin/siem")).body_json("{\"name\":\"demo-jsonl\",\"kind\":\"jsonl\",\"url\":\"/var/log/wrm/audit.jsonl\"}"))
+        assert bare_post.status == 401
+        let no_header = http.call_req(http.TestReq.post("/api/admin/siem").body_json("{\"name\":\"demo-jsonl\"}"))
+        assert no_header.status == 403
+        assert (no_header.body_text()?).contains("CSRF protection")
+        assert siem_rows("demo-jsonl")? == 0
+    }
+}
+
+test "siem admin: with the step-up policy on, a stale session gets Go's answer and nothing is stored" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        siem_accounts()?
+        let root = sql"SELECT id FROM users WHERE username = 'demo-root'".scalar<i64>()?
+        adm_stale_session(root, "tok-stale")?
+        let _ = wrm.store.save("require_step_up", "1")?
+        let stale = siem_post("tok-stale", "{\"name\":\"demo-jsonl\",\"kind\":\"jsonl\",\"url\":\"/var/log/wrm/audit.jsonl\"}")
+        assert stale.status == 403
+        let body = stale.body_text()?
+        assert body.contains("\"action\":\"siem.destination\"")
+        assert body.contains("\"step_up\":true")
+        assert siem_rows("demo-jsonl")? == 0
+    }
+}

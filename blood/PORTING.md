@@ -892,25 +892,23 @@ with it: a write that the export cannot make is logged and recorded.
 Boundary (owner decision (1), below): every other kind is off-machine (syslog, splunk, elastic,
 sentinel, http). `create` refuses them with the reason, and nothing is stored (no silent acceptance);
 the pass reads only the rows of kind `jsonl`, so no row of another kind is written to, and no request
-leaves the machine. Not ported: the admin route (`/api/admin/siem`, Go's `apiAdminSIEMHandler`: it
-validates every kind, the secrets and the syslog TLS settings, so it is not a small slice). `create`
-is therefore private until that route is ported, and the route will answer 400 for a refused kind and
-write `siem.destination_created` as Go does. Until then, destinations come from SQL (the tests) or from
-the Go binary. Also not ported: the status (`siemJSON`: the waiting count and the state), the test
-event, `siem.destination_updated`, and `siem.entries_skipped`. Go reports the last one only for an
+leaves the machine. The admin route for this kind is ported (the paragraph after the concurrency check below). Not ported:
+the off-machine kinds, with their validation (the secrets, the syslog TLS settings), and the test event
+(`POST /api/admin/siem/{id}/test`). `siem.entries_skipped` is not ported either: Go reports it only for an
 entry a destination refuses, and a jsonl write refuses none.
 
 Deviations: (1) no backoff: Go waits 10 s to 5 min between the tries of a failing destination (in
 memory); here the next stored entry is the next try, and each failure is also written to the program
-log (Go only records it); (2) no lock around the pass: it runs on the request that stored the entry,
-so two requests that store at the same moment could export the same lines. Blood's `http.serve` has
-not been checked for concurrent handlers; this must be checked before requests run on worker threads
-(the audit queue's lock does not cover the pass); (3) `observer.version` is this build's name, not
-Go's AppVersion; (4) a path that ends in a slash is refused (Go cleans it and accepts it); (5) the
-identity tables are read when both tables of a pair exist (Go reads them and gets the same result), and
-there is no one-minute cache; (6) a failed write is recorded as the refusal's reason, or as "the lines
-could not be written to <path>" (Go includes the OS error text). Apart from (3), a line has the same bytes
-as Go's for the same entry.
+log (Go only records it); (2) no lock around the pass: it runs on the request that stored the entry.
+That is safe in this build, because every request runs on one thread (the check below); a lock is
+needed before requests run on worker threads (the audit queue's lock does not cover the pass); (3) the
+pass runs inside the write that stored the entry, while Go's dispatcher is a goroutine woken by
+`siemNotify`, so Go's counts can lag a moment behind the write (the comparison waited for it before it
+read the counts); (4) `observer.version` is this build's name, not Go's AppVersion; (5) a path that ends
+in a slash is refused (Go cleans it and accepts it); (6) the identity tables are read when both tables of
+a pair exist (Go reads them and gets the same result), and there is no one-minute cache; (7) a failed
+write is recorded as the refusal's reason, or as "the lines could not be written to <path>" (Go includes
+the OS error text). Apart from (4), a line has the same bytes as Go's for the same entry.
 
 Go comparison (2026-12-31): a Go driver outside the repository (`siem-jsonl-scripts/gocopy`, a copy of
 remote-manager with a test that sets up the Go database, inserts the users and the identities, builds
@@ -936,6 +934,78 @@ and a row of that kind never written to; a disabled destination skipped; the tab
 ensure; the number and detail rules (the 'f' and 'e' forms, sorted keys, out-of-range numbers); two route
 tests: a login writes its entry to the jsonl file, and a failed export does not fail the login (the entry
 is kept and the failure recorded).
+
+**S3 check: do request handlers run concurrently? No, in this build (no code change).** The export pass
+has no lock, so the question was whether two requests can run it at once. Evidence, from the source of the
+Blood http package this build compiles (the cache entry `f5ffc6d8…`) and the signatures in the Blood skill
+(`pkg.sig`), not from a runtime test:
+- `fn http.serve(port: u16) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError,
+  RouteConflict }`; `main.blood` calls it with the port only (`server/app_service.blood:845`).
+- `serve_with` runs `serve_router_on` (`app_service.blood:797`), which opens one `Reactor`, or the io_uring
+  loop of `serve_router_uring_core` (`server/uring_reactor.blood:1724`), and dispatches each ready connection
+  in that loop (`r.dispatch_service_sockets(t, router, cur)`). The reactor's doc: "one thread serving many
+  connections" (`server/reactor.blood`, line 1).
+- A route runs inside that dispatch: `response_service_dispatch` calls `dispatch(router, mut req)` and the
+  answer is written before the loop takes the next connection (`server/app_service.blood:343-352`).
+- Worker threads come only from `http.WorkerLane` (`server/worker.blood`): routes marked `BodyPlan.Worker`,
+  and only when a `WorkerLane` is provided around `BoundServer.run` or `serve_exchange`. `WorkerLane.None` is
+  the default; `serve.blood` declares no worker route, `main.blood` provides no `WorkerLane`, and
+  `serve_sharded_until` (the multi-shard server) is not called.
+- In Blood's own code `std.tasks.PoolTasks` appears only in a test (`login_limit.blood`).
+
+So the pass and the audit queue never overlap in this build. A lock is needed before any route runs on a
+worker thread (a `WorkerLane`, a `PoolTasks` fork or a shard). It would be a `std.sync.Shared` with
+`new_mutex`, as `audit_queue.blood` holds its state, and it must cover the cursor read and the write. Gap: no
+two requests were sent to a running build at once; the result rests on the source above.
+
+**P4, S3 admin route: `/api/admin/siem`, kind `jsonl` only (`admin_siem_routes.blood`, `siem_jsonl.blood`).**
+Ported the list, the create, the update and the delete of Go's `apiAdminSIEMHandler` for the jsonl kind. The
+routes are `GET` and `POST /api/admin/siem` and `PUT` and `DELETE /api/admin/siem/{id}`, declared in
+`serve.blood`. The answers are Go's: the list `{"alerts", "destinations", "hostname", "kinds"}`, each
+destination with its keys in Go's order (`state` and `waiting` computed as Go does, the stored `config` as
+written); a create `{"id":N}`; an update and a delete `{"ok":true}`; Go's texts for a missing name, an
+unknown kind, a path that is not absolute or not named, a duplicate name, the count of twenty, and Bad JSON.
+The checks run in Go's order: the CSRF rule, the administrator, the row (404 "Not found"), the body, the
+step-up (`require_step_up`), the name, the kind, the path, the count and the name's uniqueness. The audit
+entries are Go's: `siem.destination_created` (`enabled`, `kind`, `siem_id`, `start_from`),
+`siem.destination_updated` (`enabled`, `kind`, `siem_id`) and `siem.destination_deleted` (`kind`,
+`siem_id`), with the administrator's name. A create writes its entry after the row, so the export pass
+sends that entry to the new destination too, as Go does.
+
+Refusals: every kind but jsonl. An off-machine kind in a create or update gets 400 with the reason of
+`siem_jsonl.refused_kind`; a row of another kind, found by id in a shared database, is refused by PUT and
+DELETE with the same reason and left out of the list. Go has no refusal for an off-machine kind (it accepts
+and stores it), so that text is this build's own; the unknown-kind text is Go's.
+
+Go comparison (2026-12-31): the same 25 requests against Go's binary (built from this branch's
+`remote-manager`) and this build, each on a fresh database with the administrator signed in (invented names,
+scratch folders under /tmp; scripts `siem-admin-scripts`, outside the repository). All 25 answers have the
+same status and body, with timestamps and the scratch folder normalised. The six `siem.*` audit rows (action,
+target, details, user name) and the destination rows (id, name, kind, url, config, enabled, cursor, sent,
+failed, last error, and whether `created_by` is set) are the same. The script waits after each write before
+it reads the counts, since Go's export runs in a goroutine (deviation (3) above). The one difference is the
+syslog request: Go stores a disabled syslog destination (200 `{"id":1}`); this build refuses it (400) and
+stores nothing, the boundary of owner decision (1).
+
+Not ported (open): the off-machine kinds; the test event (`POST /api/admin/siem/{id}/test`, whose route is not
+declared, so the router answers it); `siem.entries_skipped`. A request to a path or method that Go's handler
+does not take under `/api/admin/siem` gets this router's 404 or 405 before the administrator check, where Go
+answers 401 or 403 first.
+
+Deviations: a secret in the body is read and not stored (a jsonl write takes none); the stored config keeps
+only the actions (Go also keeps the other fields of `siemConfig`, which a jsonl write never reads, and its
+list would show them); the list has no `retry_at` (no backoff is kept); a failed read of the destinations or
+the alerts is logged and listed as empty (Go is silent); a delete whose write fails answers 503 where Go
+answers ok after ignoring its error; the body's keys are matched exactly (Go matches them without regard to
+case); a body longer than 128 KiB is Bad JSON (Go's `LimitReader` cuts it); the list shows the jsonl rows only
+(Go shows every kind); a detail that is a number or a boolean is not read as text (Go's `detStr` reads it;
+the alert details hold only text); the answers have no trailing newline, as in the rest of this port.
+
+Tests: `admin_siem_route_test.blood` (9 route tests: the empty list, the create with its audit entry and its
+export, the syslog and unknown-kind refusals, the update, the delete, a row of another kind, the names and
+paths, the sign-in and CSRF order, the step-up); `admin_siem_routes.blood` (4 pure: the body, the kinds, the
+actions, the detail text); `siem_jsonl.blood` (1 pure: the state and the stored config). The suite: 579 passed
+(565 before, plus these 14).
 
 **P2, bookmarks (`bookmarks.blood`, `bookmarks_routes.blood`).** Ported the owner's bookmarks
 (bookmarks.go): the table as Go creates it, the rules of validateBookmark (path, control characters,
@@ -1268,9 +1338,10 @@ as of 2026-12-30.
   notices, the failed sign-in history) and the local SIEM file (S3: the `jsonl` kind, `siem_jsonl.blood`)
   are done and local-only. Still open, exactly: (a) channel delivery: the notification subscriptions and
   their dispatcher (`notify_subscriptions`, `notify_pending`) and the Slack, Discord and webhook channels;
-  (b) mail (`mailObserve`); (c) the off-machine SIEM kinds (syslog, splunk, elastic, sentinel, http) and
-  the admin route that creates destinations (`/api/admin/siem`), which also carries the 400 for a refused
-  kind; `siem.entries_skipped` comes with the off-machine kinds; (d) the leader forwarding of a failed
+  (b) mail (`mailObserve`); (c) the off-machine SIEM kinds (syslog, splunk, elastic, sentinel, http): their
+  validation, their delivery, the test event and `siem.entries_skipped`. The admin route for the jsonl kind
+  is ported (`admin_siem_routes.blood`); it refuses the other kinds with 400, so their create and update
+  wait for owner decision (1); (d) the leader forwarding of a failed
   sign-in (cluster state). Also open, not one of the four: the CLI reset alert (`alert_cli_reset`). It is
   blocked on the CLI reset path, which Blood does not have: Go's `-reset-password` flag (`main.go`),
   `resetPasswordCLIWith` and the stopped-server check (`cli_reset.go`, `serverRunning`), the

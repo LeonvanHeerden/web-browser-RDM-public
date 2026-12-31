@@ -211,7 +211,7 @@ test "a file under the limit is not rotated" {
 
 // A destination to create, through create (the fields in the order of DestSpec).
 priv fn make_dest(name: str, kind: str, path: str, config: str, enabled: bool, start_all: bool) -> i64 needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, SiemError } {
-    create(DestSpec { name: name.clone(), kind: kind.clone(), path: path.clone(), config: config.clone(), enabled: enabled, start_all: start_all })?
+    create(DestSpec { name: name.clone(), kind: kind.clone(), path: path.clone(), config: config.clone(), enabled: enabled, start_all: start_all, by: 0i64 })?
 }
 
 // The export pass and the destinations: the table, the cursor and the failure record.
