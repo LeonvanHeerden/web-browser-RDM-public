@@ -19,7 +19,11 @@ namespace wrm.audit_queue
 //    disk, and it ends with the process: Go's last chance at exit (finishPendingWrites) is
 //    not ported, since Blood has no stop hook here. Each entry is in the program log at
 //    once (the AUDIT line, written by the caller), as in Go.
-//  - No alert or SIEM hook runs for a stored entry (alerts.go, siem.go are not ported).
+//  - Every stored entry goes through the alert rules (alerts.blood observe, Go's alertObserve),
+//    under the same lock, in the order it was stored. The alerts it raises are handed back by
+//    keep, and the caller writes them after the lock is released (a security.alert row goes
+//    through this queue too). The alert memory (the failed sign-in history and the dedupe
+//    keys) lives in the same state. SIEM export is not ported (siem.go).
 //
 // The decisions are pure (the functions at the top, tested without a database). The state is
 // one value, QueueState, in a Shared<Mutex<...>> that the service AuditQueue holds for the
@@ -115,10 +119,12 @@ priv struct QueueState {
     lost: i64,
     wait_ns: u64,
     next_at: u64,
+    alerts: wrm.alerts.AlertMemory,
+    raised: Vec<wrm.alerts.Raised>,
 }
 
 priv fn new_state() -> QueueState {
-    QueueState { items: Map.new<u64, Pending>(), first: 0, next: 0, since: "", stored: 0, lost: 0, wait_ns: WAIT_FIRST_NS, next_at: 0 }
+    QueueState { items: Map.new<u64, Pending>(), first: 0, next: 0, since: "", stored: 0, lost: 0, wait_ns: WAIT_FIRST_NS, next_at: 0, alerts: wrm.alerts.new_memory(), raised: Vec.new<wrm.alerts.Raised>() }
 }
 
 priv fn queued(s: QueueState) -> u64 {
@@ -133,6 +139,22 @@ priv fn push(mut s: QueueState, move p: Pending) {
 priv fn pop_head(mut s: QueueState) {
     let _ = s.items.remove(s.first)
     s.first += 1
+}
+
+// An entry is stored: the alert rules look at it (alertObserve), and the alerts it raises wait
+// in the state for the call that stored it to hand them on.
+priv fn observed(mut s: QueueState, e: wrm.audit.AuditEntry, sets: wrm.alerts.AlertSettings, now_ns: i64) {
+    let raised = wrm.alerts.observe(mut s.alerts, e, sets, now_ns)
+    for r in raised {
+        s.raised.push(r.clone())
+    }
+}
+
+// The alerts raised since the last hand-over, in order. The state keeps none of them.
+priv fn take_raised(mut s: QueueState) -> Vec<wrm.alerts.Raised> {
+    let out = s.raised.clone()
+    s.raised = Vec.new<wrm.alerts.Raised>()
+    out
 }
 
 // ─── Writes ──────────────────────────────────────────
@@ -173,7 +195,7 @@ priv fn takes_other_writes() -> bool needs { sql.Db, std.sys.Stdio } {
 // order as long as the database takes them (no wait between two entries that are written).
 // A failed try of the head ends the drain until its wait has run out. When the queue is
 // empty, the log line of Go is written, and the lost entries are reported.
-priv fn drain(mut s: QueueState, key: [u8], key_ok: bool) needs { sql.Db, std.sys.Clock, std.sys.Stdio, wrm.audit_mark_memory.AuditMarkMemory } {
+priv fn drain(mut s: QueueState, key: [u8], key_ok: bool, sets: wrm.alerts.AlertSettings, now_ns: i64) needs { sql.Db, std.sys.Clock, std.sys.Stdio, wrm.audit_mark_memory.AuditMarkMemory } {
     if !due(std.sys.Clock.now(), s.next_at) {
         return
     }
@@ -182,6 +204,7 @@ priv fn drain(mut s: QueueState, key: [u8], key_ok: bool) needs { sql.Db, std.sy
             return
         }
         if attempt(head.e, key, key_ok) {
+            observed(mut s, head.e, sets, now_ns)
             pop_head(mut s)
             s.stored += 1
             s.wait_ns = WAIT_FIRST_NS
@@ -211,20 +234,21 @@ priv fn drain(mut s: QueueState, key: [u8], key_ok: bool) needs { sql.Db, std.sy
     s.stored = 0
     s.lost = 0
     if lost > 0 {
-        keep_in(mut s, move lost_entry(lost, since), key, key_ok)
+        keep_in(mut s, move lost_entry(lost, since), key, key_ok, sets, now_ns)
     }
 }
 
 // keepWrite: an entry is written now when nothing waits and the database takes it; otherwise
 // it waits behind the others (after they were tried, if their wait has run out), or it is
 // lost when the queue is full.
-priv fn keep_in(mut s: QueueState, move e: wrm.audit.AuditEntry, key: [u8], key_ok: bool) needs { sql.Db, std.sys.Clock, std.sys.Stdio, wrm.audit_mark_memory.AuditMarkMemory } {
+priv fn keep_in(mut s: QueueState, move e: wrm.audit.AuditEntry, key: [u8], key_ok: bool, sets: wrm.alerts.AlertSettings, now_ns: i64) needs { sql.Db, std.sys.Clock, std.sys.Stdio, wrm.audit_mark_memory.AuditMarkMemory } {
     if queued(s) > 0 {
-        drain(mut s, key, key_ok)
+        drain(mut s, key, key_ok, sets, now_ns)
     }
     match place(queued(s), QUEUE_MAX) {
         .Direct => {
             if attempt(e, key, key_ok) {
+                observed(mut s, e, sets, now_ns)
                 return
             }
             std.sys.Stdio.eprintln("Audit entry ${e.action} cannot be stored now. WRM keeps it in memory and tries again.")
@@ -246,10 +270,12 @@ priv fn keep_in(mut s: QueueState, move e: wrm.audit.AuditEntry, key: [u8], key_
 // ─── The service ─────────────────────────────────────
 
 // keep never fails: a write the database refuses waits, or is lost and reported, and the
-// caller goes on. waiting is the number of entries that wait now; lost_now is what was lost
-// since the database last refused a write (reported when the queue empties).
+// caller goes on. sets and now_ns are the alert settings and the time the rules use for the
+// entries this call stores. It returns the alerts those entries raised, in order, for the caller
+// to write. waiting is the number of entries that wait now; lost_now is what was lost since the
+// database last refused a write (reported when the queue empties).
 service AuditQueue {
-    fn keep(move e: wrm.audit.AuditEntry, key: Vec<u8>, key_ok: bool)
+    fn keep(move e: wrm.audit.AuditEntry, key: Vec<u8>, key_ok: bool, sets: wrm.alerts.AlertSettings, now_ns: i64) -> Vec<wrm.alerts.Raised>
     fn waiting() -> u64
     fn lost_now() -> i64
 }
@@ -259,8 +285,11 @@ service AuditQueue {
 layer AuditQueue.Memory: AuditQueue needs { sql.Db, std.sys.Clock, std.sys.Stdio, wrm.audit_mark_memory.AuditMarkMemory } {
     let state: std.sync.Shared<std.sync.Mutex<QueueState>> = std.sync.Shared.new_mutex(new_state())
 
-    fn keep(move e: wrm.audit.AuditEntry, key: Vec<u8>, key_ok: bool) {
-        std.sync.Shared.with_mutex(state, |s| keep_in(mut s, move e, key.view_of(), key_ok))
+    fn keep(move e: wrm.audit.AuditEntry, key: Vec<u8>, key_ok: bool, sets: wrm.alerts.AlertSettings, now_ns: i64) -> Vec<wrm.alerts.Raised> {
+        std.sync.Shared.with_mutex(state, |s| {
+            keep_in(mut s, move e, key.view_of(), key_ok, sets, now_ns)
+            take_raised(mut s)
+        })
     }
 
     fn waiting() -> u64 {

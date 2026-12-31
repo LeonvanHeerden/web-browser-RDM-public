@@ -497,9 +497,9 @@ locks it); ten right passwords each followed by a wrong code (the tenth wrong co
 account, the eleventh password is refused); a wrong code and then a right code; a recovery code.
 The HTTP statuses agree at every step (401, 429, 200), and the audit rows agree in action,
 target, details, user name, address, user id and order. The one difference is Go's
-`security.alert` rows (`failed_signins`, 2 in each lock scenario): Blood writes none, because
-the alert hooks are not ported (listed above). The Go check is a scratch script outside the
-repository.
+`security.alert` rows (`failed_signins`, 2 in each lock scenario): Blood wrote none at that time,
+because the alert hooks were not ported; slice S2 writes them (see the S2 paragraph below). The Go
+check is a scratch script outside the repository.
 
 Tests (already in the suite): `audit_route_test.blood` (the unknown-name lock, and the second
 step's wrong-code, lock and recovery entries) and `two_factor_route_test.blood` (the right code
@@ -514,8 +514,8 @@ written, and why: the channel part of `notifyUser` (`notify_subscriptions`, `not
 the dispatcher, the notifications addon of P4, so a subscribed channel gets no message here); the
 live `events_changed` push (no hub); and the `security.alert` row that Go's alerts.go writes for a
 break-glass sign-in (rule `break_glass`, setting `alert_break_glass`, default on). That row goes to
-the audit log and the SIEM, and tells no administrator (`notify` is false), so it belongs to the
-alert hook above. The `local_login` count is Go's `localLoginLimited`: the enabled rows of
+the audit log and the SIEM, and tells no administrator (`notify` is false). Since slice S2 the row is
+written (see the S2 paragraph below); its SIEM copy is not sent yet (the alert hooks). The `local_login` count is Go's `localLoginLimited`: the enabled rows of
 `oidc_providers` plus the enabled rows of `ldap_directories`, read on each request, with a limit
 only under `break_glass`. Deviation: a table that is missing counts no provider for that table, where Go
 would answer 503. Go's initDB creates both tables, so a database Go made always has them; a database
@@ -524,8 +524,8 @@ only Blood made can lack them. The register, login and auth-config answers use t
 A side-by-side run with the Go binary (`demo-*` accounts, the same seeded rows, one database each, both
 made by the Go binary's start-up so they have Go's tables) matched on the sign-in answers, the notices (title,
 body, recipient, language and order), the `local_login_limited` flag, the limited sign-in and
-registration answers with their texts and audit entries, and the user count. The one difference is the
-Go `security.alert` rows listed above. Tests: the notice in `audit_route_test.blood` (both languages,
+registration answers with their texts and audit entries, and the user count. The one difference was the
+Go `security.alert` rows listed above, which slice S2 writes. Tests: the notice in `audit_route_test.blood` (both languages,
 the disabled administrator left out) and the count (an enabled OIDC or LDAP provider limits, a
 disabled one does not, a missing table counts as none, and only `break_glass` limits).
 
@@ -822,6 +822,52 @@ is lower-cased with Blood's `std.text.lower` (Go's `strings.ToLower`); the calle
 the clock value of a claimed dedupe key. Tests: 25 rule and decision tests (one per rule, each setting
 off, the guard, the failed-sign-in threshold and window on a fake clock, hourly and daily dedupe, the
 break-glass notice).
+
+**P4, security alert rules, slice S2: the write path raises the alerts (`audit_queue.blood`, `alerts.blood`, `serve.blood`, `break_glass.blood`).**
+The local part of the hooks. Every stored audit entry goes through the rules (`alerts.blood`
+`observe`, Go's alertObserve and alertCheck) under the audit queue's lock, in the order the entries
+are stored: a row written at once, a row that waited and is written late, and the security.audit_lost
+row all count. The queue hands back the alerts the entries raised, and the route's `audit_write`
+writes each one after the lock is released: a `security.alert` row (user `system`, no address, the
+rule as target, Go's details with the keys sorted: rule, summary, summary_hr, source_action, user,
+ip, target). It is an ordinary audit write, so it is chained and waits in the queue when the database
+refuses it. When the rule says notify, each active administrator gets the in-app event
+(`security.alert`, `wrm.break_glass.tell_admins`) with Go's title and body in the recipient's
+language. The failed sign-in history and the dedupe keys live in the queue's state, per process, as
+Go's alertFailures does (the pruning above 10000 keys included). The settings are read on each write,
+from the stored settings and the environment. The guard is the `security.alert` prefix only, so the
+alert rows never feed themselves, and `security.audit_lost` and `security.audit_broken` are rules, as
+in Go.
+
+Not sent, by the owner's decision (1) below: no channel of `notifyUser` (the notification subscriptions
+and their dispatcher), no mail, no SIEM copy, no webhook. Not ported: the leader forwarding of a
+failed sign-in (no cluster in Blood) and the CLI reset alert (`alert_cli_reset`). Deviations:
+(1) the rows are written by the request that stored the entry, not by a background worker, so the
+timing differs from Go; the order in the log is the same in the comparison below; (2) an in-app notice
+that the database refuses is passed over, as Go ignores the errors of `notifyUser`; the row itself is
+queued; (3) a whole number in the details prints as Go's float64 does (from 1e6 in the exponent form,
+`1e+06`); a number with a fraction keeps its JSON text, since WRM writes no fractions into its audit
+details.
+
+Go comparison (2026-12-31; Go built from origin/main b836ea6 and the Blood build of the same tree;
+empty seeded databases, one per scenario; the same requests from 127.0.0.1): (a) ten wrong passwords for
+one account, two more, then a right one: the account lock at the tenth, two `security.alert` rows
+(address, then account) at the tenth and none after, the in-app notices to the three administrators in
+both languages; (b) ten unknown names from one address: one address alert; (c) a break-glass account
+signs in twice and an ordinary account signs in: a `break_glass` row after each break-glass sign-in and
+no notice; (d) the first administrator's registration: no alert in either. The audit rows agree in
+action, user name, user id, address, target, details and order; the in-app notices agree in event,
+title, body, recipient and read state. A new administrator's alert cannot be compared: Blood has no
+route yet that writes an `admin.*` account entry, so that rule is covered by its tests only. The Go
+check is a scratch script outside the repository.
+
+Tests: `alerts.blood` (the details of a JSON object as detStr reads them, the number text, the settings
+and their stored values, the failed sign-ins per key on a fake clock with one alert per window, the
+guard, the break-glass row with no notice, a disabled rule, a deduplicated claim, the pruning);
+`audit_route_test.blood` (a burst from one address writes one row with Go's details; a break-glass
+sign-in writes its row, no notice, and the row is not checked again; `alert_break_glass` off writes no
+row; a row the database refuses waits in the queue and the next audit write after the wait writes it,
+and the chain verifies). The two break-glass count tests now count their `security.alert` rows.
 
 **P2, bookmarks (`bookmarks.blood`, `bookmarks_routes.blood`).** Ported the owner's bookmarks
 (bookmarks.go): the table as Go creates it, the rules of validateBookmark (path, control characters,
@@ -1125,15 +1171,20 @@ as of 2026-12-30.
   and Enterprise levels, and self-signed HTTPS (which needs TLS).
 - **TLS and HTTPS enforcement.** `require_https` and `hsts`. `pkg/tls` is unaudited.
 - **No packages yet:** passkeys/WebAuthn, SSH CA, JIT access and device trust.
-- **Alert and SIEM hooks: slices S2-S6.** S1 (the rules, texts and dedupe, `alerts.blood`) is done
-  and local-only. Still open: raising the alert (the `security.alert` row and the administrators'
-  notices, which need the notices and SIEM tables), mail, the SIEM export and the leader forwarding of
-  failed sign-ins. S4 (the outbound slices: mail, SIEM and HTTP): the guard's decision layer is
-  available (`egress.blood`, the egress guard section above); its dialer, HTTP transport and redirect
-  rule are still missing, and nothing is wired. Blockers, from the scoping: (1) owner decision on
-  which external channels are allowed (mail, SIEM destinations, webhooks); (2) SMTP password crypto: the mail password is a stored secret,
-  and its encryption waits for the crypto decision (the crypto review standing rule applies); (3) the
-  first slice is local-only, so nothing in S2-S6 may send anything before the owner decides (1).
+- **Alert and SIEM hooks: the local part (S2) is done; channels remain.** The rules (S1,
+  `alerts.blood`) and the local write path (S2: the `security.alert` rows, the in-app administrator
+  notices, the failed sign-in history) are done and local-only. Still open, exactly:
+  (a) channel delivery: the notification subscriptions and their dispatcher (`notify_subscriptions`,
+  `notify_pending`) and the Slack, Discord and webhook channels; (b) mail (`mailObserve`); (c) the SIEM
+  export of the entries and of `siem.entries_skipped`; (d) the leader forwarding of a failed sign-in
+  (cluster state). Also open, not one of the four: the CLI reset alert (`alert_cli_reset`).
+  Blockers, from the scoping: (1) owner decision on which external channels are allowed (mail, SIEM
+  destinations, webhooks); (2) SMTP password crypto: the mail password is a stored secret, and its
+  encryption waits for the crypto decision (the crypto review standing rule applies); (3) nothing in
+  (a) to (d) may send anything before the owner decides (1).
+  The outbound slices (mail, SIEM, HTTP) also need the egress guard: its decision layer is
+  available (`egress.blood`, the egress guard section above); its dialer, HTTP transport and
+  redirect rule are still missing, and nothing is wired.
 - **Platforms.** Every `TODO(platform)` target in the OS support table. Linux is the
   only target for now.
 

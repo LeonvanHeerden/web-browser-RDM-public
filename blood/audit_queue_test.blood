@@ -36,8 +36,14 @@ priv fn allow() needs { sql.Db } fails { sql.Error } {
     let _ = sql"DROP TRIGGER IF EXISTS demo_refuse".exec()?
 }
 
+// The alert settings and the time a queued write is checked with (the defaults; the queue tests
+// count writes and losses, and the alerts they raise are not the point here).
+priv fn q_sets() -> wrm.alerts.AlertSettings {
+    wrm.alerts.settings_of(Map.new<str, str>(), Map.new<str, str>())
+}
+
 priv fn queue_keep(action: str) needs { wrm.audit_queue.AuditQueue } {
-    wrm.audit_queue.AuditQueue.keep(q_entry(action), q_key(), true)
+    let _ = wrm.audit_queue.AuditQueue.keep(q_entry(action), q_key(), true, q_sets(), 0i64)
 }
 
 priv fn waiting() -> u64 needs { wrm.audit_queue.AuditQueue } {
@@ -138,7 +144,7 @@ test "audit queue: the queue is bounded; what does not fit is lost and counted" 
 test "audit queue: an entry that cannot be signed waits, and is stored when the key can be read" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         queue_keep("demo.seed")
-        wrm.audit_queue.AuditQueue.keep(q_entry("demo.nokey"), q_key(), false)
+        let _ = wrm.audit_queue.AuditQueue.keep(q_entry("demo.nokey"), q_key(), false, q_sets(), 0i64)
         assert waiting() == 1
         assert q_log()? == "demo.seed"
         // the next write has the key: the head goes first, then the new entry

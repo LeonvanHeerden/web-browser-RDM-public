@@ -321,10 +321,12 @@ test "audit: local sign-in is refused with Go's reason while local_login is brea
         assert reg.status == 403
         assert (reg.body_text()?).contains("organisation's directory")
         assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'auth.register'".scalar<i64>()? == 0
-        // the rows: auth.login (free), auth.login_failed (refused), auth.login and auth.break_glass_login (boss)
+        // the rows: auth.login (free), auth.login_failed (refused), auth.login and auth.break_glass_login (boss),
+        // and the security.alert row of the break-glass sign-in (alert_break_glass, on by default)
+        assert audit_count("security.alert", "system", "", "break_glass", "{\"ip\":\"127.0.0.1\",\"rule\":\"break_glass\",\"source_action\":\"auth.break_glass_login\",\"summary\":\"Break-glass administrator demo-boss signed in from 127.0.0.1\",\"summary_hr\":\"Break-glass administrator demo-boss prijavio se s adrese 127.0.0.1\",\"target\":\"demo-boss\",\"user\":\"demo-boss\"}")? == 1
         let v = verify_chain(audit_data_key().view_of())?
         assert v.ok
-        assert v.checked == 4
+        assert v.checked == 5
     }
 }
 
@@ -375,9 +377,12 @@ test "audit: a break-glass sign-in writes auth.break_glass_login and keeps a not
         assert notice_count("demo-hr-admin", "Prijava break-glass administratora", "Break-glass račun demo-boss prijavio se s adrese 127.0.0.1.")? == 1
         // nobody else: the signing-in account, the disabled administrator and the ordinary user get none
         assert sql"SELECT COUNT(*) FROM user_events".scalar<i64>()? == 4
+        // each sign-in also raised its security.alert row (break_glass: no notice, so no event above)
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'security.alert' AND target = 'break_glass'".scalar<i64>()? == 2
+        assert sql"SELECT COUNT(*) FROM user_events WHERE event = 'security.alert'".scalar<i64>()? == 0
         let v = verify_chain(audit_data_key().view_of())?
         assert v.ok
-        assert v.checked == 4
+        assert v.checked == 6
     }
 }
 
@@ -646,5 +651,92 @@ test "audit csv: the export is capped at 100000 rows, newest first" {
         assert !body.contains("\n5,2026-12-30T11:00:00Z,")
         let det = "{\"rows\":100000}"
         assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'admin.audit_export' AND details = $det".scalar<i64>()? == 1
+    }
+}
+
+// ─── The security alerts of the write path (alerts.go, slice S2) ─────────
+
+// The refusal of one alert row: a trigger that the database answers with an error (the same
+// shape as audit_queue_test.blood's refusal).
+priv fn refuse_alerts() needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    sql.exec_script("CREATE TRIGGER IF NOT EXISTS demo_refuse_alerts BEFORE INSERT ON audit_log WHEN NEW.action = 'security.alert' BEGIN SELECT RAISE(ABORT, 'demo refusal'); END")?
+}
+
+priv fn allow_alerts() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DROP TRIGGER IF EXISTS demo_refuse_alerts".exec()?
+}
+
+test "alerts: a burst of failed sign-ins from one address writes one security.alert row, with Go's details" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let _ = seed_account("demo-user", 0, 0, 0)?
+        // ten failed sign-ins from one address, each under another name: the address key reaches
+        // alert_failed_signins (10) once, and no account key does
+        for i in 0..10i64 {
+            let res = http.call_req(sign_in_req("{\"username\":\"demo-ghost-${i}\",\"password\":\"wrong\"}"))
+            assert res.status == 401
+        }
+        assert audit_count("security.alert", "system", "", "failed_signins", "{\"ip\":\"127.0.0.1\",\"rule\":\"failed_signins\",\"source_action\":\"auth.login_failed\",\"summary\":\"10 failed sign-ins within 10 minutes for the address 127.0.0.1\",\"summary_hr\":\"10 neuspjelih prijava unutar 10 minuta za adresu 127.0.0.1\",\"target\":\"\",\"user\":\"demo-ghost-9\"}")? == 1
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'security.alert'".scalar<i64>()? == 1
+        // the alert follows the entry that raised it: the tenth sign-in, then its alert
+        assert sql"SELECT MAX(id) FROM audit_log WHERE action = 'auth.login_failed'".scalar<i64>()? < sql"SELECT MAX(id) FROM audit_log WHERE action = 'security.alert'".scalar<i64>()?
+        let v = verify_chain(audit_data_key().view_of())?
+        assert v.ok
+        assert v.checked == 11
+    }
+}
+
+test "alerts: a break-glass sign-in writes its security.alert row, and no notice; the row is not checked again" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let _ = seed_account("demo-boss", 1, 1, 0)?
+        let _ = seed_account("demo-admin", 1, 0, 0)?
+        let res = http.call_req(sign_in_req("{\"username\":\"demo-boss\",\"password\":\"hunter2\"}"))
+        assert res.status == 200
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'security.alert'".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'security.alert' AND username = 'system' AND user_id IS NULL".scalar<i64>()? == 1
+        // notify is false for this rule: the administrators get no event for it
+        assert sql"SELECT COUNT(*) FROM user_events WHERE event = 'security.alert'".scalar<i64>()? == 0
+        assert wrm.audit_queue.AuditQueue.waiting() == 0
+        let v = verify_chain(audit_data_key().view_of())?
+        assert v.ok
+        assert v.checked == 3
+    }
+}
+
+test "alerts: with alert_break_glass off the sign-in is audited and no security.alert row is written" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let _ = seed_account("demo-boss", 1, 1, 0)?
+        wrm.store.ensure_schema()?
+        let _ = wrm.store.save("alert_break_glass", "0")?
+        let res = http.call_req(sign_in_req("{\"username\":\"demo-boss\",\"password\":\"hunter2\"}"))
+        assert res.status == 200
+        assert audit_count("auth.break_glass_login", "demo-boss", "127.0.0.1", "demo-boss", "{\"ip\":\"127.0.0.1\"}")? == 1
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'security.alert'".scalar<i64>()? == 0
+    }
+}
+
+test "alerts: a security.alert row the database refuses waits in the queue, and is written by the next audit write" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
+        audit_put_key()?
+        let _ = seed_account("demo-boss", 1, 1, 0)?
+        refuse_alerts()?
+        let res = http.call_req(sign_in_req("{\"username\":\"demo-boss\",\"password\":\"hunter2\"}"))
+        assert res.status == 200
+        // the sign-in is stored; its alert is not, and waits in memory, not lost
+        assert audit_count("auth.break_glass_login", "demo-boss", "127.0.0.1", "demo-boss", "{\"ip\":\"127.0.0.1\"}")? == 1
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'security.alert'".scalar<i64>()? == 0
+        assert wrm.audit_queue.AuditQueue.waiting() == 1
+        // the database takes it again: after the queue's wait, the next sign-in writes the waiting alert first
+        allow_alerts()?
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        let again = http.call_req(sign_in_req("{\"username\":\"demo-boss\",\"password\":\"hunter2\"}"))
+        assert again.status == 200
+        assert wrm.audit_queue.AuditQueue.waiting() == 0
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'security.alert' AND target = 'break_glass'".scalar<i64>()? == 2
+        let v = verify_chain(audit_data_key().view_of())?
+        assert v.ok
     }
 }

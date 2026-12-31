@@ -368,12 +368,12 @@ priv fn audit_wanted(action: str, stored: Map<str, str>, env: Map<str, str>) -> 
     action.starts_with("security.") || action.starts_with("admin.") || wrm.settings.setting_bool("audit_enabled", stored, env)
 }
 
-priv fn audit_write(stored: Map<str, str>, env: Map<str, str>, ip: str, user_id: i64, username: str, action: str, target: str, details: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+priv fn audit_write(stored: Map<str, str>, env: Map<str, str>, ip: str, user_id: i64, username: str, action: str, target: str, details: str) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
     audit_write_ref(stored, env, ip, username, user_id, action, target, details, 0i64)
 }
 
 // audit_write with the connection the entry is about (auditLogRef's ConnID; 0 for none).
-priv fn audit_write_ref(stored: Map<str, str>, env: Map<str, str>, ip: str, username: str, user_id: i64, action: str, target: str, details: str, conn_id: i64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+priv fn audit_write_ref(stored: Map<str, str>, env: Map<str, str>, ip: str, username: str, user_id: i64, action: str, target: str, details: str, conn_id: i64) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
     if !audit_wanted(action, stored, env) {
         return
     }
@@ -390,7 +390,27 @@ priv fn audit_write_ref(stored: Map<str, str>, env: Map<str, str>, ip: str, user
             (Vec.new<u8>(), false)
         }
     }
-    wrm.audit_queue.AuditQueue.keep(move e, key, key_ok)
+    // The alert rules look at the entry once it is stored (alertObserve); the alerts it raises
+    // are written after the queue's lock is released, as the rows of their own audit write.
+    let sets = wrm.alerts.settings_of(stored, env)
+    let now_ns = std.sys.Clock.wall().ns
+    let raised = wrm.audit_queue.AuditQueue.keep(move e, key, key_ok, sets, now_ns)
+    write_alerts(stored, env, raised, now_ns)
+}
+
+// The alerts an entry raised (alerts.go raiseAlert): a security.alert row for each, from the
+// system user with no address and the rule as target, through the same audit write. Then the
+// notice to every active administrator when the rule says notify: the in-app list only, since
+// no channel is sent in this build (blood/PORTING.md, Alert and SIEM hooks). A security.alert
+// entry raises nothing, so the rows do not feed themselves. The notice's failures are passed over
+// inside tell_admins, as Go ignores them; the row itself is queued, never lost.
+priv fn write_alerts(stored: Map<str, str>, env: Map<str, str>, raised: Vec<wrm.alerts.Raised>, now_ns: i64) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    for r in raised {
+        audit_write(stored, env, "", 0i64, "system", "security.alert", r.rule, r.details)
+        if r.notify {
+            wrm.break_glass.tell_admins(0i64, "security.alert", ("Security alert", r.summary.clone()), ("Sigurnosna uzbuna", r.summary_hr.clone()), std.time.Timestamp { ns: now_ns })
+        }
+    }
 }
 
 // The name an entry carries for a user id (Go's auditLog reads the users table): "" when the

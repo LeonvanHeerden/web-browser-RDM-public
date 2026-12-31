@@ -1,10 +1,11 @@
 namespace wrm.alerts
 
 // Blood port of the pure rule logic of remote-manager/alerts.go: alertCheck, the rules it
-// calls, and the failed sign-in count (alertFailedSignIn). Slice S1 of the alert and SIEM
+// calls, and the failed sign-in count (alertFailedSignIn). Slices S1 and S2 of the alert and SIEM
 // hooks (blood/PORTING.md, P4 alerts). This file is decisions and texts only: no database,
-// no file, no network, no notification. The caller (a later slice) reads the settings and the
-// history, passes them in with a clock value, and stores what comes back.
+// no file, no network, no notification. The caller (audit_queue.blood, on each stored entry)
+// reads the settings, passes them in with a clock value, keeps the history, and writes what
+// comes back.
 //
 // Ported:
 //   - the guard of alertObserve: an entry whose action starts with "security.alert" is never
@@ -20,11 +21,15 @@ namespace wrm.alerts
 //   - the hourly and daily dedupe (alertOnceIn), over an injected clock value.
 //   - the texts in English and Croatian, as alerts.go and recording_failed.go write them.
 //
-// Not ported here (later slices, S2-S6): raising the alert (the security.alert audit row and
-// the notice to administrators: needs the audit writer, the notices table and notifyUser),
-// mailObserve, the cluster forwarding of a failed sign-in to the leader, the SIEM export, and
-// cli_reset (its alert is raised by the CLI path, not by alertCheck). The pruning of the
-// failure table at 10000 keys is state, not a decision, and is left to the caller.
+// Slice S2 (the local part) adds observe: the entry of one stored audit row goes through the
+// rules with the history the caller keeps in AlertMemory, and comes back as the security.alert
+// rows to write (Raised). The caller writes them through the audit write, after the entry is
+// stored, and sends the in-app notice when notify is set. The memory lives with the audit queue
+// (audit_queue.blood), which holds it under its own mutex.
+//
+// Not ported (later slices): mailObserve, the cluster forwarding of a failed sign-in to the
+// leader, the SIEM export, and cli_reset (its alert is raised by the CLI path, not by
+// alertCheck). No channel of a notice is sent here (blood/PORTING.md, Alert and SIEM hooks).
 //
 // Detail values arrive as text, as detStr gives them: a string as it is, a bool as "true" or
 // "false", a number as Go's fmt.Sprint writes it, and "" when the key is missing.
@@ -362,6 +367,194 @@ priv fn audit_turned_off(e: AlertEntry) -> bool {
     false
 }
 
+// ─── The hook (slice S2): one stored entry through the rules ─────────
+
+// The history alertCheck keeps (alertFailures): the hits of each failed sign-in key, and the time
+// each key was last claimed (failed sign-in alerts and the dedupe keys share one map, as in Go).
+pub struct AlertMemory {
+    hits: Map<str, Vec<i64>>,
+    fired: Map<str, i64>,
+}
+
+// An alert to write: the security.alert row (rule is its target) and its details as Go's
+// json.Marshal writes them, the texts for the notice, and whether administrators are told.
+pub struct Raised {
+    rule: str,
+    summary: str,
+    summary_hr: str,
+    notify: bool,
+    details: str,
+}
+
+// The fresh history of a process: no failed sign-ins and no claimed key.
+pub fn new_memory() -> AlertMemory {
+    AlertMemory { hits: Map.new<str, Vec<i64>>(), fired: Map.new<str, i64>() }
+}
+
+// The settings the rules read, from the stored settings and the environment (settingBool and
+// settingInt in alerts.go).
+pub fn settings_of(stored: Map<str, str>, env: Map<str, str>) -> AlertSettings {
+    AlertSettings {
+        failed_limit: wrm.settings.setting_int("alert_failed_signins", stored, env),
+        failed_minutes: wrm.settings.setting_int("alert_failed_signins_minutes", stored, env),
+        break_glass: wrm.settings.setting_bool("alert_break_glass", stored, env),
+        new_admin: wrm.settings.setting_bool("alert_new_admin", stored, env),
+        secret_reveal: wrm.settings.setting_bool("alert_secret_reveal", stored, env),
+        ai_full_access: wrm.settings.setting_bool("alert_ai_full_access", stored, env),
+        audit_off: wrm.settings.setting_bool("alert_audit_off", stored, env),
+    }
+}
+
+// The details of an entry as alertObserve reads them: a JSON object's keys with detStr's values.
+// Text that is not a JSON object gives no details, as Go's Unmarshal of it is ignored.
+pub fn details_of(det: str) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    if det.len() == 0u64 || det.byte(0u64) != 123u8 {
+        return out
+    }
+    let root = try { std.json.Value.parse(det)? } catch { std.json.Bad { .. } => return out }
+    match root {
+        std.json.Value.Object { keys, values } => {
+            for i in 0..keys.len() {
+                out.insert(std.buf.get(keys, i).clone(), detail_text(std.buf.get(values, i).clone()))
+            }
+        },
+        _ => {},
+    }
+    out
+}
+
+// detStr for one JSON value: a string as it is, a bool as true or false, a number as Go's
+// fmt.Sprint of a float64. Other values (null, arrays, objects) give "".
+priv fn detail_text(v: std.json.Value) -> str {
+    match v {
+        std.json.Value.Str { value } => value.clone(),
+        std.json.Value.Bool { value } => if value { "true" } else { "false" },
+        std.json.Value.Number { value } => number_text(value.text),
+        _ => "",
+    }
+}
+
+// fmt.Sprint of a float64 from a whole number: below 1e6 the digits; from 1e6 on, %v's shortest
+// exponent form (1000000 is "1e+06", 1234567 is "1.234567e+06"). A number that is not a whole
+// number keeps its JSON text: WRM writes no fractions into its audit details.
+priv fn number_text(text: str) -> str {
+    let n = try { std.num.parse_i64(text)? } catch { std.Malformed | std.Overflow => return text.clone() }
+    if n > -1000000i64 && n < 1000000i64 {
+        return std.text.show(n)
+    }
+    let mag = if n < 0i64 { 0i64 - n } else { n }
+    let sig = std.text.show(strip_zeros(mag))
+    let e = decimal_exponent(mag, 1i64, 0i64)
+    let out = Vec.new<u8>()
+    if n < 0i64 {
+        out.push(45u8)
+    }
+    out.push(sig.byte(0u64))
+    if sig.len() > 1u64 {
+        out.push(46u8)
+        for i in 1..sig.len() {
+            out.push(sig.byte(i))
+        }
+    }
+    out.push(101u8)
+    out.push(43u8)
+    // Go's exponent has at least two digits: 1e+06
+    if e < 10i64 {
+        out.push(48u8)
+    }
+    let es = std.text.show(e)
+    for i in 0..es.len() {
+        out.push(es.byte(i))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+// The magnitude without its trailing decimal zeros (1000000 is 1).
+priv fn strip_zeros(m: i64) -> i64 {
+    if m % 10i64 == 0i64 && m > 0i64 { strip_zeros(m / 10i64) } else { m }
+}
+
+// The decimal exponent of a positive magnitude: p is 10^e, and the result is the e with m / 10^e
+// below ten.
+priv fn decimal_exponent(m: i64, p: i64, e: i64) -> i64 {
+    if m / p >= 10i64 { decimal_exponent(m, p * 10i64, e + 1i64) } else { e }
+}
+
+// Drops the failure history of the keys that have no hit left in the window, once there are more
+// than 10000 keys (alertFailedSignIn's cleanup).
+priv fn prune_hits(hits: Map<str, Vec<i64>>, now_ns: i64, window_ns: i64) -> Map<str, Vec<i64>> {
+    let keep = Map.new<str, Vec<i64>>()
+    for (k, v) in hits.entries() {
+        if v.len() > 0u64 && now_ns - v[v.len() - 1u64] <= window_ns {
+            keep.insert(k.clone(), v.clone())
+        }
+    }
+    keep
+}
+
+// One alert as a security.alert row: alertCheck's raiseAlert writes the source action, user,
+// address and target with the rule and its texts, keys in Go's sorted order.
+priv fn raised_of(a: Alert, e: AlertEntry) -> Raised {
+    let rule_q = wrm.audit.json_str(a.rule)
+    let sum_q = wrm.audit.json_str(a.summary)
+    let hr_q = wrm.audit.json_str(a.summary_hr)
+    let src_q = wrm.audit.json_str(e.action)
+    let user_q = wrm.audit.json_str(e.username)
+    let ip_q = wrm.audit.json_str(e.ip)
+    let target_q = wrm.audit.json_str(e.target)
+    let details = "{\"ip\":${ip_q},\"rule\":${rule_q},\"source_action\":${src_q},\"summary\":${sum_q},\"summary_hr\":${hr_q},\"target\":${target_q},\"user\":${user_q}}"
+    Raised { rule: a.rule.clone(), summary: a.summary.clone(), summary_hr: a.summary_hr.clone(), notify: a.notify, details: details }
+}
+
+// The failed sign-in count of one entry (alertFailedSignIn): each key is counted in order, and
+// an alert for it is raised when it fires. Nothing is counted while the limit is 0 or less.
+priv fn failed_sign_in(mut mem: AlertMemory, e: AlertEntry, s: AlertSettings, now_ns: i64) -> Vec<Raised> {
+    let out: Vec<Raised> = []
+    if s.failed_limit <= 0i64 {
+        return out
+    }
+    for k in failed_keys(e) {
+        let window_hits = mem.hits.lookup(k.key.clone()) ?? Vec.new<i64>()
+        let last = mem.fired.lookup(k.key.clone())
+        let step = failed_step(window_hits, s.failed_limit, s.failed_minutes, now_ns, last)
+        mem.hits.insert(k.key.clone(), step.hits)
+        if step.fires {
+            mem.fired.insert(k.key.clone(), now_ns)
+            out.push(raised_of(failed_alert(k, step.count, s.failed_minutes), e))
+        }
+        if mem.hits.len() > 10000u64 {
+            mem.hits = prune_hits(mem.hits, now_ns, s.failed_minutes * MINUTE_NS)
+        }
+    }
+    out
+}
+
+// observe: alertObserve and alertCheck for one entry that was stored. The alert's own entries are
+// not checked; a failed sign-in is counted; any other entry is matched by the rules, and a
+// deduplicated alert claims its key at once, as alertOnceIn does. mem is the history the caller
+// keeps, updated in place. The alerts come back in Go's order.
+pub fn observe(mut mem: AlertMemory, e: wrm.audit.AuditEntry, s: AlertSettings, now_ns: i64) -> Vec<Raised> {
+    let out: Vec<Raised> = []
+    if !is_checked(e.action) {
+        return out
+    }
+    let ae = AlertEntry { action: e.action.clone(), username: e.username.clone(), ip: e.ip.clone(), target: e.target.clone(), details: details_of(e.details) }
+    if is_failed_signin(e.action) {
+        return failed_sign_in(mut mem, ae, s, now_ns)
+    }
+    match decide(ae, s, now_ns, mem.fired) {
+        .Some(a) => {
+            if a.dedupe_key != "" {
+                mem.fired.insert(a.dedupe_key.clone(), now_ns)
+            }
+            out.push(raised_of(a, ae))
+            out
+        },
+        .None => out,
+    }
+}
+
 // ─── Tests ───────────────────────────────────────────
 
 // 2026-01-01T00:00:00Z in nanoseconds: the fake clock's start.
@@ -685,4 +878,158 @@ test "decide: a rule with no dedupe passes at once, and an entry that matches no
     let seen = Map.new<str, i64>()
     assert decide(ev("credential.revealed", Map.new<str, str>()), all_on(), base, seen) is .Some(_)
     assert decide(ev("auth.login", Map.new<str, str>()), all_on(), base, seen) is .None
+}
+
+// ─── Tests of the hook (slice S2) ────────────────────
+
+// A stored audit entry as the queue passes it to the rules.
+priv fn stored_entry(action: str, who: (str, str), target: str, details: str) -> wrm.audit.AuditEntry {
+    let (username, ip) = who
+    wrm.audit.AuditEntry { ts: "2026-01-02T03:04:05Z", user_id: 0i64, username: username.clone(), ip: ip.clone(), action: action.clone(), target: target.clone(), details: details.clone(), conn_id: 0i64, session_id: 0i64 }
+}
+
+// The settings with nothing stored: the defaults of settings.go.
+priv fn default_settings() -> AlertSettings {
+    settings_of(Map.new<str, str>(), Map.new<str, str>())
+}
+
+priv fn has_key(m: Map<str, Vec<i64>>, k: str) -> bool {
+    match m.lookup(k) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+test "details: a JSON object gives detStr's text per key; other values and other text give none" {
+    let d = details_of("{\"a\":\"x\",\"b\":true,\"c\":false,\"n\":3,\"m\":1000000,\"z\":null,\"o\":{\"k\":\"v\"},\"l\":[1]}")
+    assert det(d, "a") == "x"
+    assert det(d, "b") == "true"
+    assert det(d, "c") == "false"
+    assert det(d, "n") == "3"
+    assert det(d, "m") == "1e+06"
+    assert det(d, "z") == ""
+    assert det(d, "o") == ""
+    assert det(d, "l") == ""
+    assert det(d, "missing") == ""
+    assert det(details_of("not json"), "a") == ""
+    assert det(details_of("[\"a\"]"), "a") == ""
+    assert det(details_of(""), "a") == ""
+}
+
+test "detail numbers: whole numbers print as Go's fmt.Sprint of a float64, fractions keep their text" {
+    assert number_text("3") == "3"
+    assert number_text("999999") == "999999"
+    assert number_text("1000000") == "1e+06"
+    assert number_text("1234567") == "1.234567e+06"
+    assert number_text("12000000") == "1.2e+07"
+    assert number_text("-2000000") == "-2e+06"
+    assert number_text("2.5") == "2.5"
+}
+
+test "settings_of: the defaults are Go's, and a stored value or a 0 turns a rule off" {
+    let s = default_settings()
+    assert s.failed_limit == 10i64
+    assert s.failed_minutes == 10i64
+    assert s.break_glass && s.new_admin && s.secret_reveal && s.ai_full_access && s.audit_off
+    let stored = Map.new<str, str>()
+    stored.insert("alert_break_glass", "0")
+    stored.insert("alert_failed_signins", "0")
+    let t = settings_of(stored, Map.new<str, str>())
+    assert !t.break_glass
+    assert t.failed_limit == 0i64
+    assert t.new_admin
+}
+
+test "observe: a failed sign-in is counted per key; the tenth raises one alert for the address and one for the account" {
+    let s = default_settings()
+    let mem = new_memory()
+    let base = t0()
+    let minute = 60000000000i64
+    for i in 0..9i64 {
+        let none = observe(mut mem, stored_entry("auth.login_failed", ("demo-user", "192.0.2.10"), "", "{\"reason\":\"wrong password\"}"), s, base + i * minute)
+        assert none.len() == 0u64
+    }
+    let out = observe(mut mem, stored_entry("auth.login_failed", ("demo-user", "192.0.2.10"), "", "{\"reason\":\"wrong password\"}"), s, base + 9i64 * minute)
+    assert out.len() == 2u64
+    assert out[0].rule == "failed_signins"
+    assert out[0].summary == "10 failed sign-ins within 10 minutes for the address 192.0.2.10"
+    assert out[0].summary_hr == "10 neuspjelih prijava unutar 10 minuta za adresu 192.0.2.10"
+    assert out[0].notify
+    assert out[0].details == "{\"ip\":\"192.0.2.10\",\"rule\":\"failed_signins\",\"source_action\":\"auth.login_failed\",\"summary\":\"10 failed sign-ins within 10 minutes for the address 192.0.2.10\",\"summary_hr\":\"10 neuspjelih prijava unutar 10 minuta za adresu 192.0.2.10\",\"target\":\"\",\"user\":\"demo-user\"}"
+    assert out[1].summary == "10 failed sign-ins within 10 minutes for the account demo-user"
+    assert out[1].summary_hr == "10 neuspjelih prijava unutar 10 minuta za račun demo-user"
+    // the key fired within the window: the next sign-in counts but raises nothing
+    let again = observe(mut mem, stored_entry("auth.login_failed", ("demo-user", "192.0.2.10"), "", "{\"reason\":\"wrong password\"}"), s, base + 10i64 * minute)
+    assert again.len() == 0u64
+}
+
+test "observe: a burst from one address under different names raises one alert, for the address" {
+    let s = default_settings()
+    let mem = new_memory()
+    let base = t0()
+    for i in 0..9i64 {
+        let none = observe(mut mem, stored_entry("auth.login_failed", ("demo-ghost", "192.0.2.10"), "", "{\"reason\":\"unknown user\"}"), s, base + i * 1000000000i64)
+        assert none.len() == 0u64
+    }
+    let out = observe(mut mem, stored_entry("auth.login_failed", ("demo-ghost", "192.0.2.10"), "", "{\"reason\":\"unknown user\"}"), s, base + 9000000000i64)
+    assert out.len() == 2u64
+}
+
+test "observe: a failed sign-in with the rule off counts nothing and raises nothing" {
+    let stored = Map.new<str, str>()
+    stored.insert("alert_failed_signins", "0")
+    let s = settings_of(stored, Map.new<str, str>())
+    let mem = new_memory()
+    for i in 0..20i64 {
+        let none = observe(mut mem, stored_entry("auth.login_failed", ("demo-user", "192.0.2.10"), "", ""), s, t0() + i)
+        assert none.len() == 0u64
+    }
+    assert !has_key(mem.hits, "ip:192.0.2.10")
+}
+
+test "observe: a security.alert entry is never checked; a security.audit_lost entry is a rule and is" {
+    let s = default_settings()
+    let mem = new_memory()
+    assert observe(mut mem, stored_entry("security.alert", ("system", ""), "failed_signins", "{\"rule\":\"failed_signins\"}"), s, t0()).len() == 0u64
+    let lost = observe(mut mem, stored_entry("security.audit_lost", ("system", ""), "", "{\"records\":2,\"since\":\"2026-01-02T03:04:05Z\"}"), s, t0())
+    assert lost.len() == 1u64
+    assert lost[0].rule == "audit_lost" && lost[0].notify
+}
+
+test "observe: a break-glass sign-in raises the alert with no notice, and a disabled rule raises nothing" {
+    let s = default_settings()
+    let mem = new_memory()
+    let out = observe(mut mem, stored_entry("auth.break_glass_login", ("demo-boss", "192.0.2.10"), "demo-boss", "{\"ip\":\"192.0.2.10\"}"), s, t0())
+    assert out.len() == 1u64
+    assert out[0].rule == "break_glass"
+    assert !out[0].notify
+    assert out[0].details == "{\"ip\":\"192.0.2.10\",\"rule\":\"break_glass\",\"source_action\":\"auth.break_glass_login\",\"summary\":\"Break-glass administrator demo-boss signed in from 192.0.2.10\",\"summary_hr\":\"Break-glass administrator demo-boss prijavio se s adrese 192.0.2.10\",\"target\":\"demo-boss\",\"user\":\"demo-boss\"}"
+    let stored = Map.new<str, str>()
+    stored.insert("alert_break_glass", "0")
+    let off = settings_of(stored, Map.new<str, str>())
+    assert observe(mut mem, stored_entry("auth.break_glass_login", ("demo-boss", "192.0.2.10"), "demo-boss", ""), off, t0()).len() == 0u64
+}
+
+test "observe: a deduplicated alert claims its key, and comes back only once its period has run" {
+    let s = default_settings()
+    let mem = new_memory()
+    let base = t0()
+    let siem = stored_entry("siem.entries_skipped", ("system", ""), "demo-siem", "{\"entry_ids\":\"7, 8\",\"reason\":\"HTTP 400\"}")
+    let first = observe(mut mem, siem, s, base)
+    assert first.len() == 1u64
+    assert first[0].rule == "siem_skipped"
+    assert observe(mut mem, siem, s, base + 60000000000i64).len() == 0u64
+    assert observe(mut mem, siem, s, base + HOUR_NS).len() == 1u64
+}
+
+test "observe: the failed sign-in history is pruned once more than 10000 keys are kept" {
+    let base = t0()
+    let hits = Map.new<str, Vec<i64>>()
+    let old: Vec<i64> = [base]
+    let recent: Vec<i64> = [base + 2i64 * HOUR_NS]
+    hits.insert("ip:192.0.2.10", old)
+    hits.insert("ip:192.0.2.11", recent)
+    let kept = prune_hits(hits, base + 2i64 * HOUR_NS, HOUR_NS)
+    assert !has_key(kept, "ip:192.0.2.10")
+    assert has_key(kept, "ip:192.0.2.11")
 }
