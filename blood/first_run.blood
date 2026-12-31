@@ -7,8 +7,9 @@ namespace wrm.first_run
 // silently skipped. A choice that changes nothing (no profile, no level) stores nothing.
 //
 // The audit entries of the registration (auth.register, access.install_profile_set,
-// security.level_changed) are written by create_first_admin, in the account's transaction,
-// in Go's order (blood/PORTING.md, P4 first-run entries).
+// security.level_changed) are not written here: the route writes them after the transaction,
+// through the audit queue, as Go writes them after the insert (blood/PORTING.md, P4 first-run
+// entries).
 
 pub const PROFILE_MESSAGE: str = "Choose personal or server for the installation profile"
 pub const PERSONAL_REMOTE_MESSAGE: str = "The personal profile keeps the main interface on localhost. Open WRM on this computer (localhost) to choose it, or choose the server profile."
@@ -83,53 +84,28 @@ pub fn plan(profile_in: str, mode_in: str, cidrs_in: str, level_in: str, self_si
     p
 }
 
-// The audit side of the first registration (users.go): the entries of the account and of the
-// choices it stores, in Go's order: auth.register, then access.install_profile_set and
-// security.level_changed when those choices are stored. Each flag is the audit gate's answer
-// (audit_enabled, read by the caller; the security. entry is always let through). ts is the
-// time the entries are stamped with, ip the request's address.
-pub struct FirstAudit {
-    ts: str,
-    ip: str,
-    register: bool,
-    profile: bool,
-    level: bool,
-}
-
-// create_first_admin makes the first account as administrator, stores the accepted choices,
-// retires the setup code and writes the audit entries of these steps, all in one write
-// transaction. The insert only happens while no account exists, so of several first
-// registrations at once one becomes administrator. Returns the rows inserted: 1 when the account
-// was made. A failure anywhere, the audit write included, rolls the whole transaction back: no
-// account, no choice, no retired code. data_key is the chain's key (empty: unsigned rows, as
-// Go writes them without a key). The mark the entries move is remembered after the commit.
-pub fn create_first_admin(username: str, hash: str, now: str, p: Plan, audit: FirstAudit, data_key: [u8]) -> i64 needs { sql.Db, std.sys.Stdio, wrm.audit_mark_memory.AuditMarkMemory } fails { sql.Error, std.Malformed, wrm.audit.AuditAppendError } {
-    wrm.audit.ensure_schema()?
-    wrm.store.ensure_schema()?
-    // Read before the transaction, as append_entry reads it.
-    let known_last = wrm.audit_mark_memory.AuditMarkMemory.remembered().last_id
-    let (made, mark) = sql.tx_write(|mut t: sql.Tx| -> (i64, wrm.audit.AuditMark) {
+// create_first_admin makes the first account as administrator, stores the accepted choices and
+// retires the setup code, in one write transaction (owner decision 0e). The insert only happens
+// while no account exists, so of several first registrations at once one becomes administrator.
+// Returns the rows inserted: 1 when the account was made. A database failure rolls the whole
+// transaction back: no account, no choice, no retired code.
+//
+// The audit entries are not written here. As in Go (users.go), the route writes them after this
+// returns, through the audit queue: an entry the database cannot take waits and is written later,
+// and the account stays.
+pub fn create_first_admin(username: str, hash: str, now: str, p: Plan) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut t: sql.Tx| -> i64 {
         let n = t.exec(sql"INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) SELECT $username, $hash, 1, $now, $now WHERE NOT EXISTS (SELECT 1 FROM users)")?
-        let m = if n == 1 {
-            write_first_in(t, username, p, audit, data_key, known_last)?
-        } else {
-            wrm.audit.no_mark()
+        if n == 1 {
+            write_first_choices(t, p)?
         }
-        (n, m)
+        n
     })?
-    // Remembered once the commit is done, as append_entry does. An empty mark (no key, or no
-    // entry written) moves nothing.
-    if made == 1 && mark.last_id > 0 {
-        wrm.audit_mark_memory.AuditMarkMemory.remember(move mark)
-    }
-    made
 }
 
-// The choices, the setup code's retirement and the entries of the first account, inside the
-// transaction t of create_first_admin. The entries are written in Go's order and each prints
-// Go's program-log line before it is written (auditWrite logs, then appends). The mark of the
-// last entry written is returned; with none written it is no_mark().
-priv fn write_first_in(t: sql.Tx, username: str, p: Plan, audit: FirstAudit, data_key: [u8], known_last: i64) -> wrm.audit.AuditMark needs { sql.Db, std.sys.Stdio } fails { sql.Error, std.Malformed, wrm.audit.AuditAppendError } {
+// The accepted choices and the retirement of the setup code, inside the transaction t of
+// create_first_admin.
+priv fn write_first_choices(t: sql.Tx, p: Plan) -> i64 needs { sql.Db } fails { sql.Error } {
     if p.profile.len() > 0 {
         put_in(t, "install_profile", p.profile)?
     }
@@ -141,32 +117,7 @@ priv fn write_first_in(t: sql.Tx, username: str, p: Plan, audit: FirstAudit, dat
     }
     // wrm.setup_code.HASH_KEY: the code has done its job.
     let _ = t.exec(sql"DELETE FROM app_settings WHERE key = '_setup_code_hash'")?
-    let uid = t.scalar<i64>(sql"SELECT id FROM users WHERE username = $username")?
-    let ts = audit.ts.clone()
-    // Each step's mark carries on from the one before it, so the last entry written sets the result.
-    let m_register = if audit.register {
-        let e = wrm.audit.AuditEntry { ts: ts.clone(), user_id: uid, username: username.clone(), ip: audit.ip.clone(), action: "auth.register", target: "", details: "{\"admin\":true}", conn_id: 0i64, session_id: 0i64 }
-        wrm.audit.append_in(t, data_key, known_last, wrm.audit.announce(move e), ts)?
-    } else {
-        wrm.audit.no_mark()
-    }
-    let m_profile = if audit.profile && p.profile.len() > 0 {
-        let profile_q = wrm.audit.json_str(p.profile)
-        let mode_q = wrm.audit.json_str(p.mode)
-        let details = "{\"access_mode\":${mode_q},\"profile\":${profile_q}}"
-        let e = wrm.audit.AuditEntry { ts: ts.clone(), user_id: uid, username: username.clone(), ip: audit.ip.clone(), action: "access.install_profile_set", target: p.profile.clone(), details: details, conn_id: 0i64, session_id: 0i64 }
-        wrm.audit.append_in(t, data_key, known_last, wrm.audit.announce(move e), ts)?
-    } else {
-        m_register
-    }
-    if audit.level && p.level.len() > 0 {
-        let level_q = wrm.audit.json_str(p.level)
-        let details = "{\"by\":\"first-run screen\",\"from\":\"home\",\"to\":${level_q}}"
-        let e = wrm.audit.AuditEntry { ts: ts.clone(), user_id: uid, username: username.clone(), ip: audit.ip.clone(), action: "security.level_changed", target: p.level.clone(), details: details, conn_id: 0i64, session_id: 0i64 }
-        wrm.audit.append_in(t, data_key, known_last, wrm.audit.announce(move e), ts)?
-    } else {
-        m_profile
-    }
+    0
 }
 
 priv fn put_in(t: sql.Tx, key: str, value: str) -> i64 needs { sql.Db } fails { sql.Error } {
@@ -265,23 +216,13 @@ test "self-signed HTTPS on the first account is refused" {
     assert p.refusal == HTTPS_NOT_PORTED_MESSAGE
 }
 
-// The gates of a first registration that writes no audit entry (the tests below of the
-// account and its choices); the entries are tested through the routes (audit_route_test.blood).
-priv fn no_audit(move ts: str) -> FirstAudit {
-    FirstAudit { ts: ts, ip: "127.0.0.1", register: false, profile: false, level: false }
-}
-
-priv fn no_key() -> Vec<u8> {
-    Vec.new<u8>()
-}
-
 test "the first account, its choices and the setup code are written together" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
         let _ = wrm.store.save("_setup_code_hash", "placeholder")?
         let p = plan("personal", "", "", "home", false, true, Map.new<str, str>(), false)
-        let n = create_first_admin("demo-admin", "hash", "2026-01-02T03:04:05Z", p, no_audit("2026-01-02T03:04:05Z"), no_key().view_of())?
+        let n = create_first_admin("demo-admin", "hash", "2026-01-02T03:04:05Z", p)?
         assert n == 1
         assert wrm.users.user_count()? == 1
         let stored = wrm.store.load_all()?
@@ -289,7 +230,7 @@ test "the first account, its choices and the setup code are written together" {
         assert stored.lookup("security_level") == .Some("home")
         assert stored.lookup("_setup_code_hash") == .None
         // a second first account is refused by the database, not by a check that could race
-        let again = create_first_admin("demo-user", "hash", "2026-01-02T03:04:06Z", p, no_audit("2026-01-02T03:04:06Z"), no_key().view_of())?
+        let again = create_first_admin("demo-user", "hash", "2026-01-02T03:04:06Z", p)?
         assert again == 0
         assert wrm.users.user_count()? == 1
     }
@@ -301,7 +242,7 @@ test "a forced level stores no security_level row with the first account" {
         wrm.users.ensure_schema()?
         let p = plan("personal", "", "", "business", false, true, Map.new<str, str>(), true)
         assert p.refusal.len() == 0
-        let n = create_first_admin("demo-admin", "hash", "2026-01-02T03:04:05Z", p, no_audit("2026-01-02T03:04:05Z"), no_key().view_of())?
+        let n = create_first_admin("demo-admin", "hash", "2026-01-02T03:04:05Z", p)?
         assert n == 1
         let stored = wrm.store.load_all()?
         assert stored.lookup("install_profile") == .Some("personal")
@@ -309,46 +250,20 @@ test "a forced level stores no security_level row with the first account" {
     }
 }
 
-test "a refused audit write rolls back the account, its entries, its choices and the setup code" {
+test "the first account's transaction writes no audit row: the route writes the entries after it" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
         wrm.store.ensure_schema()?
         wrm.users.ensure_schema()?
+        wrm.audit.ensure_schema()?
         let _ = wrm.store.save("_setup_code_hash", "placeholder")?
-        let key = wrm.crypto.key_from_content("0123456789abcdef0123456789abcdef")
-        // The level's entry carries a NUL byte, so the write refuses it after the register and the
-        // profile entries were written in the same transaction.
-        let p = Plan { refusal: "", profile: "personal", mode: "", level: "home\u{0}" }
-        let audit = FirstAudit { ts: "2026-01-02T03:04:05Z", ip: "127.0.0.1", register: true, profile: true, level: true }
-        let outcome = try {
-            let _ = create_first_admin("demo-admin", "hash", "2026-01-02T03:04:05Z", p, audit, key.view_of())?
-            "ok"
-        } catch {
-            wrm.audit.AuditAppendError.NulByte => "NulByte",
-            _ => ?
-        }
-        assert outcome == "NulByte"
-        assert wrm.users.user_count()? == 0
+        let p = Plan { refusal: "", profile: "personal", mode: "", level: "home" }
+        let n = create_first_admin("demo-admin", "hash", "2026-01-02T03:04:05Z", p)?
+        assert n == 1
+        assert wrm.users.user_count()? == 1
         assert sql"SELECT COUNT(*) FROM audit_log".scalar<i64>()? == 0
         let stored = wrm.store.load_all()?
-        assert stored.lookup("install_profile") == .None
-        assert stored.lookup("security_level") == .None
-        assert stored.lookup("_setup_code_hash") == .Some("placeholder")
-    }
-}
-
-test "the first account's entries are chained in one transaction, and the mark is remembered" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
-        wrm.store.ensure_schema()?
-        wrm.users.ensure_schema()?
-        let key = wrm.crypto.key_from_content("0123456789abcdef0123456789abcdef")
-        let p = Plan { refusal: "", profile: "personal", mode: "", level: "home" }
-        let audit = FirstAudit { ts: "2026-01-02T03:04:05Z", ip: "127.0.0.1", register: true, profile: true, level: true }
-        let n = create_first_admin("demo-admin", "hash", "2026-01-02T03:04:05Z", p, audit, key.view_of())?
-        assert n == 1
-        assert sql"SELECT COUNT(*) FROM audit_log".scalar<i64>()? == 3
-        let v = wrm.audit.verify_chain_known(key.view_of(), 0i64)?
-        assert v.ok
-        assert v.checked == 3
-        assert wrm.audit_mark_memory.AuditMarkMemory.remembered().last_id == 3
+        assert stored.lookup("install_profile") == .Some("personal")
+        assert stored.lookup("security_level") == .Some("home")
+        assert stored.lookup("_setup_code_hash") == .None
     }
 }
