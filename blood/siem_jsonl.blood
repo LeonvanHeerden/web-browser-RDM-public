@@ -662,17 +662,32 @@ pub fn export_all(host: str) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.
     }
 }
 
-// after_store: the export pass after an audit entry is stored (Go's siemNotify, then siemRunOnce).
-// It never fails: the audit write is done, and a failed export is recorded and logged.
-pub fn after_store() needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+// host_name: the host name the lines carry (siemHostname); "wrm" when it cannot be read or is empty.
+pub fn host_name() -> str needs { std.sys.Env, std.sys.Stdio } {
     let host = try { std.sys.Env.hostname()? } catch {
         _ => {
             std.sys.Stdio.eprintln("SIEM export: the host name cannot be read; the lines say wrm")
             "wrm"
         }
     }
-    let h = if host.len() == 0 { "wrm" } else { host.clone() }
-    export_all(h)
+    if host.len() == 0 { "wrm" } else { host.clone() }
+}
+
+// after_store: the export pass after an audit entry is stored (Go's siemNotify, then siemRunOnce).
+// It never fails: the audit write is done, and a failed export is recorded and logged.
+pub fn after_store() needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    export_all(host_name())
+}
+
+// send_test: siemTest for a jsonl destination (siem.go). One line is appended to the file, the test event Go
+// builds: id 0, the message "Test event from WRM PRO", the administrator's name, and no user, address,
+// connection, session or hash. It goes through append_lines, so the path checks and the rotation are the
+// export's, and a failure is the export's SiemError. Go's test writes no cursor and no count, so none moves.
+pub fn send_test(url: str, name: str, by: str) -> () needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { SiemError } {
+    let r = wrm.audit.AuditRow { id: 0i64, ts: wrm.audit.now_rfc(), user_id: .None, username: by.clone(), ip: "", action: "siem.test", target: name.clone(), details: "{\"message\":\"Test event from WRM PRO\"}", conn_id: .None, session_id: .None, prev_hash: "", hash: "" }
+    let u = SiemUser { has_id: false, id: 0i64, roles: "", email: "", directory: "" }
+    let text = "${line(r, u, OBSERVER_VERSION, host_name())}\n"
+    append_lines(url, text, FILE_MAX, FILE_KEEP)?
 }
 
 // The fields of a destination to create (create takes them as one value: the boolean flags and the

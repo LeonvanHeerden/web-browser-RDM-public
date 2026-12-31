@@ -306,6 +306,11 @@ service WrmApi {
     @http.delete(path: "/api/admin/siem/{id}")
     @http.request(req)
     fn admin_siem_delete(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    // The test event of a jsonl destination (admin_siem_routes.blood; siem.go apiAdminSIEMHandler, the test).
+    @http.post(path: "/api/admin/siem/{id}/test")
+    @http.request(req)
+    fn admin_siem_test(id: str, req: http.Request) -> http.Response fails { http.Answered }
 }
 
 // The layer reads and writes the real database, the same resolution the
@@ -1392,6 +1397,10 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
 
     fn admin_siem_delete(id: str, req: http.Request) -> http.Response fails { http.Answered } {
         admin_siem_delete_route(id, req)?
+    }
+
+    fn admin_siem_test(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        admin_siem_test_route(id, req)?
     }
 }
 
