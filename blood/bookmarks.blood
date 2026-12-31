@@ -6,9 +6,8 @@ namespace wrm.bookmarks
 // storage, the connection view (applies, the start directory) and the path helpers; the routes are
 // in bookmarks_routes.blood.
 //
-// A tag scope is normalized by wrm.tags (tags.blood). A tag with a character that cannot be checked the
-// way Go checks it is refused (TagGap), and so is an empty one (TagRequired); blood/PORTING.md has the
-// gap. A tag bookmark that Go stored is shown, matched on the connection's tags by a case-insensitive
+// A tag scope is normalized by wrm.tags (tags.blood), as Go's normalizeTag does (a gap character is dropped);
+// an empty tag is refused (TagRequired). A tag bookmark that Go stored is shown, matched on the connection's tags by a case-insensitive
 // comparison. Not ported at all: the share access (share_token) and resolve (one bookmark for several
 // connections).
 
@@ -37,7 +36,6 @@ pub enum BookmarkError {
     FolderNotFound,     // "folder not found"
     ConnectionNotFound, // "connection not found"
     TagRequired,        // "tag is required"
-    TagGap,             // a tag character this build cannot check (the route's text, BK_TAG_GAP)
     UnknownScope,       // "unknown scope %q" (the route names the value)
     SharedNotGlobal,    // "only global bookmarks can be shared"
     TooMany,            // "at most 1000 bookmarks per user"
@@ -151,12 +149,9 @@ pub fn owns_connection(user_id: i64, id: i64) -> bool needs { sql.Db } fails { s
     n == 1
 }
 
-// The stored tag of a tag scope: normalized as Go does (wrm.tags). TagGap for a character that cannot
-// be checked, TagRequired when nothing is left.
+// The stored tag of a tag scope: normalized as Go does (wrm.tags). TagRequired when nothing is left.
 pub fn scope_tag(raw: str) -> str fails { BookmarkError } {
-    let t = try { wrm.tags.normalize_tag(raw)? } catch {
-        wrm.tags.TagError.Gap => fail BookmarkError.TagGap,
-    }
+    let t = wrm.tags.normalize_tag(raw)
     if t.len() == 0 {
         fail BookmarkError.TagRequired
     }

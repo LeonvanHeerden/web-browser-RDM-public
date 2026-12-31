@@ -126,7 +126,7 @@ def write_blood(path, ranges, counts, sources):
     lines += [
         "// Go's answers are the Unicode 17.0.0 tables (Go 1.27): %d code points, in %d ranges. Go drops every one of" % (counts["total"], len(ranges)),
         "// them (%d in Unicode 17.0.0 unassigned, %d assigned: combining marks and symbols), and Blood keeps" % (counts["unassigned"], counts["assigned"]),
-        "// them, so tags.blood refuses a tag with one of them. Do not edit: run tools/unicode17_gap.py.",
+        "// them, so tags.blood drops a character with one of them, as Go does. Do not edit: run tools/unicode17_gap.py.",
         "",
         "// The gap table: the first and the last code point of each range, in order (pairs).",
         "pub const TAG_GAP_RANGES: u64 = %d" % len(ranges),
