@@ -813,7 +813,7 @@ history of failed sign-ins and the claimed dedupe keys come in as values, and th
 Not ported, by design (slices S2-S6): raising the alert (the `security.alert` audit row and the notice to
 administrators, which need the notices and SIEM tables and `notifyUser`), `mailObserve`, the SIEM export,
 the leader forwarding of a failed sign-in (cluster state), the pruning of the failure table at 10000 keys,
-and `alert_cli_reset` (its alert is raised by the CLI path, not by `alertCheck`).
+and `alert_cli_reset` (its alert is raised by the CLI path, not by `alertCheck`; ported with that path, see the CLI reset item).
 **Premise correction.** The scoping said "security.* entries never match (alerts.go:45)". Go's guard is
 the prefix `security.alert` only. `security.audit_broken` and `security.audit_lost` are rules (their
 cases in `alertCheck`), so they do match; the port keeps Go's behaviour, and the tests say so.
@@ -847,7 +847,7 @@ in Go.
 
 Not sent, by the owner's decision (1) below: no channel of `notifyUser` (the notification subscriptions
 and their dispatcher), no mail, no SIEM copy, no webhook. Not ported: the leader forwarding of a
-failed sign-in (no cluster in Blood) and the CLI reset alert (`alert_cli_reset`). Deviations:
+failed sign-in (no cluster in Blood). The CLI reset alert (`alert_cli_reset`) is ported with the CLI path; see the CLI reset item. Deviations:
 (1) the rows are written by the request that stored the entry, not by a background worker, so the
 timing differs from Go; the order in the log is the same in the comparison below; (2) an in-app notice
 that the database refuses is passed over, as Go ignores the errors of `notifyUser`; the row itself is
@@ -1457,15 +1457,8 @@ as of 2026-12-30.
   the update, the delete and the test event are ported (`admin_siem_routes.blood`), and the paths and methods
   no route takes are answered as Go answers them. The other kinds are refused with 400, so their create,
   update and test wait for owner decision (1); (d) the leader forwarding of a failed
-  sign-in (cluster state). Also open, not one of the four: the CLI reset alert (`alert_cli_reset`). It is
-  blocked on the CLI reset path, which Blood does not have: Go's `-reset-password` flag (`main.go`),
-  `resetPasswordCLIWith` and the stopped-server check (`cli_reset.go`, `serverRunning`), the
-  reset itself (`cliDoReset`: the temporary password, the optional 2FA turn-off with `-reset-2fa`,
-  the lock cleared), the `cli_reset_requests` table with its Admin → Security API
-  (`/api/admin/cli-resets`), and the `cli_reset` alert in `cliResetAlertText`. `main.blood` has no
-  such command, and no Blood file has these names; only the settings `alert_cli_reset` and
-  `cli_password_reset` exist (`settings.blood`, `security_level.blood`) with no reader. The alert is
-  a call inside that path, so it is ported with the path, in the same order as Go.
+  sign-in (cluster state). Also open, not one of the four: the CLI reset alert (`alert_cli_reset`) is ported with the reset path
+  (`cli_reset.blood`, `admin_cli_reset_routes.blood`); the alert is a call inside it, in Go's order.
   Blockers, from the scoping: (1) owner decision on which external channels are allowed (mail, SIEM
   destinations, webhooks); (2) SMTP password crypto: the mail password is a stored secret, and its
   encryption can use `crypto.blood` (owner decision 1, 2026-12-28; the crypto review
@@ -1475,6 +1468,30 @@ as of 2026-12-30.
   The off-machine outbound slices (mail, SIEM, HTTP) also need the egress guard: its decision layer is
   available (`egress.blood`, the egress guard section above); its dialer, HTTP transport and
   redirect rule are still missing, and nothing is wired.
+- **CLI password reset (`wrm -reset-password`, Go `cli_reset.go`): ported, with the gaps listed.** The command
+  `wrm -reset-password USER [-reset-2fa] [-reset-code CODE]` (`cli_reset.blood`, dispatch in `main.blood`) keeps
+  Go's order: the flags are read and checked before the database opens (usage errors exit 2). The mode is the
+  stricter of the `cli_password_reset` setting and the environment (`alert`, `stopped`, `confirm`). The reset
+  sets a 16-character temporary password, ends the sign-ins, clears the failed sign-ins and the lock, makes the
+  local password the way to sign in (`sso_only` off, LDAP identities removed), turns the 2FA off with
+  `-reset-2fa`, and writes `admin.user_password_reset` and the `cli_reset` `security.alert` through the audit
+  path (`alert_cli_reset` decides the alert). The `stopped` mode refuses while WRM runs. Go's rule is a
+  `server_heartbeat` row younger than 60 s; a Blood server writes no heartbeat, so the command also probes the
+  database lock that `serve` holds (`wrm.keyrotate.lock_database`). The `confirm` mode files a row in
+  `cli_reset_requests` (additive table, `cli_reset_ensure_schema`). An administrator approves or rejects it in
+  Admin → Security (`/api/admin/cli-resets`, `admin_cli_reset_routes.blood`). A filed request takes effect
+  when another administrator approves it, when the user's own 2FA code is given with `-reset-code`, or when
+  the command is run again after one hour (Go's `cliResetDelay`).
+  Missing, exactly: (a) a Blood server writes no `server_heartbeat`, so a Go CLI pointed at a Blood database
+  does not see a running server; the Blood CLI refuses in the same case. (b) The mail notice to the user
+  (`mailSecurityNotice`, `mailDeliverDue`): mail is not ported. (c) From Go's `changeSignIn`, the parts that end
+  `storeAccessEnd` (access grants to stores), `dropStarted` (unfinished browser sessions on the cluster nodes)
+  and `mcpRevoked` (AI connection tokens) have no Blood counterpart yet; only the sign-in sessions end.
+  Deviations: the wait is shown in UTC (Go shows local time); the usage text for a missing value is one line
+  (Go's flag package also dumps every flag); the `DB ready` line of Go's startup is not printed; the random
+  password is drawn from `std.sys.Random` with a modulo over the same 57-character alphabet, not Go's
+  base64 mapping; an unknown flag that is not a reset flag goes to Blood's general usage (stdout, exit 2), as on
+  `main` before this port.
 - **Platforms.** Every `TODO(platform)` target in the OS support table. Linux is the
   only target for now.
 

@@ -1,0 +1,611 @@
+namespace wrm.serve
+
+// The password reset on the server: `wrm -reset-password <user> [-reset-2fa] [-reset-code <code>]`
+// (remote-manager/main.go flags, cli_reset.go resetPasswordCLIWith, cliResetConfirmed, cliDoReset,
+// cliResetAlertText, cliResetAlert). The policy is the setting cli_password_reset, the stricter of the
+// stored value and the environment (cliResetMode):
+//
+//   alert    (Home)       the reset happens at once; every administrator gets a security alert.
+//   stopped  (Business)   as alert, but only while no WRM server uses the database (the refusal is an alert too).
+//   confirm  (Enterprise) the command files a request (cli_reset_requests). It takes effect when another
+//                         administrator approves it (admin_cli_reset_routes.blood), when the user's own 2FA
+//                         code is given (-reset-code), or when the command is run again after one hour.
+//
+// The stopped rule: a Go server writes the heartbeat row server_heartbeat every 20 seconds, and the command
+// treats WRM as running while the heartbeat is younger than a minute (cli_reset.go serverRunning). A Blood
+// server writes no heartbeat yet, so the command also asks the database lock that serve holds
+// (keyrotate.lock_database): a held lock means a WRM process uses the database. See blood/PORTING.md.
+//
+// Not sent: the mail notice to the user (mail is not ported; PORTING.md). The one-hour wait is shown in
+// UTC, where Go shows its local time (the same when TZ is UTC).
+
+const CLI_DELAY_NS: i64 = 3600000000000i64
+const CLI_HEARTBEAT_NS: i64 = 60000000000i64
+const CLI_PASSWORD_LEN: u64 = 16
+// randomPassword's alphabet (cli_reset.go / users.go): 57 characters, without 0, O, 1, I and l.
+const CLI_PASSWORD_ALPHABET: str = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
+
+// A failed command: the text is what Go's log.Fatal prints (exit 1).
+pub enum ResetFailed {
+    Says { text: str },
+}
+
+// The flags of the command. user is "" when no user was given.
+pub struct ResetArgs {
+    user: str,
+    reset_2fa: bool,
+    code: str,
+}
+
+// The newest pending or approved request of a user.
+@derive(sql.Row)
+pub struct PendingRequest {
+    id: i64,
+    created_at: str,
+    status: str,
+    reset_2fa: i64,
+}
+
+// The status of one request (an approve or a reject reads it first).
+@derive(sql.Row)
+pub struct RequestStatus {
+    username: str,
+    status: str,
+}
+
+// One row of the list (GET /api/admin/cli-resets).
+@derive(sql.Row)
+pub struct RequestRow {
+    id: i64,
+    username: str,
+    reset_2fa: i64,
+    host: str,
+    created_at: str,
+    status: str,
+    decided_by: str,
+    decided_at: str,
+}
+
+// The name of one directory link of an account (ldapIdentityList).
+@derive(sql.Row)
+pub struct DirectoryName {
+    name: str,
+}
+
+// The table of the requests: Go's columns, created additively (CREATE TABLE IF NOT EXISTS).
+pub fn cli_reset_ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE IF NOT EXISTS cli_reset_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, reset_2fa INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', decided_by TEXT NOT NULL DEFAULT '', decided_at TEXT NOT NULL DEFAULT '')")?
+}
+
+// ─── The flags ────────────────────────────────────────
+
+// Does the command start: is one of its flags among the leading flags? Go's flag package stops at the
+// first argument that is not a flag, so a flag after a word (wrm serve -reset-password) is no command.
+pub fn reset_flag_present(args: Vec<str>) -> bool {
+    leading_reset(args, 0u64)
+}
+
+priv fn leading_reset(args: Vec<str>, at: u64) -> bool {
+    if at >= args.len() {
+        return false
+    }
+    let a = args[at].clone()
+    if !a.starts_with("-") {
+        return false
+    }
+    let n = flag_name(a)
+    if n == "reset-password" || n == "reset-2fa" || n == "reset-code" {
+        return true
+    }
+    leading_reset(args, at + 1u64)
+}
+
+// The name of a flag without its dashes and its value ("" for an argument that is not a flag).
+priv fn flag_name(a: str) -> str {
+    if !a.starts_with("-") {
+        return ""
+    }
+    let bare = dashless(a)
+    match std.text.find_sub_in(bare, 0u64, bare.len(), "=") {
+        .Some(at) => bare[0..at].clone(),
+        .None => bare,
+    }
+}
+
+// The argument without its leading dashes (one or two).
+priv fn dashless(a: str) -> str {
+    if a.starts_with("--") {
+        return a[2..a.len()].clone()
+    }
+    a[1..a.len()].clone()
+}
+
+// The value written after '=' in the argument, when there is one.
+priv fn inline_value(a: str) -> Option<str> {
+    let bare = dashless(a)
+    match std.text.find_sub_in(bare, 0u64, bare.len(), "=") {
+        .Some(at) => .Some(bare[at + 1..bare.len()].clone()),
+        .None => .None,
+    }
+}
+
+// Go's flag package for the three flags: a value comes after the flag or after '=', -reset-2fa is a
+// boolean (alone, or =true / =false), and parsing stops at the first argument that is not a flag. The
+// answer is the error text, "" when the flags are right (the caller prints it and exits 2).
+pub fn parse_reset_args(move args: Vec<str>) -> (ResetArgs, str) {
+    parse_from(move args, 0u64, ResetArgs { user: "", reset_2fa: false, code: "" })
+}
+
+priv fn parse_from(move args: Vec<str>, at: u64, move acc: ResetArgs) -> (ResetArgs, str) {
+    if at >= args.len() {
+        return (acc, "")
+    }
+    let a = args[at].clone()
+    if !a.starts_with("-") {
+        return (acc, "")
+    }
+    let name = flag_name(a)
+    let inline = inline_value(a)
+    if name == "reset-2fa" {
+        let v = inline ?? "true"
+        if v != "true" && v != "false" {
+            return (acc, "invalid boolean value \"${v}\" for -reset-2fa")
+        }
+        return parse_from(move args, at + 1u64, ResetArgs { user: acc.user.clone(), reset_2fa: v == "true", code: acc.code.clone() })
+    }
+    if name == "reset-password" || name == "reset-code" {
+        let (value, used) = match inline {
+            .Some(v) => (v, 1u64),
+            .None => {
+                if at + 1u64 >= args.len() {
+                    return (acc, "flag needs an argument: -${name}")
+                }
+                (args[at + 1u64].clone(), 2u64)
+            },
+        }
+        let next = if name == "reset-password" {
+            ResetArgs { user: value, reset_2fa: acc.reset_2fa, code: acc.code.clone() }
+        } else {
+            ResetArgs { user: acc.user.clone(), reset_2fa: acc.reset_2fa, code: value }
+        }
+        return parse_from(move args, at + used, next)
+    }
+    (acc, "flag provided but not defined: ${a}")
+}
+
+// ─── The policy and the settings (cliResetMode, cliResetAlertOn, cliStoredSetting) ───
+
+// The rank of a mode; an unknown value has none, so it is ignored (Go's order map).
+priv fn mode_rank(v: str) -> i64 {
+    if v == "alert" {
+        return 0i64
+    }
+    if v == "stopped" {
+        return 1i64
+    }
+    if v == "confirm" {
+        return 2i64
+    }
+    -1i64
+}
+
+// The stricter of the stored setting and the effective one (the environment may add strictness only).
+pub fn reset_mode(stored: Map<str, str>, env: Map<str, str>) -> str {
+    let kept = stored_setting(stored, "cli_password_reset")
+    let effective = wrm.settings.get_setting("cli_password_reset", stored, env)
+    let first = if mode_rank(kept) > mode_rank("alert") { kept } else { "alert" }
+    if mode_rank(effective) > mode_rank(first) { effective } else { first }
+}
+
+// cliResetAlertOn: the alert is on when the stored setting or the environment turns it on.
+priv fn alert_on(stored: Map<str, str>, env: Map<str, str>) -> bool {
+    stored_setting(stored, "alert_cli_reset") == "1" || wrm.settings.get_setting("alert_cli_reset", stored, env) == "1"
+}
+
+// cliStoredSetting: the stored value, or the default of the setting (the environment is ignored).
+priv fn stored_setting(stored: Map<str, str>, key: str) -> str {
+    match stored.lookup(key) {
+        .Some(v) => v.clone(),
+        .None => match wrm.settings.spec_for(wrm.settings.default_specs(), key) {
+            .Some(s) => s.default.clone(),
+            .None => "",
+        },
+    }
+}
+
+// ─── The stopped rule (serverRunning) ───
+
+// The heartbeat row of a Go server: running while it is younger than a minute. Answers "host, process N"
+// (the row's host and process), or nothing.
+priv fn heartbeat_running(now_ns: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let has = sql"SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = 'server_heartbeat'".scalar<i64>()?
+    if has == 0 {
+        return .None
+    }
+    let rows = sql"SELECT at, host, pid FROM server_heartbeat WHERE id = 1".query_as<wrm.keyrotate.HeartbeatRow>()?
+    if rows.len() == 0 {
+        return .None
+    }
+    match parsed_ns(rows[0].at.clone()) {
+        .Some(ns) => {
+            if now_ns - ns > CLI_HEARTBEAT_NS {
+                return .None
+            }
+            .Some("${rows[0].host}, process ${rows[0].pid}")
+        },
+        .None => .None,
+    }
+}
+
+// The database lock of a Blood server (keyrotate.lock_database, held for the whole serve run): a probe
+// that takes the lock and gives it back at once. A refusal means a process uses the database.
+priv fn lock_held(db_path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let fd = wrm.keyrotate.lock_database(db_path)?
+        std.sys.Fs.close_quiet(move fd)
+        false
+    } catch {
+        wrm.crypto.KeyError.Refused { .. } => true,
+    }
+}
+
+// serverRunning, with the lock probe: the text of what runs, or nothing.
+priv fn running_where(db_path: str, host: str, now_ns: i64) -> Option<str> needs { sql.Db, std.sys.Fs } fails { sql.Error } {
+    match heartbeat_running(now_ns)? {
+        .Some(w) => return .Some(w),
+        .None => {},
+    }
+    if lock_held(db_path) {
+        return .Some("${host}, the database ${db_path} is in use by another process")
+    }
+    .None
+}
+
+// ─── The texts (Go's, English and Croatian) ───
+
+priv fn alert_stopped_refused(name: str, host: str) -> (str, str) {
+    ("Someone tried to reset the password of ${name} on the server ${host} with wrm -reset-password while WRM was running; it was refused (it works only while WRM is stopped).",
+     "Netko je pokušao resetirati lozinku korisnika ${name} na poslužitelju ${host} naredbom wrm -reset-password dok je WRM radio; odbijeno je (radi samo dok je WRM zaustavljen).")
+}
+
+priv fn alert_bad_code(name: str, host: str) -> (str, str) {
+    ("A password reset of ${name} on the server ${host} was refused: the 2FA code given with wrm -reset-password was wrong.",
+     "Reset lozinke korisnika ${name} na poslužitelju ${host} je odbijen: 2FA kod uz wrm -reset-password nije točan.")
+}
+
+priv fn alert_requested(name: str, host: str, id: i64) -> (str, str) {
+    let num = std.text.show(id)
+    ("A password reset of ${name} was requested on the server ${host} with wrm -reset-password (request ${num}). Approve or reject it in Admin → Security; unless it is rejected, it can take effect after one hour.",
+     "Na poslužitelju ${host} naredbom wrm -reset-password zatražen je reset lozinke korisnika ${name} (zahtjev ${num}). Odobri ga ili odbij u Admin → Sigurnost; ako se ne odbije, može se provesti nakon sat vremena.")
+}
+
+priv fn alert_done(name: str, host: str, reset_2fa: bool) -> (str, str) {
+    let what = if reset_2fa { " and its two-factor authentication was turned off" } else { "" }
+    let what_hr = if reset_2fa { " i isključena joj je dvofaktorska autentifikacija" } else { "" }
+    ("The password of ${name} was reset on the server ${host} with wrm -reset-password${what}. If nobody you know did this, someone has access to the WRM server.",
+     "Lozinka korisnika ${name} resetirana je na poslužitelju ${host} naredbom wrm -reset-password${what_hr}. Ako to nije napravio netko poznat, netko ima pristup WRM poslužitelju.")
+}
+
+// Go's Duration.String of a wait rounded to the minute (time.Duration.Round(time.Minute)).
+priv fn wait_text(ns: i64) -> str {
+    let minutes = (ns + 30000000000i64) / 60000000000i64
+    if minutes <= 0 {
+        return "0s"
+    }
+    let h = minutes / 60
+    let m = minutes % 60
+    if h > 0 {
+        return "${h}h${m}m0s"
+    }
+    "${m}m0s"
+}
+
+// The clock of a moment as Go's "15:04" (UTC here; see the header).
+priv fn clock_text(ns: i64) -> str {
+    let s = std.time.format_rfc3339(std.time.Timestamp { ns: ns })
+    s[11..16].clone()
+}
+
+// The nanoseconds of a time text, or nothing when it does not parse.
+priv fn parsed_ns(s: str) -> Option<i64> {
+    try {
+        .Some(std.time.parse_rfc3339(s)?.ns)
+    } catch {
+        std.Malformed => .None,
+    }
+}
+
+// The text of a bool in JSON.
+priv fn bool_text(b: bool) -> str {
+    if b { "true" } else { "false" }
+}
+
+// ─── The alert (cliResetAlertText, raiseAlert) ───
+
+// Raises the cli_reset alert when the setting is on: the security.alert row (user system, target
+// cli_reset, details in Go's sorted keys, with source_action and user cli) and the notice to the
+// administrators. Answers whether it was raised.
+priv fn cli_alert(stored: Map<str, str>, env: Map<str, str>, name: str, en: str, hr: str) -> bool needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    if !alert_on(stored, env) {
+        return false
+    }
+    let en_q = wrm.audit.json_str(en)
+    let hr_q = wrm.audit.json_str(hr)
+    let name_q = wrm.audit.json_str(name)
+    let details = "{\"ip\":\"\",\"rule\":\"cli_reset\",\"source_action\":\"admin.user_password_reset\",\"summary\":${en_q},\"summary_hr\":${hr_q},\"target\":${name_q},\"user\":\"cli\"}"
+    let raised = wrm.alerts.Raised { rule: "cli_reset", summary: en.clone(), summary_hr: hr.clone(), notify: true, details: details }
+    let all = Vec.new<wrm.alerts.Raised>()
+    all.push(raised)
+    write_alerts(stored, env, all, std.sys.Clock.wall().ns)
+    true
+}
+
+// cliResetAlert: the alert of a reset that happened.
+priv fn alert_done_raise(stored: Map<str, str>, env: Map<str, str>, name: str, host: str, reset_2fa: bool) -> bool needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    let (en, hr) = alert_done(name, host, reset_2fa)
+    cli_alert(stored, env, name, en, hr)
+}
+
+// ─── The command ───
+
+// The command (main.go -reset-password) in its database session (main opens it, with the flags parsed
+// and checked before). Answers the exit code. The output is printed here; the errors are printed as Go's
+// log does, without its time.
+pub fn cli_password_reset(move ra: ResetArgs, db_path: str) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random, wrm.audit_queue.AuditQueue } {
+    let code = try {
+        let text = reset_cli(ra.user, ra.reset_2fa, ra.code, db_path)?
+        std.sys.Stdio.write_out(text)?
+        0u8
+    } catch {
+        ResetFailed.Says { text: t } => {
+            std.sys.Stdio.eprintln(t)
+            1u8
+        },
+        _ => {
+            std.sys.Stdio.eprintln("the reset did not happen: the database or the encryption key cannot be used; nothing was changed")
+            1u8
+        },
+    }
+    code
+}
+
+// The reset itself (resetPasswordCLIWith): the schema and the key as the start of the server makes them,
+// the account, the policy, and the reset. Answers the text the command prints on stdout.
+priv fn reset_cli(name: str, reset_2fa: bool, code: str, db_path: str) -> str needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random, wrm.audit_queue.AuditQueue } fails { ResetFailed, sql.Error, std.os.Errno, std.sys.IoError, std.Malformed, wrm.bcrypt.BcryptError } {
+    prepare_database(db_path)?
+    let stored = wrm.store.load_all()?
+    let env = env_map()
+    let found = wrm.users.load_user_by_name(name)?
+    let .Some(u) = found else {
+        fail ResetFailed.Says { text: "user \"${name}\" not found" }
+    }
+    let host = host_name()
+    let now = std.sys.Clock.wall()
+    let mode = reset_mode(stored, env)
+    if mode == "stopped" {
+        match running_where(db_path, host, now.ns)? {
+            .Some(place) => {
+                let (en, hr) = alert_stopped_refused(u.username, host)
+                let _ = cli_alert(stored, env, u.username, en, hr)
+                fail ResetFailed.Says { text: "WRM is running (${place}). At this security level a password can be reset on the server only while WRM is stopped: stop the WRM service, run this command again, then start WRM. The administrators were told about this attempt" }
+            },
+            .None => {},
+        }
+    }
+    if mode == "confirm" {
+        let (ok, msg) = confirmed(u, reset_2fa, code, host, stored, env, db_path, now)?
+        if !ok {
+            return "${msg}\n"
+        }
+    }
+    do_reset(u, reset_2fa, host, stored, env, db_path)?
+}
+
+// The schema, the encryption key and the administrator check, in the order of Go's start-up (initDB,
+// initEncryptionKey, ensureAdminExists). The session token migration is not run here.
+priv fn prepare_database(db_path: str) -> () needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { ResetFailed, sql.Error, std.sys.IoError, std.Malformed, std.os.Errno } {
+    wrm.store.ensure_schema()?
+    wrm.users.ensure_schema()?
+    wrm.audit.ensure_schema()?
+    cli_reset_ensure_schema()?
+    let _ = try { wrm.crypto.start_key(db_path)? } catch {
+        wrm.crypto.KeyError.Refused { reason: r } => fail ResetFailed.Says { text: "Refusing to start without the encryption key for stored secrets: ${r}" },
+        _ => ?,
+    }
+    let _ = try { sql"UPDATE users SET is_admin = 1, disabled = 0 WHERE id = (SELECT MIN(id) FROM users) AND NOT EXISTS (SELECT 1 FROM users WHERE is_admin = 1 AND disabled = 0)".exec()? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("check that an active administrator is left: the update failed")
+            0i64
+        },
+    }
+}
+
+// os.Hostname: the name of this computer ("" when it cannot be read; the messages then name no host).
+priv fn host_name() -> str needs { std.sys.Env, std.sys.Stdio } {
+    try { std.sys.Env.hostname()? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("the host name cannot be read; the messages name no host")
+            ""
+        },
+    }
+}
+
+// The reset's confirm mode (cliResetConfirmed): answers whether the reset may happen now. When it may
+// not, the text says what is needed, and a request is filed when there was none.
+priv fn confirmed(u: wrm.users.UserRow, reset_2fa: bool, code: str, host: str, stored: Map<str, str>, env: Map<str, str>, db_path: str, now: std.time.Timestamp) -> (bool, str) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { ResetFailed, sql.Error } {
+    let now_str = std.time.format_rfc3339(now)
+    let uname = u.username.clone()
+    // the user's own 2FA code proves the user asked for it
+    if code.len() > 0 {
+        if !wrm.users.user_totp_enabled(u) {
+            fail ResetFailed.Says { text: "${uname} has no two-factor authentication, so -reset-code cannot confirm the reset" }
+        }
+        if !code_ok(u, code, now, db_path)? {
+            let (en, hr) = alert_bad_code(uname, host)
+            let _ = cli_alert(stored, env, uname, en, hr)
+            fail ResetFailed.Says { text: "the 2FA code is not valid; the administrators were told" }
+        }
+        let by = "2fa:${uname}"
+        let _ = sql"UPDATE cli_reset_requests SET status = 'done', decided_by = $by, decided_at = $now_str WHERE username = $uname AND status IN ('pending', 'approved')".exec()?
+        return (true, "")
+    }
+    let pending = sql"SELECT id, created_at, status, reset_2fa FROM cli_reset_requests WHERE username = $uname AND status IN ('pending', 'approved') ORDER BY id DESC LIMIT 1".query_opt<PendingRequest>()?
+    match pending {
+        .Some(p) => {
+            // a creation time that does not parse is Go's zero time, which is long past
+            let created = parsed_ns(p.created_at)
+            let age = match created {
+                .Some(ns) => now.ns - ns,
+                .None => CLI_DELAY_NS,
+            }
+            if p.status == "approved" || age >= CLI_DELAY_NS {
+                if reset_2fa && p.reset_2fa == 0 {
+                    let num = std.text.show(p.id)
+                    fail ResetFailed.Says { text: "request ${num} did not ask to turn off 2FA; run the command without -reset-2fa, or reject that request in Admin → Security and file a new one" }
+                }
+                let _ = sql"UPDATE cli_reset_requests SET status = 'done', decided_at = CASE WHEN decided_at = '' THEN $now_str ELSE decided_at END WHERE id = ${p.id}".exec()?
+                return (true, "")
+            }
+            let num = std.text.show(p.id)
+            let left = wait_text(CLI_DELAY_NS - age)
+            let started = created ?? now.ns
+            let until = clock_text(started + CLI_DELAY_NS)
+            return (false, "Reset request ${num} for ${uname} is waiting. It takes effect when another administrator approves it in Admin → Security, when you run this command again with -reset-code and ${uname}'s current 2FA code, or when you run it again after ${left} (at ${until}).")
+        },
+        .None => {},
+    }
+    let r2 = if reset_2fa { 1i64 } else { 0i64 }
+    let _ = sql"INSERT INTO cli_reset_requests (username, reset_2fa, host, created_at) VALUES ($uname, $r2, $host, $now_str)".exec()?
+    let id = sql.scalar<i64>("SELECT last_insert_rowid()", [])?
+    let host_q = wrm.audit.json_str(host)
+    let details = "{\"host\":${host_q},\"request\":${std.text.show(id)},\"reset_2fa\":${bool_text(reset_2fa)}}"
+    audit_write(stored, env, "", 0i64, "cli", "admin.cli_reset_requested", uname, details)
+    let (en, hr) = alert_requested(uname, host, id)
+    let _ = cli_alert(stored, env, uname, en, hr)
+    let num = std.text.show(id)
+    let until = clock_text(now.ns + CLI_DELAY_NS)
+    (false, "At this security level a reset on the server needs a confirmation. Request ${num} for ${uname} was filed and every administrator was told.\nIt takes effect when another administrator approves it in Admin → Security, when you run this command again with -reset-code and ${uname}'s current 2FA code, or when you run it again after one hour (at ${until}) unless it was rejected.")
+}
+
+// cliResetCodeOK: the user's own second factor (a TOTP code or a recovery code), consumed, so the same
+// code cannot confirm a second reset. The key that opens the secret must be readable.
+priv fn code_ok(u: wrm.users.UserRow, code: str, now: std.time.Timestamp, db_path: str) -> bool needs { sql.Db, std.sys.Env, std.sys.Fs } fails { ResetFailed, sql.Error } {
+    let key = try { wrm.crypto.load_key(db_path)? } catch {
+        _ => fail ResetFailed.Says { text: "the encryption key cannot be read; nothing was changed" },
+    }
+    let (method, _left) = consume_second_factor(u, code, now, key.view_of())?
+    method.len() > 0
+}
+
+// The reset (cliDoReset): a temporary password, every sign-in of the account ended, the lock cleared, the
+// optional 2FA turn-off, the directory links removed, a disabled account kept disabled, the audit entry,
+// the alert, and the report. Answers the report's text.
+priv fn do_reset(u: wrm.users.UserRow, reset_2fa: bool, host: str, stored: Map<str, str>, env: Map<str, str>, db_path: str) -> str needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random, wrm.audit_queue.AuditQueue } fails { sql.Error, std.os.Errno, wrm.bcrypt.BcryptError } {
+    let pw = random_password()?
+    let hash = wrm.bcrypt.hash_password(pw, wrm.users.BCRYPT_COST)?
+    let directories = directory_names(u.id)?
+    let now_str = wrm.audit.now_rfc()
+    let uid = u.id
+    let uname = u.username.clone()
+    // the tables are looked at before the transaction: a query inside it would need a second connection
+    let has_ldap = table_exists("ldap_identities")?
+    let has_passkeys = table_exists("passkeys")?
+    let _ = sql.tx_write(|mut t: sql.Tx| -> i64 {
+        // localPasswordOnly: the local password is the way to sign in again
+        let _ = t.exec(sql"UPDATE users SET sso_only = 0 WHERE id = $uid")?
+        if has_ldap {
+            let _ = t.exec(sql"DELETE FROM ldap_identities WHERE user_id = $uid")?
+        }
+        let _ = t.exec(sql"UPDATE users SET password_hash = $hash, must_change_password = 1, failed_logins = 0, locked_until = '', password_changed_at = $now_str WHERE id = $uid")?
+        if reset_2fa {
+            let _ = t.exec(sql"UPDATE users SET totp_secret = '', totp_enabled = 0, totp_pending = '', recovery_codes = '' WHERE id = $uid")?
+            if has_passkeys {
+                let _ = t.exec(sql"DELETE FROM passkeys WHERE user_id = $uid")?
+            }
+        }
+        // changeSignIn: every sign-in session of the account ends (this command has none)
+        t.exec(sql"DELETE FROM auth_sessions WHERE user_id = $uid")?
+    })?
+    // A disabled account stays disabled, unless WRM has no other active administrator.
+    let was_disabled = wrm.users.user_disabled(u)
+    let disabled_note = if was_disabled {
+        let enabled = sql"UPDATE users SET disabled = 0 WHERE id = $uid AND is_admin = 1 AND NOT EXISTS (SELECT 1 FROM users WHERE is_admin = 1 AND disabled = 0)".exec()?
+        if enabled == 1 {
+            "The account was disabled. It is enabled again because WRM has no other active administrator."
+        } else {
+            "The account is disabled and stays so. An administrator can enable it in Admin → Users."
+        }
+    } else {
+        ""
+    }
+    // mailDropPending: a new password forgets a pending address
+    drop_pending_address(uid)?
+    let mode = reset_mode(stored, env)
+    let count = directories.len()
+    let details = "{\"cli\":true,\"directories_unlinked\":${std.text.show(count)},\"disabled\":${bool_text(was_disabled)},\"mode\":${wrm.audit.json_str(mode)},\"reset_2fa\":${bool_text(reset_2fa)}}"
+    audit_write(stored, env, "", 0i64, "cli", "admin.user_password_reset", uname, details)
+    let alerted = alert_done_raise(stored, env, uname, host, reset_2fa)
+    let report = "New temporary password for ${uname}: ${pw}\n(The user must change it after signing in.)\n"
+    let with_disabled = if disabled_note.len() > 0 { "${report}${disabled_note}\n" } else { report }
+    let with_dirs = directories_text(with_disabled, directories)
+    // localLoginLimited: a password sign-in is allowed only to the break-glass administrators, and only
+    // while a directory provider is enabled (Go ignores a failed read here, and so does this, with a line)
+    let local_login = wrm.settings.get_setting("local_login", stored, env)
+    let limited = try { wrm.users.local_login_limited(local_login)? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("the sign-in setting of the providers cannot be read; the local sign-in note is left out")
+            false
+        },
+    }
+    let with_limit = if limited && !wrm.users.user_break_glass(u) {
+        "${with_dirs}This WRM accepts a local password only from break-glass administrators (setting local_login), so this one does not sign in yet. Let a break-glass administrator allow it, or start WRM with the environment variable WRM_LOCAL_LOGIN=all until sign-in works again.\n"
+    } else {
+        with_dirs
+    }
+    if alerted {
+        "${with_limit}Every administrator was told about this reset (security alert).\n"
+    } else {
+        with_limit
+    }
+}
+
+// The lines of the directory links the reset removed, one line per link.
+priv fn directories_text(move text: str, move names: Vec<str>) -> str {
+    let out = text
+    for d in names {
+        out.push("The account signed in through the directory ${d}. That link is removed, so it signs in with this password.\n")
+    }
+    out
+}
+
+// The names of the directories an account is linked to, read before the reset removes the links
+// (ldapIdentityList). A database without the table has no link.
+priv fn directory_names(user_id: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out = Vec.new<str>()
+    if !table_exists("ldap_identities")? {
+        return out
+    }
+    let rows = sql"SELECT COALESCE(d.name, '') AS name FROM ldap_identities i LEFT JOIN ldap_directories d ON d.id = i.directory_id WHERE i.user_id = $user_id ORDER BY i.id".query_as<DirectoryName>()?
+    for r in rows {
+        out.push(r.name.clone())
+    }
+    out
+}
+
+// Does a table exist in this database? Go's tables for the directories and the passkeys may be missing.
+priv fn table_exists(name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = $name".scalar<i64>()? > 0
+}
+
+// A random temporary password (randomPassword): CLI_PASSWORD_LEN characters of the alphabet.
+priv fn random_password() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let b = std.sys.Random.bytes(CLI_PASSWORD_LEN)?
+    let v = b.view_of()
+    let size = CLI_PASSWORD_ALPHABET.len()
+    let out = ""
+    for i in 0..CLI_PASSWORD_LEN {
+        let k = v[i].to_u64() % size
+        out.push(CLI_PASSWORD_ALPHABET[k..k + 1u64].clone())
+    }
+    out
+}
