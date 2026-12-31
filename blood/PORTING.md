@@ -1161,7 +1161,20 @@ as of 2026-12-30.
   change, because this build has no room. Lands with the room model.
 - **Bookmark shares.** `share_token` on `GET /api/bookmarks?conn=ID` and
   `POST /api/bookmarks/resolve`.
-- **Folder-share revalidation.**
+- **Folder-share revalidation: not ported, blocked.** Go's `revalidateFolderShares`
+  (shares.go:1607) runs after three folder routes: a folder's defaults change (`updateFolder`,
+  helpers.go:873), a folder reorder (folders.go:395) and a folder delete (main.go:3158). For each
+  share of the owner that holds a folder it calls `revalidateShare` (shares.go:1628), which runs
+  `revalidateRoom` (collab.go:980: room members get their new role or are kicked) and `endHere`
+  (live_access.go:321): every live terminal, desktop, tunnel, AI session, transfer or app whose
+  share access no longer passes `shareRefuses` (live_access.go:206; it checks the share, the role and
+  `shareHasConnection`, shares.go:571, which walks the folder subtree) ends with that refusal's text.
+  It writes no audit entry of its own. Blocked in this build by: (1) the folders module: the folder
+  update, reorder and delete routes are not ported (`CONN_FOLDER_NOT_PORTED` refuses a folder change
+  on a connection), so no Blood route can trigger it; (2) the live-access model (terminals, tunnels,
+  AI, transfers, apps), which is not ported, so `endHere` has nothing to end; (3) the room model,
+  which lands with P5. The share walk exists (`shared_folder_ids`, shares.blood), but it only
+  counts. Port it with the folders routes, after (2) and (3), with a route test per trigger.
 - **Tag-scoped bookmarks, the gap.** A tag with a combining mark, a circled letter or a
   character newer than Unicode 17 is refused (400); Go normalises some of them. Closed when
   Blood tells marks from letters exactly, or when the Unicode versions agree and `TAG_GAP`
