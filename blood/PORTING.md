@@ -874,7 +874,7 @@ The SIEM export, for the one kind that stays on this machine. After every stored
 audit write runs the export pass (`audit_write_ref`, after the alert rows; Go's `siemNotify` and
 `siemRunOnce`): each enabled `jsonl` destination gets the entries after its cursor, one line each.
 The table `siem_destinations` is Go's DDL, added by `store.ensure_schema` with `CREATE TABLE IF NOT
-EXISTS` (additive). Each binary's start on the other's database is not run yet. A line is Go's `siemEvent`
+EXISTS` (additive). Each binary's start on the other's database was run (the runtime check below). A line is Go's `siemEvent`
 document as `json.Marshal` writes it: keys sorted at every level, Go's string escapes, a float64 for
 each number (`number_text`, `go_float`), the identity of the user from the users and identity tables
 (`identity_of`, the OIDC and LDAP shapes of Go's `siemIdentityOf`). A detail that is not JSON, or has a
@@ -955,8 +955,22 @@ Blood http package this build compiles (the cache entry `f5ffc6d8…`) and the s
 
 So the pass and the audit queue never overlap in this build. A lock is needed before any route runs on a
 worker thread (a `WorkerLane`, a `PoolTasks` fork or a shard). It would be a `std.sync.Shared` with
-`new_mutex`, as `audit_queue.blood` holds its state, and it must cover the cursor read and the write. Gap: no
-two requests were sent to a running build at once; the result rests on the source above.
+`new_mutex`, as `audit_queue.blood` holds its state, and it must cover the cursor read and the write. Runtime check (2026-12-31, origin/main 2f70e1d, scratch folders under /tmp, invented names). 20 parallel
+clients sent 200 snippet creates to a running build; each is an audit write with a jsonl export. The file
+held the 226 audit entries once each, in order, with no gap or repeat, and the cursor equalled the newest
+id. A second run of 200 writes on a database a Go binary had written gave 205 entries and 205 lines. The
+build's process had one OS thread throughout (sampled every 10 ms), so the reading above holds for this
+build; it is not a proof for every interleaving.
+
+The same run checked the file. Mode 0600 on the file and on the rotated file. A symbolic link was refused at
+creation (400) and at export time: the cursor stayed, `failed` was recorded, the target was not written, and
+the next write delivered the waiting entries. Rotation at the fixed 100 MB limit (a sparse 101 MB file, since
+the route has no limit setting) kept four files and dropped the oldest.
+
+Cross-binary start, both ways: the Go binary started on a Blood-written database and listed its jsonl
+destination; the Blood binary started on a Go-written database and listed its destination. Both answered
+`/api/auth/config` with 200 (Go's `/api/` answers 401, Blood's 404). Go wrote its upgrade-copy entry and a
+sign-in to the Blood database, Blood wrote a sign-in to the Go database, and each export reached the file.
 
 **P4, S3 admin route: `/api/admin/siem`, kind `jsonl` only (`admin_siem_routes.blood`, `siem_jsonl.blood`).**
 Ported the list, the create, the update and the delete of Go's `apiAdminSIEMHandler` for the jsonl kind. The
