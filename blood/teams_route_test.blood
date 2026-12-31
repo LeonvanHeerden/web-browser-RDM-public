@@ -1,0 +1,292 @@
+namespace wrm.serve
+
+// The route tests of the teams (teams_routes.blood): GET /api/teams, the administrator's list, create, update and
+// delete, their refusals in Go's order, the who-policy rules (a team a policy names is not renamed or deleted),
+// the step-up, the audit entries, and the paths the router does not take (answered by the catch-all). Accounts
+// and sessions come from admin_settings_route_test.blood (adm_accounts: demo-root, an administrator, and demo-user,
+// with the tokens tok-demo-root and tok-demo-user). Invented names only: demo-team, demo-user, demo-admin. Each test
+// is a fresh in-memory database, so the first team has id 1 and demo-user has id 2.
+
+priv fn teams_accounts() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    wrm.audit.ensure_schema()?
+    wrm.connections.ensure_schema()?
+    wrm.shares.ensure_schema()?
+    adm_accounts()?
+}
+
+priv fn teams_get(path: str, token: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(http.TestReq.get(path), token))
+}
+
+priv fn teams_post(token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/admin/teams")), token).body_json(body))
+}
+
+priv fn teams_put(token: str, id: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.put("/api/admin/teams/${id}")), token).body_json(body))
+}
+
+priv fn teams_delete(token: str, id: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.delete("/api/admin/teams/${id}")), token))
+}
+
+priv fn teams_rows(name: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM teams WHERE name = $name".scalar<i64>()?
+}
+
+priv fn teams_members(team_id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM team_members WHERE team_id = $team_id".scalar<i64>()?
+}
+
+// The first team of the tests: demo-team, with demo-user as its lead.
+priv fn make_team(name: str) -> http.TestRes needs { http.App } {
+    teams_post("tok-demo-root", "{\"name\":\"${name}\",\"members\":[{\"user_id\":2,\"lead\":true}]}")
+}
+
+test "teams: the sign-in first: no session is 401 on the list and on the writes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        teams_accounts()?
+        let list = http.call_req(http.TestReq.get("/api/teams"))
+        assert list.status == 401
+        assert (list.body_text()?) == "{\"error\":\"Unauthorized\"}"
+        let admin = http.call_req(csrf_req(http.TestReq.post("/api/admin/teams")).body_json("{\"name\":\"demo-team\"}"))
+        assert admin.status == 401
+        assert teams_rows("demo-team")? == 0
+    }
+}
+
+test "teams: the list for a signed-in user is the teams and the caller's own, in Go's shape" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        teams_accounts()?
+        let empty = teams_get("/api/teams", "tok-demo-user")
+        assert empty.status == 200
+        assert (empty.body_text()?) == "{\"mine\":[],\"teams\":[]}"
+        assert make_team("demo-team").status == 200
+        let body = teams_get("/api/teams", "tok-demo-user").body_text()?
+        assert body == "{\"mine\":[{\"id\":1,\"lead\":true,\"name\":\"demo-team\"}],\"teams\":[{\"id\":1,\"member_count\":1,\"name\":\"demo-team\"}]}"
+        // the administrator is in no team: mine is empty for the administrator
+        let root = teams_get("/api/teams", "tok-demo-root").body_text()?
+        assert root.starts_with("{\"mine\":[],\"teams\":[{\"id\":1,")
+    }
+}
+
+test "teams: the list answers only GET; another method is 405 after the sign-in" {
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        teams_accounts()?
+        let post = http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/teams")), "tok-demo-user"))
+        assert post.status == 405
+        assert (post.body_text()?) == "{\"error\":\"Method not allowed\"}"
+        let anon = http.call_req(csrf_req(http.TestReq.post("/api/teams")))
+        assert anon.status == 401
+    }
+}
+
+test "teams: the administrator's list is for administrators, and writes need the administrator" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        teams_accounts()?
+        let plain = teams_get("/api/admin/teams", "tok-demo-user")
+        assert plain.status == 403
+        assert (plain.body_text()?) == "{\"error\":\"Admin access required\"}"
+        let root = teams_get("/api/admin/teams", "tok-demo-root")
+        assert root.status == 200
+        assert (root.body_text()?) == "[]"
+        let made = teams_post("tok-demo-user", "{\"name\":\"demo-team\"}")
+        assert made.status == 403
+        assert teams_rows("demo-team")? == 0
+    }
+}
+
+test "teams: create with members answers the id, lists the members, and is audited as admin.team_created" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        teams_accounts()?
+        let made = make_team("  demo-team  ")
+        assert made.status == 200
+        assert (made.body_text()?) == "{\"id\":1,\"name\":\"demo-team\",\"ok\":true}"
+        assert (adm_last_details("admin.team_created")?) == "{\"leads\":1,\"members\":1,\"team_id\":1}"
+        assert adm_count("admin.team_created", "demo-team")? == 1
+        let who = sql"SELECT username FROM audit_log WHERE action = 'admin.team_created' ORDER BY id DESC LIMIT 1".scalar<str>()?
+        assert who == "demo-root"
+        let body = teams_get("/api/admin/teams", "tok-demo-root").body_text()?
+        assert body.starts_with("[{\"created_at\":\"")
+        assert body.contains("\"description\":\"\",\"id\":1,\"member_count\":1,\"members\":[{\"disabled\":false,\"display_name\":\"\",\"lead\":true,\"user_id\":2,\"username\":\"demo-user\"}],\"name\":\"demo-team\",\"policies\":[],\"shares\":0}]")
+    }
+}
+
+test "teams: a create refused by the body, the name or the unique name stores nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        teams_accounts()?
+        let bad = teams_post("tok-demo-root", "not json")
+        assert bad.status == 400
+        assert (bad.body_text()?) == "{\"error\":\"Bad JSON\"}"
+        let unnamed = teams_post("tok-demo-root", "{\"description\":\"x\"}")
+        assert (unnamed.body_text()?) == "{\"error\":\"Enter a team name\"}"
+        let invalid = teams_post("tok-demo-root", "{\"name\":\"-demo\"}")
+        assert invalid.status == 400
+        assert (invalid.body_text()?).starts_with("{\"error\":\"a team name has 1–40 letters")
+        assert make_team("demo-team").status == 200
+        let dup = teams_post("tok-demo-root", "{\"name\":\"DEMO-TEAM\"}")
+        assert dup.status == 400
+        assert (dup.body_text()?) == "{\"error\":\"A team with this name already exists\"}"
+        assert teams_rows("DEMO-TEAM")? == 1
+        assert adm_count("admin.team_created", "DEMO-TEAM")? == 0
+    }
+}
+
+test "teams: an update renames, sets the description and the members, and is audited as admin.team_updated" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        teams_accounts()?
+        assert make_team("demo-team").status == 200
+        let renamed = teams_put("tok-demo-root", "1", "{\"name\":\"demo-ops\"}")
+        assert renamed.status == 200
+        assert (renamed.body_text()?) == "{\"id\":1,\"name\":\"demo-ops\",\"ok\":true}"
+        assert (adm_last_details("admin.team_updated")?) == "{\"renamed_from\":\"demo-team\",\"team_id\":1}"
+        // the members: a repeat is kept once with its first lead flag, an unknown user is skipped
+        let members = teams_put("tok-demo-root", "1", "{\"description\":\" Demo ops team \",\"members\":[{\"user_id\":2,\"lead\":false},{\"user_id\":2,\"lead\":true},{\"user_id\":99,\"lead\":true}]}")
+        assert members.status == 200
+        assert (members.body_text()?) == "{\"id\":1,\"name\":\"demo-ops\",\"ok\":true}"
+        assert (adm_last_details("admin.team_updated")?) == "{\"leads\":0,\"members\":1,\"team_id\":1}"
+        let stored = sql"SELECT description AS description FROM teams WHERE id = 1".scalar<str>()?
+        assert stored == "Demo ops team"
+        assert teams_members(1)? == 1
+        // an empty member list removes them
+        let none = teams_put("tok-demo-root", "1", "{\"members\":[]}")
+        assert none.status == 200
+        assert (adm_last_details("admin.team_updated")?) == "{\"leads\":0,\"members\":0,\"team_id\":1}"
+        assert teams_members(1)? == 0
+    }
+}
+
+test "teams: a rename or a delete is refused while a who-policy names the team, and nothing changes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        teams_accounts()?
+        assert make_team("demo-team").status == 200
+        let _ = wrm.store.save("ssh_ca_users", "teams:Other,DEMO-TEAM")?
+        let rename = teams_put("tok-demo-root", "1", "{\"name\":\"demo-ops\"}")
+        assert rename.status == 409
+        assert (rename.body_text()?) == "{\"error\":\"The team is named in the policies ssh_ca_users: change them before renaming it\"}"
+        // a change of case only is not a rename of the team, so the policy does not refuse it
+        let recase = teams_put("tok-demo-root", "1", "{\"name\":\"DEMO-TEAM\"}")
+        assert recase.status == 200
+        let del = teams_delete("tok-demo-root", "1")
+        assert del.status == 409
+        assert (del.body_text()?) == "{\"error\":\"The team is named in the policies ssh_ca_users: change them first\"}"
+        assert teams_rows("DEMO-TEAM")? == 1
+        assert adm_count("admin.team_deleted", "DEMO-TEAM")? == 0
+    }
+}
+
+test "teams: a delete removes the team, its members and its share links, and is audited as admin.team_deleted" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        teams_accounts()?
+        assert make_team("demo-team").status == 200
+        let del = teams_delete("tok-demo-root", "1")
+        assert del.status == 200
+        assert (del.body_text()?) == "{\"ok\":true}"
+        assert (adm_last_details("admin.team_deleted")?) == "{\"members\":1,\"shares\":0,\"team_id\":1}"
+        assert adm_count("admin.team_deleted", "demo-team")? == 1
+        assert teams_rows("demo-team")? == 0
+        assert teams_members(1)? == 0
+        assert (teams_get("/api/admin/teams", "tok-demo-root").body_text()?) == "[]"
+        // a second delete of the same id is not found
+        let again = teams_delete("tok-demo-root", "1")
+        assert again.status == 404
+        assert (again.body_text()?) == "{\"error\":\"Team not found\"}"
+    }
+}
+
+test "teams: the id part: Bad ID for a non-id, Team not found for a missing one, 405 for another method on a team" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        teams_accounts()?
+        assert make_team("demo-team").status == 200
+        let word = teams_put("tok-demo-root", "abc", "{\"name\":\"demo-ops\"}")
+        assert word.status == 400
+        assert (word.body_text()?) == "{\"error\":\"Bad ID\"}"
+        let zero = teams_delete("tok-demo-root", "0")
+        assert (zero.body_text()?) == "{\"error\":\"Bad ID\"}"
+        let missing = teams_put("tok-demo-root", "9", "{\"name\":\"demo-ops\"}")
+        assert missing.status == 404
+        assert (missing.body_text()?) == "{\"error\":\"Team not found\"}"
+        assert teams_rows("demo-team")? == 1
+    }
+}
+
+test "teams: an update with a bad body or a taken name stores nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        teams_accounts()?
+        assert make_team("demo-team").status == 200
+        assert make_team("demo-ops").status == 200
+        let bad = teams_put("tok-demo-root", "1", "{\"members\":\"two\"}")
+        assert (bad.body_text()?) == "{\"error\":\"Bad JSON\"}"
+        let taken = teams_put("tok-demo-root", "1", "{\"name\":\"Demo-Ops\",\"members\":[{\"user_id\":2,\"lead\":true}]}")
+        assert taken.status == 400
+        assert (taken.body_text()?) == "{\"error\":\"A team with this name already exists\"}"
+        // nothing of the refused write is stored: the members are as they were
+        assert (adm_count("admin.team_updated", "Demo-Ops")? == 0)
+        assert teams_rows("demo-team")? == 1
+        assert teams_members(1)? == 1
+    }
+}
+
+test "teams: with the step-up policy on, a stale session gets Go's answer for a change, and the list needs none" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        teams_accounts()?
+        let root = sql"SELECT id FROM users WHERE username = 'demo-root'".scalar<i64>()?
+        adm_stale_session(root, "tok-stale")?
+        let _ = wrm.store.save("require_step_up", "1")?
+        let stale = teams_post("tok-stale", "{\"name\":\"demo-team\"}")
+        assert stale.status == 403
+        let body = stale.body_text()?
+        assert body.contains("\"action\":\"team\"")
+        assert body.contains("\"step_up\":true")
+        assert teams_rows("demo-team")? == 0
+        let list = teams_get("/api/admin/teams", "tok-stale")
+        assert list.status == 200
+    }
+}
+
+test "teams: the admin paths the router does not take are answered as Go's handler does" {
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        teams_accounts()?
+        assert make_team("demo-team").status == 200
+        // a path with a second segment: the administrator gets Bad ID, a plain user gets the 403
+        let two = http.call_req(with_cookie(csrf_req(http.TestReq.put("/api/admin/teams/1/x")), "tok-demo-root").body_json("{}"))
+        assert two.status == 400
+        assert (two.body_text()?) == "{\"error\":\"Bad ID\"}"
+        let plain = http.call_req(with_cookie(csrf_req(http.TestReq.put("/api/admin/teams/1/x")), "tok-demo-user").body_json("{}"))
+        assert plain.status == 403
+        // another method on one team is 405 after the team is found, and 404 for a team that is not there
+        let get_one = teams_get("/api/admin/teams/1", "tok-demo-root")
+        assert get_one.status == 405
+        assert (get_one.body_text()?) == "{\"error\":\"Method not allowed\"}"
+        let get_missing = teams_get("/api/admin/teams/9", "tok-demo-root")
+        assert get_missing.status == 404
+        // a trailing slash is trimmed, as Go trims it
+        let slash = teams_get("/api/admin/teams/1/", "tok-demo-root")
+        assert slash.status == 405
+        let list = teams_get("/api/admin/teams/", "tok-demo-root")
+        assert list.status == 200
+        assert list.body_text()?.starts_with("[{\"created_at\"")
+        // no method on the collection but GET and POST
+        let patch_req = http.call_req(with_cookie(csrf_req(http.TestReq.patch("/api/admin/teams")), "tok-demo-root"))
+        assert patch_req.status == 405
+        // the anonymous caller is 401 before the handler
+        let anon = http.call_req(csrf_req(http.TestReq.delete("/api/admin/teams/1/x")))
+        assert anon.status == 401
+    }
+}
+
+test "teams: the who-policies that name a team: a case-blind name, in Go's key order" {
+    let stored = Map.new<str, str>()
+    stored.insert("ssh_ca_users", "teams:Other, demo-TEAM")
+    stored.insert("serial_ports", "teams:demo-team")
+    stored.insert("proxies", "teams:Other")
+    stored.insert("network_tools", "operators")
+    let env = Map.new<str, str>()
+    let named = wrm.teams.policies_naming("demo-team", stored, env)
+    assert named.len() == 2u64
+    assert named[0] == "serial_ports"
+    assert named[1] == "ssh_ca_users"
+    assert wrm.teams.policies_naming("demo-ops", stored, env).len() == 0u64
+}

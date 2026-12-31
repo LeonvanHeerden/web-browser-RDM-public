@@ -90,37 +90,15 @@ pub const SHARE_PARTICIPANTS_DDL: str = "CREATE TABLE IF NOT EXISTS share_partic
         last_ip TEXT NOT NULL DEFAULT '',
         UNIQUE(share_id, pkey))"
 
-pub const TEAMS_DDL: str = "CREATE TABLE IF NOT EXISTS teams (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-        description TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL DEFAULT '')"
-
-pub const TEAM_MEMBERS_DDL: str = "CREATE TABLE IF NOT EXISTS team_members (
-        team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
-        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        lead INTEGER NOT NULL DEFAULT 0,
-        added_at TEXT NOT NULL DEFAULT '',
-        PRIMARY KEY (team_id, user_id))"
-
-pub const SHARE_TEAMS_DDL: str = "CREATE TABLE IF NOT EXISTS share_teams (
-        share_id INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
-        team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
-        role TEXT NOT NULL DEFAULT 'operator',
-        added_at TEXT NOT NULL DEFAULT '',
-        PRIMARY KEY (share_id, team_id))"
-
-// ensure_schema creates the share tables with their index, and the teams tables the shares' teams read.
-// Running it again on a database Go wrote is a no-op.
+// ensure_schema creates the share tables with their index, and the teams tables the shares' teams read
+// (teams.blood owns those). Running it again on a database Go wrote is a no-op.
 pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
     sql.exec_script(SHARE_LINKS_DDL)?
     sql.exec_script(SHARE_ITEMS_DDL)?
     sql.exec_script(SHARE_MEMBERS_DDL)?
     sql.exec_script(SHARE_MEMBERS_INDEX)?
     sql.exec_script(SHARE_PARTICIPANTS_DDL)?
-    sql.exec_script(TEAMS_DDL)?
-    sql.exec_script(TEAM_MEMBERS_DDL)?
-    sql.exec_script(SHARE_TEAMS_DDL)?
+    wrm.teams.ensure_schema()?
     add_folder_parent()?
 }
 

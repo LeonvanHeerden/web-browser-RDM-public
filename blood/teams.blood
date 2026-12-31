@@ -1,0 +1,365 @@
+namespace wrm.teams
+
+// Blood port of the teams of remote-manager/teams.go: a team is a named group of users with optional leads.
+// This module holds the tables (Go's ensureTable, the same DDL, additive), the team directory's reads and
+// writes (the list, a team's members, a user's teams, the who-policies that name a team, the rename, the
+// description, the members, the delete) and the rule of a team name (validTeamName, teamNameRe). The routes
+// are in teams_routes.blood, and the answers and the audit entries are Go's there.
+//
+// Team names are unique without case (the column is COLLATE NOCASE). A name is trimmed and its white space
+// joined to one space (strings.Fields), then 1 to 40 bytes of letters, digits, space, '.', '_' or '-',
+// starting with a letter or a digit.
+//
+// Not here, and why:
+//   - the live pushes of a change (Go's revalidateShare, rolesChanged and the hub's ai_policy_changed): no
+//     room of a share is open in this build (blood/PORTING.md);
+//   - the team's share role for a member (teamShareRole) and the share list a member sees through a team: the
+//     share side reads share_teams and team_members in Go, and is not ported (blood/PORTING.md);
+//   - handOver's suggestion of a team lead, the policy flags of /api/auth/me and the teams list of that payload:
+//     they need the user's team names passed in (blood/PORTING.md);
+//   - the JIT approver check for teams:<names>: access_policy.blood's who_allows takes the team names as input.
+// Deviation: Go's strings.Fields splits on every Unicode space; this build splits on ASCII white space, so a
+// name with another space is refused here.
+
+// The tables (main.go ensureTable). share_teams (the share's teams, shares.blood's table) is created here too:
+// the team counts and the team delete read it, and a database may not have the share tables yet.
+pub const TEAMS_DDL: str = "CREATE TABLE IF NOT EXISTS teams (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        description TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT '')"
+
+pub const SHARE_TEAMS_DDL: str = "CREATE TABLE IF NOT EXISTS share_teams (
+        share_id INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+        team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+        role TEXT NOT NULL DEFAULT 'operator',
+        added_at TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (share_id, team_id))"
+
+pub const TEAM_MEMBERS_DDL: str = "CREATE TABLE IF NOT EXISTS team_members (
+        team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        lead INTEGER NOT NULL DEFAULT 0,
+        added_at TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (team_id, user_id))"
+
+// The refusal of a name that is not a team name (validTeamName's error, Go's words).
+pub const NAME_MESSAGE: str = "a team name has 1–40 letters, digits, spaces, '.', '_' or '-' and starts with a letter or digit"
+
+// The text of a duplicate name (saveTeam's answer for an insert or a rename that the unique index refuses).
+pub const DUPLICATE_MESSAGE: str = "A team with this name already exists"
+
+// The who-policy keys (roles.go whoPolicies), in the order Go's sortedKeys gives them.
+pub fn who_policy_keys() -> Vec<str> {
+    let out = Vec.new<str>()
+    for k in ["ai_assistant", "ai_mcp", "ai_opencode", "ai_opencode_sandbox", "ai_personal_keys", "bitwarden", "git_checks", "git_gitignore_mr", "git_install", "git_medium", "git_restart", "git_rollback", "git_transfer", "git_update", "git_upgrade", "medium_native", "network_tools", "proxies", "serial_ports", "ssh_ca_users", "tunnel_remote_forward", "tunnel_users"] {
+        out.push(k.clone())
+    }
+    out
+}
+
+// ─── Names (validTeamName) ───────────────────────────
+
+priv fn is_space(c: u8) -> bool {
+    c == 32u8 || (c >= 9u8 && c <= 13u8)
+}
+
+priv fn is_alnum(c: u8) -> bool {
+    (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+}
+
+// strings.Fields: the words of s, split at white space and never empty.
+priv fn words(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let b: [u8] = s
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= b.len() {
+        let c: u8 = if i == b.len() { 32u8 } else { b[i] }
+        if is_space(c) {
+            if i > start {
+                out.push(s[start..i].clone())
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    out
+}
+
+// The shape of teamNameRe: 1 to 40 bytes, the first a letter or a digit, the rest letters, digits, space,
+// '.', '_' or '-'. Only ASCII passes, as the Go pattern is ASCII.
+priv fn name_shape_ok(n: str) -> bool {
+    let b: [u8] = n
+    if b.len() == 0 || b.len() > 40 {
+        return false
+    }
+    if !is_alnum(b[0]) {
+        return false
+    }
+    for i in 1..b.len() {
+        let c = b[i]
+        if !(is_alnum(c) || c == 32u8 || c == 95u8 || c == 46u8 || c == 45u8) {
+            return false
+        }
+    }
+    true
+}
+
+// validTeamName (teams.go): the name with its words joined by one space, or None when it is not a team name.
+pub fn valid_name(raw: str) -> Option<str> {
+    let n = std.text.join(words(raw), " ")
+    if !name_shape_ok(n) {
+        return .None
+    }
+    .Some(n)
+}
+
+// The names of a team and of another are the same when they differ only in case (EqualFold).
+pub fn same_name(a: str, b: str) -> bool {
+    std.text.lower(a) == std.text.lower(b)
+}
+
+// ─── Rows ────────────────────────────────────────────
+
+// A team with its member count and the number of shares it is in (teamsList).
+@derive(sql.Row)
+pub struct TeamRow {
+    id: i64,
+    name: str,
+    description: str,
+    created_at: str,
+    member_count: i64,
+    share_count: i64,
+}
+
+// A member of a team: the user, the lead flag and whether the account is disabled (teamMembers).
+@derive(sql.Row)
+pub struct MemberRow {
+    user_id: i64,
+    username: str,
+    display_name: str,
+    lead: i64,
+    disabled: i64,
+}
+
+// A team of a user, with the user's lead flag (userTeams).
+@derive(sql.Row)
+pub struct UserTeamRow {
+    id: i64,
+    name: str,
+    lead: i64,
+}
+
+@derive(sql.Row)
+pub struct NameRow {
+    name: str,
+}
+
+@derive(Copy, sql.Row)
+pub struct TeamIdRow {
+    id: i64,
+}
+
+@derive(Copy, sql.Row)
+pub struct UserIdRow {
+    user_id: i64,
+}
+
+// One member as the body names it (teamInput.Members): a user id and the lead flag.
+@derive(Copy)
+pub struct MemberIn {
+    user_id: i64,
+    lead: bool,
+}
+
+// The outcome of a save: the team's id, whether the name was taken (nothing was written), the members
+// kept, the leads among them, and whether a member was removed.
+@derive(Copy)
+pub struct SaveResult {
+    id: i64,
+    duplicate: bool,
+    members: i64,
+    leads: i64,
+    removed: bool,
+}
+
+// ─── Schema ──────────────────────────────────────────
+
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(TEAMS_DDL)?
+    sql.exec_script(TEAM_MEMBERS_DDL)?
+    sql.exec_script(SHARE_TEAMS_DDL)?
+}
+
+// ─── Reads ───────────────────────────────────────────
+
+// Every team by name (without case), with its member count and its share count (teamsList).
+pub fn list_all() -> Vec<TeamRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT t.id AS id, t.name AS name, COALESCE(t.description, '') AS description, COALESCE(t.created_at, '') AS created_at, (SELECT COUNT(*) FROM team_members m WHERE m.team_id = t.id) AS member_count, (SELECT COUNT(*) FROM share_teams s WHERE s.team_id = t.id) AS share_count FROM teams t ORDER BY t.name COLLATE NOCASE".query_as<TeamRow>()?
+}
+
+// The members of a team, by user name (without case) (teamMembers).
+pub fn members_of_team(team_id: i64) -> Vec<MemberRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT u.id AS user_id, u.username AS username, COALESCE(u.display_name, '') AS display_name, m.lead AS lead, u.disabled AS disabled FROM team_members m JOIN users u ON u.id = m.user_id WHERE m.team_id = $team_id ORDER BY u.username COLLATE NOCASE".query_as<MemberRow>()?
+}
+
+// The teams a user is in, by name (without case) (userTeams).
+pub fn teams_of_user(user_id: i64) -> Vec<UserTeamRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT t.id AS id, t.name AS name, tm.lead AS lead FROM team_members tm JOIN teams t ON t.id = tm.team_id WHERE tm.user_id = $user_id ORDER BY t.name COLLATE NOCASE".query_as<UserTeamRow>()?
+}
+
+// The stored name of a team, or None when there is no such team.
+pub fn name_of(id: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT name AS name FROM teams WHERE id = $id".query_as<NameRow>()?
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(rows[0].name.clone())
+}
+
+// The number of shares a team is in (sharesOfTeam, counted).
+pub fn share_count_of(team_id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM share_teams WHERE team_id = $team_id".scalar<i64>()?
+}
+
+// teamPolicies (teams.go): the who-policies whose value names the team, in the order of who_policy_keys.
+// A policy names a team when its value starts with "teams:" and one of its names is the team's (without case).
+pub fn policies_naming(name: str, stored: Map<str, str>, env: Map<str, str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for k in who_policy_keys() {
+        let v = wrm.settings.get_setting(k, stored, env)
+        if !v.starts_with("teams:") {
+            continue
+        }
+        let rest = v[6..v.len()].clone()
+        let named = false
+        for part in rest.split(",") {
+            if same_name(std.text.trim(part), name) {
+                named = true
+            }
+        }
+        if named {
+            out.push(k.clone())
+        }
+    }
+    out
+}
+
+// ─── Writes ──────────────────────────────────────────
+
+// Creates a team (id 0) or saves one (the rename, the description and the members), in one transaction.
+// old_name is the team's stored name ("" for a create); name is the name it takes (equal to old_name when
+// the body sends none). A name another team has refuses the write: nothing is stored, and the result says so.
+pub fn save(id: i64, name: str, old_name: str, description: Option<str>, members: Option<Vec<MemberIn>>, now: str) -> SaveResult needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut t: sql.Tx| -> SaveResult {
+        write_team(t, id, name, old_name, description, members, now)?
+    })?
+}
+
+// The writes of save, in the caller's transaction (Go's saveTeam order: the insert or the rename first, so a
+// refused name stores nothing; then the description, then the members).
+priv fn write_team(t: sql.Tx, id: i64, name: str, old_name: str, description: Option<str>, members: Option<Vec<MemberIn>>, now: str) -> SaveResult needs { sql.Db } fails { sql.Error } {
+    let team = id
+    let duplicate = try {
+        if id == 0 {
+            let made = t.returning_one<TeamIdRow>(sql"INSERT INTO teams (name, description, created_at) VALUES ($name, '', $now) RETURNING id")?
+            team = made.id
+        } else if name != old_name {
+            let _ = t.exec(sql"UPDATE teams SET name = $name WHERE id = $id")?
+        }
+        false
+    } catch {
+        sql.Error.UniqueViolation => true,
+        e => fail e,
+    }
+    if duplicate {
+        return SaveResult { id: 0i64, duplicate: true, members: 0i64, leads: 0i64, removed: false }
+    }
+    match description {
+        .Some(d) => {
+            let text = wrm.users.truncate_str(std.text.trim(d), 300u64)
+            let _ = t.exec(sql"UPDATE teams SET description = $text WHERE id = $team")?
+        },
+        .None => {},
+    }
+    let kept = Vec.new<i64>()
+    let leads: i64 = 0i64
+    let removed = false
+    match members {
+        .Some(list) => {
+            for m in list {
+                let uid = m.user_id
+                let exists = t.scalar<i64>(sql"SELECT COUNT(*) FROM users WHERE id = $uid")?
+                if exists == 0i64 || kept.contains(uid) {
+                    continue
+                }
+                kept.push(uid)
+                if m.lead {
+                    leads += 1i64
+                }
+                let lead = wrm.shares.flag(m.lead)
+                let _ = t.exec(sql"INSERT INTO team_members (team_id, user_id, lead, added_at) VALUES ($team, $uid, $lead, $now) ON CONFLICT(team_id, user_id) DO UPDATE SET lead = excluded.lead")?
+            }
+            let current = t.query_as<UserIdRow>(sql"SELECT user_id AS user_id FROM team_members WHERE team_id = $team")?
+            for c in current {
+                if !kept.contains(c.user_id) {
+                    let gone = c.user_id
+                    let _ = t.exec(sql"DELETE FROM team_members WHERE team_id = $team AND user_id = $gone")?
+                    removed = true
+                }
+            }
+        },
+        .None => {},
+    }
+    SaveResult { id: team, duplicate: false, members: kept.len().to_i64(), leads: leads, removed: removed }
+}
+
+// Deletes a team with its members and its shares' links (deleteTeam). Go ignores the errors of these three
+// statements; this build keeps them, so a failed delete is not answered as done.
+pub fn delete_team(id: i64) -> () needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut t: sql.Tx| -> () {
+        let _ = t.exec(sql"DELETE FROM share_teams WHERE team_id = $id")?
+        let _ = t.exec(sql"DELETE FROM team_members WHERE team_id = $id")?
+        let _ = t.exec(sql"DELETE FROM teams WHERE id = $id")?
+    })?
+}
+
+// ─── Tests of the pure parts ─────────────────────────
+
+// The name a raw name checks to, or "#" when it is refused (no team name starts with "#").
+priv fn checked(raw: str) -> str {
+    match valid_name(raw) {
+        .Some(n) => n,
+        .None => "#",
+    }
+}
+
+test "team names: the words are joined by one space, and the shape is teamNameRe" {
+    assert checked("  Ops   Net\tteam ") == "Ops Net team"
+    assert checked("db-team.1_x") == "db-team.1_x"
+    assert checked("9lives") == "9lives"
+    assert checked("") == "#"
+    assert checked("-ops") == "#"
+    assert checked(" _ops") == "#"
+    assert checked("ops/team") == "#"
+    assert checked("ops,team") == "#"
+    assert checked("Opsé") == "#"
+}
+
+test "team names: 40 bytes at most" {
+    assert checked("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert checked("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == "#"
+}
+
+test "team names match without case" {
+    assert same_name("Ops", "ops")
+    assert !same_name("Ops", "Opsx")
+}
+
+test "who-policy keys are the 22 of Go's whoPolicies, sorted" {
+    let keys = who_policy_keys()
+    assert keys.len() == 22u64
+    assert keys[0] == "ai_assistant"
+    assert keys[21] == "tunnel_users"
+}
