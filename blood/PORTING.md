@@ -119,7 +119,7 @@ Blood supports the target, and use the Go build for those platforms meanwhile.
 | `linux/arm` (GOARM 6, 7) | No | `TODO(platform)` — Blood has no 32-bit arm target |
 | `linux/386` | No | `TODO(platform)` — Blood has no 32-bit x86 target |
 | `darwin/amd64` (Intel macOS) | Cross-compile only | `TODO(platform)` — not a runnable Blood target; revisit when supported |
-| `windows/amd64`, `windows/arm64` | No | `TODO(platform)` — Blood has no Windows target |
+| `windows/amd64`, `windows/arm64` | amd64: experimental in 0.0.28 (Windows 10/11 x86-64, `~/.blood/toolchains/v0.0.28/README.md:59`); arm64: No | `TODO(platform)` — amd64 is not supported properly yet; Blood has no Windows arm64 target |
 | `android/arm64` | No | `TODO(platform)` — Blood has no Android target |
 | `freebsd/amd64`, `freebsd/arm64` | No | `TODO(platform)` — Blood has no FreeBSD target |
 | `openbsd/amd64` | No | `TODO(platform)` — Blood has no OpenBSD target |
@@ -140,7 +140,7 @@ Linux arm64 or macOS 15+ arm64 host.
 | `security.go` egress guard, `netguard.go` address rules | `egress.blood` | decision layer ported and matrix-tested (the egress guard section below); the dialer, transport and redirect rule are not |
 | Addons (git, AI, MCP, notify, jobs, lint…) | one Blood module per addon | later phases; several need packages that don't exist yet (MCP exists: `pkg/mcp`) |
 | Secrets at rest (`encryptValue`) | `crypto.blood` (owner decision 2026-12-28) | format-compatible port done; CLI `secret-encrypt`/`secret-decrypt`/`secret-db`; server use lands with P3 |
-| SSH CA, JIT, device trust | — | blocked (no packages) |
+| SSH CA, JIT, device trust | — | blocked: SSH CA needs an SSH package (`ssh_ca.go` imports `golang.org/x/crypto/ssh`); JIT is not ported (`jit*.go` import only the standard library); device trust needs OIDC and LDAP, which are not ported (`security_posture.go:387-389`) |
 | `tools/` (test-parts, check-ui, check-links, wiki) | keep as-is (Node/shell) | no change |
 
 ## Phases
@@ -229,9 +229,10 @@ wires them. Tests: the Blood tables match Go's columns (checked with
 and a repeated `ensure_schema` is a no-op that keeps the rows. A cross-binary
 check by hand (not in the suite): the Go binary from the same branch starts on
 a Blood-written database and the reverse, with no `Upgraded table` line.
-**Not ported:** the `/api/me/ui` and `/api/me/events` handlers, the
-`events_changed` push, the callers of `recordUserEvent` (notify, credentials,
-git), and `ensureTable`'s set-aside (neither table had an earlier layout).
+**Not ported:** the `events_changed` push, the callers of `recordUserEvent` (notify,
+credentials, git), and `ensureTable`'s set-aside (neither table had an earlier layout).
+The `/api/me/ui` and `/api/me/events` routes are declared (`serve.blood:221-241`; the
+handlers are in `user_state_routes.blood`).
 **Still open** in P2: `security_deviations`, `known_hosts`, `snippets`,
 `bookmarks`, the notify tables, the vault and proxy tables, teams and sharing,
 SSO and provisioning, and the inventory, backup, cluster, AI and git schemas.
@@ -297,8 +298,10 @@ sessions and the auth API.** Four new modules plus the auth routes:
   there is no `tEXt` "Software" chunk. The pixels are Go's: Go's `image/png` decodes
   the Blood PNG with no pixel differing from `rsc.io/qr`. The mask is 0 for every
   code, as in Go (its library has no mask choice).
-- **TOTP-enabled accounts:** login refuses (403, honest message) rather than
-  silently skipping the second factor; the TOTP flow itself is deferred.
+- **TOTP-enabled accounts:** the password step answers a pending token instead of a
+  session (`serve.blood:581-585`), and the second step finishes the sign-in
+  (`two_factor_routes.blood`, `auth_mfa_route`). The passkey steps are not ported, so
+  the methods list is always `totp`.
 - **Rate limiting:** the DB-backed account lock (`users.blood`) and the in-memory
   sign-in limiter (`login_limit.blood`, the port of helpers.go's LOGIN RATE
   LIMITING) are wired into the login and register routes (PR #28). The limiter's
@@ -347,11 +350,10 @@ sessions and the auth API.** Four new modules plus the auth routes:
 - **Security review (PR description):** gitleaks clean on the branch; zizmor
   finds nothing in the workflows; the Go-only scanners (govulncheck,
   staticcheck, gosec) were not run because no Go file changed.
-- **`hash_password` is private** until the register handler (users.go
-  `apiAuthRegisterHandler`, the eventual production consumer) wires it. The
-  account seeds in the route tests use two precomputed cost-4 fixtures
-  (`HUNTER2_HASH`, `BOSSPASS_HASH`), checked by a test. The lint's
-  unwired-export rule is the reason.
+- **`hash_password` is public** (`bcrypt.blood:501`). The register route uses it
+  (`serve.blood:934`, as Go's `apiAuthRegisterHandler` does), and so do the password
+  and shares routes. The account seeds in the route tests use two precomputed cost-4
+  fixtures (`HUNTER2_HASH`, `BOSSPASS_HASH`), checked by a test.
 - **Lint:** `blood lint` reports 0 warnings. One advice remains
   (`sign_in_transport_error` takes two `bool`s; left as is).
 
@@ -393,8 +395,9 @@ reason, never silently skipped:
   an enabled OIDC or LDAP provider exists, as Go's `localLoginLimited` decides it
   (`users.blood` `local_login_limited`; see the P4 note on the break-glass notice below).
 
-Deferred: the in-memory attempt limiter (as for sign-in), the self-signed HTTPS of the
-first account (refused, see above), and the remote-peer check of the personal
+The in-memory attempt limiter, as for sign-in, is wired into the register route
+(`serve.blood:870,891`). Deferred: the self-signed HTTPS of the first account (refused,
+see above), and the remote-peer check of the personal
 profile, which uses this build's transport approximation (loopback unless a proxy
 header says otherwise). `auth_config` reports `setup_code_required` from the
 stored code. Tests: 11 `register` tests in `serve.blood` from the registration
@@ -451,14 +454,15 @@ address, target and details keys are Go's; each write goes through `write_entry`
 data key is read at each write from `ENCRYPTION_KEY`, `ENCRYPTION_KEY_FILE` or
 `<db>.key` (`load_key`). With no key, the unsigned row Go writes is kept and the
 verifier refuses the log at it; a failed write is logged and the request goes on,
-and the entry waits in the queue of the seventh increment. Not written yet:
-the `local_login` limit, the break-glass notification to other
-administrators, `system.https_self_signed_failed`, and the alert and SIEM hooks. Go's verifier accepted
-
-the second-step entries of two-factor sign-in, `auth.account_locked` for an
-unknown name, `system.https_self_signed_failed`, and the alert and SIEM hooks (including the
-`security.alert` row of a break-glass sign-in, see below). Go's verifier accepted
-a log that Blood wrote and extended (10 rows checked, 0 unsigned). Eleven tests cover
+and the entry waits in the queue of the seventh increment. Written: the `local_login`
+limit (`serve.blood:573`), the break-glass notice to other administrators
+(`serve.blood:493`), the second-step entries of two-factor sign-in
+(`two_factor_routes.blood:200-207`), `auth.account_locked` for an unknown name
+(`serve.blood:536`), and the alert and SIEM hooks (`serve.blood:416-432`: the
+`security.alert` rows, the break-glass one included, and the jsonl export). Not written
+yet: `system.https_self_signed_failed` (self-signed HTTPS is refused, so there is no TLS),
+and the off-machine alert and SIEM channels (no channel is sent in this build). Go's
+verifier accepted a log that Blood wrote and extended (10 rows checked, 0 unsigned). Eleven tests cover
 the entries, the chain and the refusals.
 
 **P4, first-run entries after the account's transaction (`first_run.blood`, `serve.blood`).**
@@ -628,8 +632,10 @@ each entry keyed (`h2:`), linked to the one before, and hashed with the chain
 key. The verifier is fail-closed: an unkeyed entry, text with a NUL byte, a
 broken link or a changed entry is reported as not verified, never as OK. A log
 with a signed mark (`_audit_mark` in `app_settings`) is checked (fourth
-increment, below). Key rotation and the CLI's unkeyed entries are not ported
-either; they fail the link or hash check, so they are reported, not passed.
+increment, below). Key rotation is ported for every stored value except the audit log
+(`keyrotate.blood`, the `rotate-key` command in `main.blood:195`). The CLI's unkeyed
+entries are not ported either; they fail the link or hash check, so they are reported,
+not passed.
 
 **What OK means:** the chain is intact. Without a mark it does not prove the
 log is complete at its end, because removing the newest entries is detectable
@@ -791,8 +797,8 @@ against the Go binary (on databases seeded with the same rows, 10 demo rows with
 a 100005-row bulk set): thirteen filtered exports and the cap are byte-identical in body, status and
 content type, both `format` fallbacks are JSON, and the `admin.audit_export` entries have the same
 counts. The unfiltered export was compared by its header and its seeded rows only: the sign-in and
-first-run entries of the two binaries differ, because the serve-path entries are not all written yet
-(the TODO list, "Serve-path audit entries"). A plain user's 403 on the CSV was not compared with Go.
+first-run entries of the two binaries differ, because at the time of that check the serve-path entries were not all written yet
+(the sixth P4 increment, above, writes the sign-in and registration entries). A plain user's 403 on the CSV was not compared with Go.
 
 **P4, security alert rules, slice S1 (`alerts.blood`, namespace `wrm.alerts`).** Ported the pure
 decisions of `alertCheck` (`alerts.go`) and their texts: the switch in Go's order (the first case that
@@ -1224,9 +1230,10 @@ status codes and the same JSON bodies, except that Go's bodies end with a newlin
 audit rows are identical, including the nested `changes` object.
 
 Deviations: `online` is always 0 and no open room is closed on a change or a delete (this build has no
-room; Go's `revalidateShare` and `closeShareEverywhere` do nothing here). The participants
-(`/api/shares/{id}/participants`), the share by its link (`/api/share/{token}`), `/api/shared`, the
-access cookies and the guests are not ported, so the router answers those paths. A database error while
+room; Go's `revalidateShare` and `closeShareEverywhere` do nothing here). The share by its link
+(`/api/share/{token}`), `/api/shared`, the access cookies and the guests are not ported,
+so the router answers those paths. The owner's participants routes
+(`/api/shares/{id}/participants`) are ported (`serve.blood:212-216`, see P2 below). A database error while
 counting a share's connections is 503 (Go counts 0 and answers 200). The write failures use the busy
 text or the unreachable text; Go's disk-full wording is not ported. The member bodies: a body that does
 not decode is an empty change, but Go keeps the fields it decoded before the bad one, and Blood keeps
@@ -1373,8 +1380,9 @@ as of 2026-12-30.
   Shares stay accounts-only until P5; guest access is built after that.
 - **Share room behaviour.** `online` is always 0, and no open room is closed on a
   change, because this build has no room. Lands with the room model.
-- **Bookmark shares.** `share_token` on `GET /api/bookmarks?conn=ID` and
-  `POST /api/bookmarks/resolve`.
+- **Bookmark shares.** `share_token` on `GET /api/bookmarks?conn=ID`. The resolve route,
+  `POST /api/bookmarks/resolve`, is routed (`serve.blood:159`) and tested
+  (`bookmark_resolve_test.blood`).
 - **Folder-share revalidation: not ported, blocked.** Go's `revalidateFolderShares`
   (shares.go:1607) runs after three folder routes: a folder's defaults change (`updateFolder`,
   helpers.go:873), a folder reorder (folders.go:395) and a folder delete (main.go:3158). For each
@@ -1427,9 +1435,17 @@ as of 2026-12-30.
   exist, the only missing effect is the live-session and room part, which is blocked by (2) and (3)
   above.
 - **First-run choices refused until P5.** Allowlist and proxy access, the Business
-  and Enterprise levels, and self-signed HTTPS (which needs TLS).
-- **TLS and HTTPS enforcement.** `require_https` and `hsts`. `pkg/tls` is unaudited.
-- **No packages yet:** passkeys/WebAuthn, SSH CA, JIT access and device trust.
+  and Enterprise levels (first-run refusal at `first_run.blood:77-78`; the levels
+  themselves are enforced, `security_level.blood:32,86-87` and `users.blood:850-866`),
+  and self-signed HTTPS (which needs TLS).
+- **TLS and HTTPS enforcement.** `require_https` and `hsts` are implemented: `hsts`
+  follows a trusted proxy's `X-Forwarded-Proto` (`security_headers.blood:143-147`), and
+  `require_https` refuses plain-HTTP sign-in (`users.blood:850-866`, `serve.blood:759-760`).
+  Only the TLS listener is missing; `pkg/tls` is unaudited.
+- **Blocked:** passkeys/WebAuthn (no P-256 verifier in `blood/`), SSH CA (`ssh_ca.go`
+  imports `golang.org/x/crypto/ssh`, so it needs a package), JIT access (not ported;
+  `jit*.go` import only the standard library) and device trust (needs OIDC and LDAP, not
+  ported: `security_posture.go:387-389`).
 - **Alert and SIEM hooks: the local parts (S2, S3) are done; channels remain.** The rules (S1,
   `alerts.blood`), the local write path (S2: the `security.alert` rows, the in-app administrator
   notices, the failed sign-in history) and the local SIEM file (S3: the `jsonl` kind, `siem_jsonl.blood`)
@@ -1452,7 +1468,8 @@ as of 2026-12-30.
   a call inside that path, so it is ported with the path, in the same order as Go.
   Blockers, from the scoping: (1) owner decision on which external channels are allowed (mail, SIEM
   destinations, webhooks); (2) SMTP password crypto: the mail password is a stored secret, and its
-  encryption waits for the crypto decision (the crypto review standing rule applies); (3) nothing in
+  encryption can use `crypto.blood` (owner decision 1, 2026-12-28; the crypto review
+  standing rule applies); (3) nothing in
   (a) to (d) may send anything before the owner decides (1). The `jsonl` kind writes a file on this
   machine and is not blocked by (1); it does not need the egress guard.
   The off-machine outbound slices (mail, SIEM, HTTP) also need the egress guard: its decision layer is
