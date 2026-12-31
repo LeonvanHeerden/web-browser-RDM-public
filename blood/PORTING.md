@@ -288,8 +288,9 @@ sessions and the auth API.** Four new modules plus the auth routes:
 - **Login body decode:** `Option<str>` fields + `text_or` → `""`; malformed
   JSON → 400 `"Bad JSON"`. Edge case: a bare `null` body is 400 in Blood
   vs 401 in Go (documented, not worth contorting the decode for).
-- **Method mismatch:** Blood's router auto-answers 405 for a wrong method
-  (Go would run the handler and 405 itself); the UI falls back to
+- **Method mismatch:** a route with a wrong method is 405 `{"error":"Method not allowed"}`
+  after the sign-in gate, as Go's handlers answer (the catch-all item below); a handler that
+  ignores the method in Go still differs (listed there). The UI falls back to
   `t('auth_failed')` either way.
 - **QR encoder (`qrcode.blood`):** the matrix is rsc.io/qr v0.2.0's, module for
   module, for 23 inputs at all four levels (`testdata/qr_go_matrix.txt`, dumped
@@ -436,8 +437,8 @@ all marked in code: pane connection names are not returned; no `sessions_changed
 push (events not ported); the body cap is 1 MB (Go: 2 MB); default timestamps use
 the server's zone offset, UTC without one; a failed lock read or delete is
 answered as an error (Go deletes a locked session anyway and answers 200 when the
-delete fails); a wrong method is 405 before the sign-in (Go: 401 first, existing
-policy). These routes write no audit entries in Go. Tests: 12 route tests, 2
+delete fails); a wrong method is answered after the sign-in gate (401 first, as Go's
+authGate; the catch-all item below). These routes write no audit entries in Go. Tests: 12 route tests, 2
 storage tests and 6 payload tests; a cross-check with the Go binary (it starts on
 a Blood-written database and reads and writes the sessions) was done by hand.
 
@@ -975,8 +976,80 @@ the route has no limit setting) kept four files and dropped the oldest.
 
 Cross-binary start, both ways: the Go binary started on a Blood-written database and listed its jsonl
 destination; the Blood binary started on a Go-written database and listed its destination. Both answered
-`/api/auth/config` with 200 (Go's `/api/` answers 401, Blood's 404). Go wrote its upgrade-copy entry and a
+`/api/auth/config` with 200. (At that check Go's `/api/` answered 401 to an unknown path without a session and
+Blood answered 404; the catch-all item below closes that.) Go wrote its upgrade-copy entry and a
 sign-in to the Blood database, Blood wrote a sign-in to the Go database, and each export reached the file.
+
+**The `/api/` catch-all: Go's answers for a path no route takes (`api_catchall.blood`, `static_ui.blood`, `serve.blood` `signed_in`).**
+Before this change a request under `/api/` that no route took got this router's own 404 or 405, and an unknown
+path without a session got 404 where Go answers 401 (the runtime check above). Go's rule is not per route. It is
+Go's `securityMiddleware`, then `authGate`, then the mux (remote-manager/security.go, main.go `newRouter`, net/http's
+ServeMux), in this order for every request under `/api/`:
+1. **CSRF** (`securityMiddleware`, unchanged in `static_ui.blood`): an unsafe method without `X-WRM-Request: 1`, or
+   from another origin, is 403 `Request blocked by CSRF protection …` before anything else.
+2. **Sign-in gate** (`authGate`): a path that is not on Go's `publicAPIPaths` needs a usable session. Without one it
+   is 401 `{"error":"Unauthorized"}` for every method and shape, unknown paths and trailing-slash variants included;
+   a database that cannot say is 503. The public list is Go's `/api/` entries: the exact paths `/api/health`,
+   `/api/version`, `/api/admin/backups/restore-report`, the `/api/auth/` sign-in and recovery paths, and the prefixes
+   `/api/share/`, `/api/hooks/`, `/api/addon-panel/`, `/api/mcp/`. The restricted, locked and auditor refusals stay
+   with the routes (below).
+3. **The mux's path cleaning**: a path (after percent-decoding) that Go's `path.Clean` changes (`//`, `/./`, `/../`)
+   is 307 to the cleaned path, with the query. GET and HEAD get Go's HTML link; the other methods get no body.
+4. **The SIEM handler's paths** (`admin_siem_unmatched`, above): the administrator check, then 404 `Not found`.
+5. **The router**: a route takes the request. A route with another method is 405 `{"error":"Method not allowed"}`
+   (the usual answer of Go's handlers). A path no route takes is 404 `404 page not found` as text/plain, which is
+   Go's `http.NotFound` in the root handler (`rootHandler`).
+
+Go comparison (2026-12-31; scripts `api-catchall-scripts`, outside the repository). Invented names (demo-admin, demo-user);
+the Go binary and the Blood binary on copies of one seeded database; each request is sent with no session, as
+demo-user and as demo-admin, and the unsafe methods with and without the header. The matrix has 99 paths from Go's
+route table (43 exact routes: about a third of Go's 114, plus the version, sign-in and SIEM routes; 18 subtree
+roots: about a quarter of Go's 58, plus the SIEM, MCP, share and webhook prefixes; 19 unknown sub-paths under those
+roots; 3 unknown top-level; 5 trailing-slash variants; 3 bare subtree paths; 8 odd shapes) and 7 methods (GET, HEAD, OPTIONS, POST, PUT, DELETE, PATCH): 693 shapes and 3267 requests. The
+same status and body (Go's trailing newline ignored) in every field: **1303 of 3267 before, 2048 of 3267 after**.
+Differing requests by class, before → after: UT 63 → 0 (of 99), TS 84 → 0 (of 165), EX 837 → 561 (of 1419), SR 371 → 273
+(of 594), UP 369 → 271 (of 627), OD 177 → 72 (of 264), TN 63 → 42 (of 99). The gap is the routes this build does not
+port and the handlers' own answers, listed here (the counts are the 1219 requests after the change):
+- **E10, 713 requests: a route this build does not port.** Go's handler answers (200, 303, 400, 403, 405, 409), this
+  router has no route and answers 404. Includes the administrator subtrees' 403 for a demo-user, and the
+  `/api/admin/users/…` and `/api/admin/nodes/…` answers. Per route; the ports are the open items.
+- **E9, 327 requests: the same 404, another body.** Go's subtree handlers answer an unknown sub-path with
+  `{"error":"Not found"}`, this build with `404 page not found`. Not copied: the same handlers answer 405, 400, 403
+  or 200 to other sub-paths, so a per-prefix table would match only the 404 part.
+- **E7, 58 requests: Go's handler ignores the method.** `/api/version`, `/api/auth/me`, `/api/auth/logout` answer 200 to
+  any method in Go; the router answers 405. Per route.
+- **E6, 9 requests: HEAD on a GET route.** The router answers HEAD as GET (200); Go's handler answers 405 (or 404,
+  `/api/me/events`). Router-wide; not changed here.
+- **E8, 5 requests: the role before the method.** A demo-user's OPTIONS and writes on `/api/admin/audit`: Go answers
+  403 (its role check comes before its method check), the router 405 first.
+- **E5, 10 requests: a route collision.** `POST /api/connections/order` (Go's exact route) is taken by this build's
+  `/api/connections/{id}` (`Bad ID`). Per route.
+- **E1, 21 requests: a percent-encoded path** (`/api/%76ersion`): the router does not decode `%XX`; Go answers 200.
+- **E2, 24 requests: `/api` without a slash.** Outside `/api/`, the static layer answers 405 for the write methods and
+  OPTIONS; Go's root answers 404.
+- **E11, 11 requests: `/api/me/events`** with POST, PUT, PATCH or OPTIONS: Go's handler answers 404 `Not found`, the
+  router 405 (the route's method set). Per route.
+- **E3, 14 requests: the public MCP subtree** (`/api/mcp/`): Go's MCP handler checks the session itself (`requireAuth`)
+  and answers 401; this build has no MCP route and answers 404. Not ported.
+- **E5, GET and other methods on `/api/health`: the route is not ported.** Go's `healthHandler` (main.go:1138) is a
+  readiness check: it pings the database, then reports the encryption key and the data directory, and answers 503 with
+  a JSON body when the database is unavailable. Blood has no `/api/health` route, so a smoke run of this build answered
+  404 with no session, where Go answers 200 or 503. Porting it is a follow-up (the checks depend on the key and data-directory
+  readers); until then the path is public in both builds, as Go lists it.
+- **E4, 14 requests: a bare subtree path** (`/api/mcp`): Go's mux redirects to `/api/mcp/` (307); this build answers
+  404, because it cannot tell which bare paths Go routes itself (exact routes such as `/api/git` or `/api/update` are
+  not redirected by Go). A copy of Go's route table would be needed for the redirect.
+- **E12, 13 requests: the same status, another body.** Session ids, timestamps, counts and the build string
+  (`v14.63.4` in Go, `wrm-blood 0.2.0` here). `/api/auth/me` has another body shape in this build (a route difference).
+
+Not compared by the matrix, so not claimed: a signed-in session that is restricted, screen-locked or an auditor's
+(authGate's 423 and 403 for these sessions on paths no route takes; this build answers 404 there); a redirect whose
+query is not UTF-8 (this build answers 400); a redirect target with characters that need escaping (this build writes
+the decoded path as it is). The tests: `api_catchall.blood` (3 pure: the public list, the cleaning of a path, the
+escaping of a redirect), `api_catchall_route_test.blood` (6 route tests: no session 401 on unknown paths for every
+method, a session 404 for an administrator and a user, the 405 after the sign-in, a public path's skip of the gate, the
+cleaning redirect after the sign-in, and the CSRF rule first); `static_ui.blood`'s CSRF test now expects the gate's 401
+for the header-bearing POST and for a GET. The suite: 595 passed, 0 failed (586 before, plus these nine).
 
 **P4, S3 admin route: `/api/admin/siem`, kind `jsonl` only (`admin_siem_routes.blood`, `siem_jsonl.blood`).**
 Ported the list, the create, the update and the delete of Go's `apiAdminSIEMHandler` for the jsonl kind. The
@@ -1051,10 +1124,12 @@ actions, the detail text); `siem_jsonl.blood` (1 pure: the state and the stored 
 - *The paths and methods under `/api/admin/siem`: Go's answers.* Go's handler sits behind authGate, so a request
   without a session gets 401 for any method and shape, a signed-in non-administrator 403 ("Admin access required"),
   and an administrator 404 ("Not found") for a method or path the handler does not take. Blood's router used to
-  answer 404 or 405 first. Now `static_ui.blood` checks the CSRF rule (as before), then, for a SIEM path no route
-  takes (`siem_route_taken` is false), `admin_siem_unmatched` runs the sign-in and the administrator checks and
-  answers 404 "Not found". The routes are GET and POST on the collection, PUT and DELETE on `{id}`, POST on
-  `{id}/test`. Not compared: restricted and screen-locked sessions on these paths.
+  answer 404 or 405 first. Now the catch-all (below) runs the CSRF rule, then the sign-in gate for every `/api/`
+  path (the 401 for these paths is the gate's), then, for a SIEM path no route takes (`siem_route_taken` is false),
+  `admin_siem_unmatched`: its administrator check (Go's `requireAdmin`, which signs in too) and the 404 "Not found".
+  The SIEM rule is the handler's own check, not a second copy of the gate. The routes are GET and POST on the
+  collection, PUT and DELETE on `{id}`, POST on `{id}/test`. Not compared: restricted and screen-locked sessions on
+  these paths.
 - *Deviations of this slice:* a trailing slash on the collection or a destination is not taken (Go trims it: an
   administrator lists with `GET /api/admin/siem/` and edits row 1 with `PUT /api/admin/siem/1/`; this build answers
   404 to an administrator, and the unauthenticated 401 is Go's); a failure to read the row for the test is 503 (Go
