@@ -109,7 +109,9 @@ func newS3Client(cfg s3Config) (*s3Client, error) {
 // is signed on its own.
 var s3Transports struct {
 	sync.Mutex
-	m map[string]*http.Transport
+	m    map[string]*http.Transport
+	used map[string]uint64 // the tick of the last use of each transport, for the eviction
+	tick uint64
 }
 
 const s3TransportsMax = 128
@@ -121,22 +123,32 @@ func s3TransportFor(u *url.URL, fingerprint string, wait time.Duration) *http.Tr
 	name := strings.Join([]string{u.Scheme, strings.ToLower(u.Host), pin, getSetting("egress_policy"), getSetting("egress_allow_hosts"), wait.String()}, "\n")
 	s3Transports.Lock()
 	defer s3Transports.Unlock()
+	s3Transports.tick++
 	if tr := s3Transports.m[name]; tr != nil {
+		s3Transports.used[name] = s3Transports.tick
 		return tr
 	}
 	if s3Transports.m == nil {
 		s3Transports.m = map[string]*http.Transport{}
+		s3Transports.used = map[string]uint64{}
 	}
-	for old, tr := range s3Transports.m {
-		if len(s3Transports.m) < s3TransportsMax {
-			break
+	// The least recently used transport makes room. A client builds its two transports one after
+	// the other, so the first one is never the victim of the second; a random victim could be.
+	for len(s3Transports.m) >= s3TransportsMax {
+		oldest := ""
+		for k := range s3Transports.m {
+			if oldest == "" || s3Transports.used[k] < s3Transports.used[oldest] {
+				oldest = k
+			}
 		}
-		tr.CloseIdleConnections() // whoever has it goes on; its connections end when they are idle
-		delete(s3Transports.m, old)
+		s3Transports.m[oldest].CloseIdleConnections() // whoever has it goes on; its connections end when they are idle
+		delete(s3Transports.m, oldest)
+		delete(s3Transports.used, oldest)
 	}
 	tr := newS3Transport(pin)
 	tr.ResponseHeaderTimeout = wait
 	s3Transports.m[name] = tr
+	s3Transports.used[name] = s3Transports.tick
 	return tr
 }
 
