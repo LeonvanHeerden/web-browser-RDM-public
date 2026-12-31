@@ -12,8 +12,7 @@ namespace wrm.serve
 // choice and "none"), visual labels, out-of-band management (BMC), remote desktop
 // options (only unchanged ones), quick connections (only saving a stored one is
 // refused), the SSH key store, the credentials vault, Bitwarden and WRM SSH
-// certificates, just-in-time access (a non-administrator's change is refused while
-// jit_enabled is on), the password step-up for a moved saved secret (a change of
+// certificates, the password step-up for a moved saved secret (a change of
 // address or route is refused when a saved password or BMC is involved), the sort
 // order, the folder defaults, live monitoring and tunnels.
 //
@@ -43,7 +42,6 @@ pub const CONN_FOLDER_NOT_PORTED: str = "Folders are not ported to this build ye
 pub const CONN_PROXY_NOT_PORTED: str = "Proxies are not ported to this build yet: keep the proxy of the connection, or change it in WRM PRO."
 pub const CONN_VAULT_NOT_PORTED: str = "The SSH key store, the credentials vault and Bitwarden logins are not ported to this build yet: keep the login of the connection, or change it in WRM PRO."
 pub const CONN_CERT_NOT_PORTED: str = "WRM SSH certificates are not ported to this build yet: change the login in WRM PRO."
-pub const CONN_JIT_NOT_PORTED: str = "Just-in-time access is on, and this build does not check it yet: make this change in WRM PRO."
 pub const CONN_MOVE_NOT_PORTED: str = "This changes the address or the route of a connection with a saved password (or one routed through it), which needs a password confirmation this build cannot ask for: make this change in WRM PRO."
 
 // The storage's refusals, with Go's messages (normalizeConnection, validateJump).
@@ -320,11 +318,6 @@ priv fn server_keys_allowed(role: str, stored: Map<str, str>, env: Map<str, str>
     role == "admin" || wrm.settings.setting_bool("allow_server_keys", stored, env)
 }
 
-// jitGuardChange's switch: on while jit_enabled, for anyone but an administrator.
-priv fn jit_blocks(role: str, stored: Map<str, str>, env: Map<str, str>) -> bool {
-    role != "admin" && wrm.settings.setting_bool("jit_enabled", stored, env)
-}
-
 // ─── Tags (tagsString, inventory.go) ─────────────────
 
 // One tag of a request, in the plain form: lower case, letters, digits and "_ . : -",
@@ -472,7 +465,7 @@ priv fn jump_of(rows: Vec<wrm.connections.ConnectionRow>, id: i64) -> i64 {
 // the storage's own checks (its 400s), the login methods, the policies, the
 // just-in-time guard and the saved-secret rule. Refusals are answers (http.Answered);
 // the storage's refusals pass through as ConnectionError.
-priv fn conn_write(user_id: i64, move body: ConnBody, root: std.json.Value, c: wrm.connections.ConnectionRow, has_cur: bool, stored: Map<str, str>, env: Map<str, str>) -> ConnWrite needs { sql.Db } fails { http.Answered, sql.Error, wrm.connections.ConnectionError } {
+priv fn conn_write(req: http.Request, user_id: i64, move body: ConnBody, root: std.json.Value, c: wrm.connections.ConnectionRow, has_cur: bool, stored: Map<str, str>, env: Map<str, str>) -> ConnWrite needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered, sql.Error, wrm.connections.ConnectionError } {
     let tags = tags_field(body.tags)?
     if value_given(root, "label") {
         fail http.Answered { answer: json_error(400, CONN_LABEL_NOT_PORTED) }
@@ -529,9 +522,8 @@ priv fn conn_write(user_id: i64, move body: ConnBody, root: std.json.Value, c: w
         fail http.Answered { answer: json_error(403, CONN_SERIAL_DENIED) }
     }
     if has_cur {
-        if jit_blocks(role, stored, env) {
-            fail http.Answered { answer: json_error(403, CONN_JIT_NOT_PORTED) }
-        }
+        // jitGuardChange: a change that takes the connection out of a rule, or gives it another server, needs the grant.
+        guard_change(req, user_id, c.id, .Some(wrm.access_index.ConnChange { protocol: norm.protocol.clone(), host: norm.host.clone(), jump: norm.jump_conn_id, tags: norm.tags.clone() }), stored, env)?
         // Go asks for a password step-up when a saved password (or a BMC password) would
         // go to another address or route. This build cannot ask, so it refuses the change.
         let addr_changed = c.protocol != norm.protocol || c.host != norm.host
@@ -888,7 +880,7 @@ pub fn connections_create_route(req: http.Request) -> http.Response needs { sql.
         wrm.connections.ensure_schema()?
         let stored = wrm.store.load_all()?
         let env = env_map()
-        let w = conn_write(user, body, root, empty_row(), false, stored, env)?
+        let w = conn_write(req, user, body, root, empty_row(), false, stored, env)?
         let key = data_key_of(env)?
         let pw = text_of(w.password)
         let pk = text_of(w.private_key)
@@ -942,7 +934,7 @@ pub fn connections_update_route(id: str, req: http.Request) -> http.Response nee
         let .Some((body, root)) = decode_conn(req.body_bytes()) else {
             return json_error(400, CONN_BAD_JSON)
         }
-        let w = conn_write(user, body, root, was, true, stored, env)?
+        let w = conn_write(req, user, body, root, was, true, stored, env)?
         let key = data_key_of(env)?
         let was_secrets = wrm.connections.secrets_of(user, cid, key.view_of())?
         let was_notes = wrm.connections.read_notes(user, cid)?
@@ -999,10 +991,7 @@ pub fn connections_delete_route(id: str, req: http.Request) -> http.Response nee
         let stored = wrm.store.load_all()?
         let env = env_map()
         let row = wrm.connections.get(user, cid)?
-        let role = role_of_user(user)?
-        if jit_blocks(role, stored, env) {
-            return json_error(403, CONN_JIT_NOT_PORTED)
-        }
+        guard_change(req, user, cid, .None, stored, env)?
         wrm.connections.delete(user, cid)?
         let ip = ip_of(req, stored, env)
         let username = username_of(user)

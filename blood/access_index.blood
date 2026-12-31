@@ -482,6 +482,72 @@ pub fn needs_of(ix: Index, user: i64, m: IdxConn) -> Vec<Need> fails { Refusal }
     out
 }
 
+// The fields of a connection a change saves, as the index reads them (jitIndex.setConn): the address, the protocol,
+// the jump host and the tags. The owner and the folder do not change here: the handler refuses those changes.
+pub struct ConnChange {
+    protocol: str,
+    host: str,
+    jump: Option<i64>, // the jump host the input gives: None = the folder's, a negative value = none (zero_is_default's -1)
+    tags: Option<str>, // None = unchanged
+}
+
+@derive(sql.Row, Copy)
+priv struct JumpRow {
+    jump: i64,
+}
+
+// The jump host a folder gives its connections (applyFolderDefaults; the folder join of read_rest): 0 when there is no
+// folder or the folder has none.
+pub fn folder_jump(owner: i64, folder_id: Option<i64>) -> i64 needs { sql.Db } fails { sql.Error } {
+    match folder_id {
+        .None => 0,
+        .Some(fid) => {
+            let rows = sql"SELECT COALESCE(jump_conn_id, 0) AS jump FROM folders WHERE id = $fid AND user_id = $owner".query_as<JumpRow>()?
+            if rows.len() == 0 {
+                0
+            } else {
+                rows[0].jump
+            }
+        }
+    }
+}
+
+// The connection as it is about to be saved (jitIndex.setConn with resolveRouteDefaults): the name, owner and folder
+// stay, the address, protocol, jump host and tags are the change's. The unported flag stays too: the change does not
+// alter a proxy, a BMC or a vault login (the handler refuses those), and losesRule does not read it.
+pub fn changed_conn(was: IdxConn, e: ConnChange, folder_jump: i64) -> IdxConn {
+    let jump = if e.protocol == "SERIAL" {
+        0
+    } else {
+        match e.jump {
+            .Some(x) => if x < 0 { 0 } else { x },
+            .None => if folder_jump == was.id { 0 } else { folder_jump },
+        }
+    }
+    let tags = match e.tags {
+        .Some(t) => parse_tags(t),
+        .None => was.tags.clone(),
+    }
+    IdxConn { id: was.id, name: was.name.clone(), host: e.host.clone(), protocol: e.protocol.clone(), user_id: was.user_id, owner_admin: was.owner_admin, folder_id: was.folder_id, tags: tags, jump_id: jump, unported: was.unported }
+}
+
+// The index with one connection replaced by next, or taken out when next is None (jitIndex.setConn; delete(ix.conns, id)).
+pub fn with_conn(ix: Index, id: i64, move next: Option<IdxConn>) -> Index {
+    let conns = Vec.new<IdxConn>()
+    for c in ix.conns.clone() {
+        if c.id != id {
+            conns.push(c.clone())
+        }
+    }
+    match next {
+        .Some(n) => {
+            conns.push(n)
+        }
+        .None => {}
+    }
+    Index { rules: ix.rules.clone(), conns: conns, folders: ix.folders.clone(), host_keys: ix.host_keys.clone(), bmc_any: ix.bmc_any }
+}
+
 // The number of colons in a text.
 priv fn colon_count(s: str) -> u64 {
     s.split(":").len() - 1u64

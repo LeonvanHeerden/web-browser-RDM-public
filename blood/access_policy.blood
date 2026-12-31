@@ -517,6 +517,12 @@ priv fn grant_answers(folders: Vec<FolderNode>, g: GrantTerms, r: AccessRule, co
     if g.scope_kind != r.scope_kind || !same_fold(g.scope_value, r.scope_value) || !in_scope(folders, g.scope_kind, g.scope_value, conn) {
         return false
     }
+    grant_terms_hold(g, r)
+}
+
+// The terms of a grant (jit_scope.go answers, the part after the scope or connection): its minutes, reason and
+// approvers satisfy the rule. The decider's role and teams are read by the caller.
+pub fn grant_terms_hold(g: GrantTerms, r: AccessRule) -> bool {
     let who = rule_approvers(r)
     (r.max_minutes <= 0 || g.minutes <= r.max_minutes) && (!r.require_reason || g.reason != "") && (who_parts(g.approvers).contains(who) || policy_allows(g.decider_role, g.decider_teams, who))
 }

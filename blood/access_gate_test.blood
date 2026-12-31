@@ -1,0 +1,164 @@
+namespace wrm.serve
+
+// The tests of the just-in-time change guard on the connection routes (access_gate.blood) and of the index's
+// changed-connection helpers (access_index.blood). A change or a delete of a connection that an access rule covers
+// needs the person's live grant for it; an administrator is not stopped; a grant counts only while it has started and
+// has not ended (read at each check). Invented names only: demo-user, demo-admin, demo-connection, 192.0.2.x. Each
+// test is a fresh in-memory database and key file.
+
+priv fn gt_put(token: str, id: i64, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.put("/api/connections/${id}")), token).body_json(body))
+}
+
+priv fn gt_delete(token: str, id: i64) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.delete("/api/connections/${id}")), token))
+}
+
+// An update of demo-connection that gives the address and the tags (the other fields keep their stored values; the name
+// and the host are required). Tags are a list; "" is none.
+priv fn gt_body(host: str, tags: str) -> str {
+    let list = if tags == "" { "" } else { "\"${tags}\"" }
+    "{\"name\":\"demo-connection\",\"host\":\"${host}\",\"tags\":[${list}]}"
+}
+
+priv fn gt_host(conn: i64) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT host FROM connections WHERE id = $conn".scalar<str>()?
+}
+
+priv fn gt_exists(conn: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM connections WHERE id = $conn".scalar<i64>()? == 1
+}
+
+// The text of the refusal of a change that a rule covers and no grant answers.
+priv fn gt_refusal() -> str {
+    "{\"error\":\"Just-in-time access is required for demo-connection. Request access and wait for approval. An access rule covers this connection: its address, tags and folder can only be changed, and it can only be deleted, while you have access.\"}"
+}
+
+// Setup: the key file, a plain user who owns demo-connection, an administrator, and a rule on that connection. The
+// connection is id 1 and the user is id 1, the administrator id 2.
+priv fn gt_setup() -> i64 needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    conn_put_key()?
+    jr_setup()?
+    let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+    seed_session(user, "tok-demo-user", 30 * 86400)?
+    let admin = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+    seed_session(admin, "tok-demo-admin", 30 * 86400)?
+    let conn = jr_conn(user, "demo-connection")?
+    jr_rule("connection", "${conn}", 0, "", 480)?
+    conn
+}
+
+// The user asks for the connection (request 1) and the administrator approves it for 20 minutes.
+priv fn gt_grant(conn: i64) needs { http.App } {
+    let asked = jr_post("tok-demo-user", "/api/access/requests", "{\"conn_id\":${conn},\"reason\":\"ticket work\"}")
+    assert asked.status == 200
+    let approved = jr_post("tok-demo-admin", "/api/access/requests/1/approve", "{\"minutes\":20}")
+    assert approved.status == 200
+}
+
+test "a change that takes a covered connection out of its rule needs a grant; the refusal names the rule and nothing changes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let conn = gt_setup()?
+        let moved = gt_put("tok-demo-user", conn, gt_body("192.0.2.11", ""))
+        assert moved.status == 403
+        assert moved.body_text()? == gt_refusal()
+        assert gt_host(conn)? == "192.0.2.10"
+        let gone = gt_delete("tok-demo-user", conn)
+        assert gone.status == 403
+        assert gt_exists(conn)?
+        // Another connection of the user, with no rule and another server, changes freely.
+        let other = jr_conn(1, "demo-other")?
+        let free = gt_put("tok-demo-user", other, "{\"name\":\"demo-other\",\"host\":\"192.0.2.20\",\"tags\":[\"lab\"]}")
+        assert free.status == 200
+        assert gt_host(other)? == "192.0.2.20"
+    }
+}
+
+test "a change that keeps the server of a covered connection needs no grant" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let conn = gt_setup()?
+        let tagged = gt_put("tok-demo-user", conn, gt_body("192.0.2.10", "lab"))
+        assert tagged.status == 200
+        assert jr_audit("access.use")? == 0i64
+    }
+}
+
+test "an approved grant lets the change through, is audited once as its first use, and ends with its address" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let conn = gt_setup()?
+        gt_grant(conn)
+        let moved = gt_put("tok-demo-user", conn, gt_body("192.0.2.11", ""))
+        assert moved.status == 200
+        assert gt_host(conn)? == "192.0.2.11"
+        assert jr_audit("access.use")? == 1i64
+        assert sql"SELECT COUNT(*) FROM access_requests WHERE id = 1 AND used_at <> ''".scalar<i64>()? == 1i64
+        // The grant was for the address 192.0.2.10: a second move of the connection needs a new request.
+        let again = gt_put("tok-demo-user", conn, gt_body("192.0.2.12", ""))
+        assert again.status == 403
+        assert gt_host(conn)? == "192.0.2.11"
+        // A change that loses nothing is not a use of the grant.
+        let tagged = gt_put("tok-demo-user", conn, gt_body("192.0.2.11", "lab"))
+        assert tagged.status == 200
+        assert jr_audit("access.use")? == 1i64
+    }
+}
+
+test "an administrator is not stopped by a rule on the administrator's own connection, and the guard is off while jit_enabled is off" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let conn = gt_setup()?
+        let mine = jr_conn(2, "demo-admin-link")?
+        jr_rule("connection", "${mine}", 0, "", 480)?
+        let by_admin = gt_put("tok-demo-admin", mine, gt_body("192.0.2.31", ""))
+        assert by_admin.status == 200
+        assert gt_host(mine)? == "192.0.2.31"
+        wrm.store.save("jit_enabled", "0")?
+        let off = gt_put("tok-demo-user", conn, gt_body("192.0.2.12", ""))
+        assert off.status == 200
+        assert gt_host(conn)? == "192.0.2.12"
+    }
+}
+
+test "a delete of a covered connection needs a grant, and a granted delete is audited" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let conn = gt_setup()?
+        let refused = gt_delete("tok-demo-user", conn)
+        assert refused.status == 403
+        assert gt_exists(conn)?
+        gt_grant(conn)
+        let done = gt_delete("tok-demo-user", conn)
+        assert done.status == 200
+        assert !gt_exists(conn)?
+        assert jr_audit("access.use")? == 1i64
+    }
+}
+
+test "a grant counts only while it has started and has not ended, read at each check" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let conn = gt_setup()?
+        gt_grant(conn)
+        sql"UPDATE access_requests SET expires_at = '2020-01-01T00:00:00Z' WHERE id = 1".exec()?
+        let ended = gt_put("tok-demo-user", conn, gt_body("192.0.2.11", ""))
+        assert ended.status == 403
+        sql"UPDATE access_requests SET expires_at = '2099-01-01T00:00:00Z', starts_at = '2099-01-01T00:00:00Z' WHERE id = 1".exec()?
+        let early = gt_put("tok-demo-user", conn, gt_body("192.0.2.11", ""))
+        assert early.status == 403
+        sql"UPDATE access_requests SET starts_at = '2000-01-01T00:00:00Z' WHERE id = 1".exec()?
+        let started = gt_put("tok-demo-user", conn, gt_body("192.0.2.11", ""))
+        assert started.status == 200
+        assert gt_host(conn)? == "192.0.2.11"
+    }
+}
+
+test "the changed connection takes the folder's jump host when it gives none, and none when it gives a negative one" {
+    let was = wrm.access_index.IdxConn { id: 2, name: "demo-connection", host: "192.0.2.10", protocol: "SSH", user_id: 1, owner_admin: false, folder_id: .None, tags: Vec.new<str>(), jump_id: 0, unported: false }
+    let inherits = wrm.access_index.changed_conn(was, wrm.access_index.ConnChange { protocol: "SSH", host: "192.0.2.11", jump: .None, tags: .None }, 5)
+    assert inherits.jump_id == 5
+    assert inherits.host == "192.0.2.11"
+    let own = wrm.access_index.changed_conn(was, wrm.access_index.ConnChange { protocol: "SSH", host: "192.0.2.11", jump: .Some(-1), tags: .Some("lab,prod") }, 5)
+    assert own.jump_id == 0
+    assert own.tags.len() == 2
+    let self_folder = wrm.access_index.changed_conn(was, wrm.access_index.ConnChange { protocol: "SSH", host: "192.0.2.10", jump: .None, tags: .None }, 2)
+    assert self_folder.jump_id == 0
+    let serial = wrm.access_index.changed_conn(was, wrm.access_index.ConnChange { protocol: "SERIAL", host: "ttyS0", jump: .Some(7), tags: .None }, 5)
+    assert serial.jump_id == 0
+}
