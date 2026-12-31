@@ -65,12 +65,43 @@ test "winscp import: an empty file is an import of nothing, and the audit entry 
     }
 }
 
-test "winscp import: a body over the 1 MB API cap is refused by the framework with 413" {
+test "winscp import: a 1.1 MB file is read, above the 1 MB API default (the route's cap is 8 MB)" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
         seed_session(owner, "tok-demo-user", 30 * 86400)?
         let big = Vec.new<u8>()
-        for i in 0..MAX_API_BODY + 1 {
+        for i in 0..MAX_API_BODY + 102400 {
+            big.push(97)
+        }
+        let res = http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/bookmarks/import-winscp")), "tok-demo-user").body_bytes(big.view_of()))
+        assert res.status == 200
+        assert (res.body_text()?) == "{\"found\":0,\"imported\":0,\"skipped\":0}"
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'bookmark.imported'".scalar<i64>()? == 1
+    }
+}
+
+test "winscp import: a 4.1 MB file is refused with Go's 400 and message, by the route's own 4 MB check" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let big = Vec.new<u8>()
+        for i in 0..wrm.bookmarks.WINSCP_MAX_BYTES + 102400 {
+            big.push(97)
+        }
+        let res = http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/bookmarks/import-winscp")), "tok-demo-user").body_bytes(big.view_of()))
+        assert res.status == 400
+        assert (res.body_text()?) == "{\"error\":\"The file is too large (4 MB at most)\"}"
+        wrm.bookmarks.ensure_schema()?
+        assert sql"SELECT COUNT(*) FROM bookmarks".scalar<i64>()? == 0
+    }
+}
+
+test "winscp import: a body over the 8 MB route cap is refused by the framework with 413" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(owner, "tok-demo-user", 30 * 86400)?
+        let big = Vec.new<u8>()
+        for i in 0..8388608 + 1 {
             big.push(97)
         }
         let res = http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/bookmarks/import-winscp")), "tok-demo-user").body_bytes(big.view_of()))
