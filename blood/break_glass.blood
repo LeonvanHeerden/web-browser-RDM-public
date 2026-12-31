@@ -60,10 +60,10 @@ priv fn recipient_lang(user_id: i64) -> str needs { sql.Db, std.sys.Stdio } {
     }
 }
 
-// The other active administrators (roles.go: is_admin, not disabled, not the
-// account that signed in). The table keeps no order, as Go's query has none.
-priv fn other_admins(user_id: i64) -> Vec<IdRow> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id FROM users WHERE is_admin = 1 AND disabled = 0 AND id != $user_id".query_as<IdRow>()?
+// The active administrators except skip (roles.go: is_admin, not disabled; skip 0 keeps
+// everyone). The table keeps no order, as Go's query has none.
+priv fn other_admins(skip: i64) -> Vec<IdRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id FROM users WHERE is_admin = 1 AND disabled = 0 AND id != $skip".query_as<IdRow>()?
 }
 
 // breakGlassSignedIn's notice (after its audit entry): each other active
@@ -71,8 +71,16 @@ priv fn other_admins(user_id: i64) -> Vec<IdRow> needs { sql.Db } fails { sql.Er
 // preferences. A failed write is reported and passed over, as Go ignores it: the
 // sign-in that has completed is not refused.
 pub fn notify_other_admins(user_id: i64, name: str, ip: str, now: std.time.Timestamp) needs { sql.Db, std.sys.Stdio } {
+    tell_admins(user_id, "security.break_glass_login", notice("en", name, ip), notice("hr", name, ip), now)
+}
+
+// notifyUser for each active administrator (roles.go, alerts.go raiseAlert): the event goes into
+// the in-app list of every administrator except skip (0 skips nobody), with the title and the
+// body in the recipient's language (en for English, hr for Croatian). A failed read or write is
+// reported and passed over, as Go ignores the errors of notifyUser's list.
+pub fn tell_admins(skip: i64, event: str, en: (str, str), hr: (str, str), now: std.time.Timestamp) needs { sql.Db, std.sys.Stdio } {
     let admins: Vec<IdRow> = try {
-        other_admins(user_id)?
+        other_admins(skip)?
     } catch {
         _ => {
             std.sys.Stdio.eprintln("break-glass notice: the administrators cannot be read; no notice is kept")
@@ -92,9 +100,9 @@ pub fn notify_other_admins(user_id: i64, name: str, ip: str, now: std.time.Times
         return
     }
     for a in admins {
-        let (title, body) = notice(recipient_lang(a.id), name, ip)
+        let (title, body) = if recipient_lang(a.id) == "hr" { hr } else { en }
         let _ = try {
-            wrm.user_state.event_record(a.id, "security.break_glass_login", title, body, now)?
+            wrm.user_state.event_record(a.id, event, title, body, now)?
         } catch {
             _ => {
                 std.sys.Stdio.eprintln("break-glass notice: user ${a.id} cannot be told; the write is passed over")
