@@ -137,6 +137,7 @@ Linux arm64 or macOS 15+ arm64 host.
 | `users.go` (1,982 ln), auth, sessions, passkeys | `users.blood` + auth | accounts/sessions/auth routes ported (P3, below); TOTP sign-in and 2FA enrollment ported (below); passkeys still blocked (no packages), LDAP/OIDC deferred |
 | SQLite storage (`initDB`, migrations) | `sql.sqlite` via `sql` pkg | app_settings ported and tested (additive); the other ~40 tables follow with P2 |
 | `static/` web UI (4.7 MB, vanilla JS) | sidecar `static/` dir served via `http.serve_file` | P2 spike: no Blood `embed`, so sidecar files are the shape; translations `LANGS.en`/`LANGS.hr` unchanged (JS stays) |
+| `security.go` egress guard, `netguard.go` address rules | `egress.blood` | decision layer ported and matrix-tested (the egress guard section below); the dialer, transport and redirect rule are not |
 | Addons (git, AI, MCP, notify, jobs, lint…) | one Blood module per addon | later phases; several need packages that don't exist yet (MCP exists: `pkg/mcp`) |
 | Secrets at rest (`encryptValue`) | `crypto.blood` (owner decision 2026-12-28) | format-compatible port done; CLI `secret-encrypt`/`secret-decrypt`/`secret-db`; server use lands with P3 |
 | SSH CA, JIT, device trust | — | blocked (no packages) |
@@ -1060,6 +1061,44 @@ The spike program is kept as `blood/spikes/http_api.blood.txt` (its manifest as
 serving the tree efficiently (sidecar + prefix mapping), and the browser
 exit gate (fourth increment above). Session/cookie plumbing lands with P3.
 
+## Egress guard (decision layer, 2026-12-31)
+
+**Ported: the decisions of the egress guard, `egress.blood`.** These are `guardEgressHost`
+and `guardEgressIP` (security.go), `egressPrivateAllowed` (egress_allow_hosts: an entry is an
+exact text, or a CIDR network that holds the address; the exact text is also compared with the
+address's canonical text, Go's `ip.String()`), `isPrivateHost` for a name (localhost and
+*.localhost), and the address rules of netguard.go: `embeddedIPv4` (NAT64 64:ff9b::/96, 6to4
+2002::/16, IPv4-compatible ::a.b.c.d except ::1 and ::), `addressForms` (the four places of the
+local NAT64 prefix 64:ff9b:1::/48), `nonPublicIP` with Go's `nonPublicNets`, and `isMetadataIP`.
+`egress_policy` is read as Go reads it: only the text `public_only` refuses private addresses,
+and any other text, `PUBLIC_ONLY` included, is allow_private. Metadata names and addresses, and
+link-local addresses in any form, are refused under both policies, and no allowlist entry lifts
+them. The module is pure. The caller splits the host (port and brackets off), normalises it with
+`host_key`, and for a name resolves it and checks each resolved address with `address_refusal`
+before dialling it. A name that resolves to a private address is refused at that check, and the
+resolved address is the input to the test.
+
+**Tests and Go comparison.** `egress_test.blood` covers each range with its edges, the two policy
+values, the metadata and link-local refusals, the IPv4-mapped and embedded forms, the allowlist
+texts, the canonical text, and a name that resolves to a private address. Its last test reads
+`testdata/egress_go_matrix.txt`: 4,572 cases of Go's decisions from the real guard of
+remote-manager (117 addresses, 20 host names, 16 allowlists, the policy values). The matrix was
+written by a scratch driver outside the repository, which is not kept in the tree. The full matrix
+(12,192 cases) also matches; the committed file is the subset that keeps the file small.
+
+**Not ported.** The dialer that pins each connection to the checked address (`egressDialContext`,
+and its loop over the resolved addresses), the HTTP transport that drops the proxy
+(`egressHTTPTransport`; a proxy would resolve the destination itself), the redirect rule
+(`guardEgressRedirect`), the DNS lookup and its IPv4-first order (`lookupTarget`), the desktop
+and tool targets (guacd, the Docker host names, the other user's tunnel, `checkedToolAddress`),
+and the URL parse of `guardEgressURL`. Nothing is wired and nothing is sent.
+
+**Deviations.** The functions are `priv` until the first outbound slice calls them (the lint's
+unwired-export rule, as in `alerts.blood`). `host_key` lower-cases with `std.text.lower`, not
+Go's `strings.ToLower`; the two may differ on non-ASCII host names, which the tests do not cover.
+A malformed address text is a parse error for the caller, not an input here (Go's
+`ip.To16() == nil` branch cannot be reached with a parsed address).
+
 ## TODO (Blood port)
 
 Open items, in the order they should be handled. Each one is still outstanding
@@ -1089,8 +1128,10 @@ as of 2026-12-30.
 - **Alert and SIEM hooks: slices S2-S6.** S1 (the rules, texts and dedupe, `alerts.blood`) is done
   and local-only. Still open: raising the alert (the `security.alert` row and the administrators'
   notices, which need the notices and SIEM tables), mail, the SIEM export and the leader forwarding of
-  failed sign-ins. Blockers, from the scoping: (1) owner decision on which external channels are allowed
-  (mail, SIEM destinations, webhooks); (2) SMTP password crypto: the mail password is a stored secret,
+  failed sign-ins. S4 (the outbound slices: mail, SIEM and HTTP): the guard's decision layer is
+  available (`egress.blood`, the egress guard section above); its dialer, HTTP transport and redirect
+  rule are still missing, and nothing is wired. Blockers, from the scoping: (1) owner decision on
+  which external channels are allowed (mail, SIEM destinations, webhooks); (2) SMTP password crypto: the mail password is a stored secret,
   and its encryption waits for the crypto decision (the crypto review standing rule applies); (3) the
   first slice is local-only, so nothing in S2-S6 may send anything before the owner decides (1).
 - **Platforms.** Every `TODO(platform)` target in the OS support table. Linux is the
