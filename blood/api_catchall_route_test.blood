@@ -1,0 +1,116 @@
+namespace wrm.serve
+
+// The route tests of the /api/ catch-all (api_catchall.blood): one test per class of request the router does
+// not take with its method, each checked against Go's answer (the matrix in blood/PORTING.md). The tests run
+// the StaticUi layer, where the CSRF rule and the catch-all live. Accounts and sessions come from
+// admin_settings_route_test.blood (adm_accounts: demo-root, an administrator, and demo-user, with the tokens
+// tok-demo-root and tok-demo-user). Invented names only. Each test is a fresh in-memory database.
+
+test "catch-all: an unknown path with no session is 401 for every method, as Go's authGate answers" {
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        adm_accounts()?
+        let get = http.call_req(http.TestReq.get("/api/no-such-route"))
+        assert get.status == 401
+        assert (get.body_text()?) == "{\"error\":\"Unauthorized\"}"
+        let head = http.call_req(http.TestReq.head("/api/no-such-route"))
+        assert head.status == 401
+        let patch_req = http.call_req(csrf_req(http.TestReq.patch("/api/zz/unknown/deep")))
+        assert patch_req.status == 401
+        let del = http.call_req(csrf_req(http.TestReq.delete("/api/demo-unknown")))
+        assert del.status == 401
+        assert (del.body_text()?) == "{\"error\":\"Unauthorized\"}"
+        // a trailing slash on a path that is not public is not public either
+        let slash = http.call_req(http.TestReq.get("/api/version/"))
+        assert slash.status == 401
+    }
+}
+
+test "catch-all: an unknown path with a session is 404 \"404 page not found\", as Go's root handler answers" {
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        adm_accounts()?
+        // the same answer for an administrator and for a plain user: the router has no role check
+        for token in ["tok-demo-root", "tok-demo-user"] {
+            let get = http.call_req(with_cookie(http.TestReq.get("/api/no-such-route"), token))
+            assert get.status == 404
+            assert (get.header("Content-Type") ?? "").contains("text/plain")
+            assert (get.body_text()?) == "404 page not found"
+            let slash = http.call_req(with_cookie(http.TestReq.get("/api/version/"), token))
+            assert slash.status == 404
+            assert (slash.body_text()?) == "404 page not found"
+            let post = http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/zz/unknown/deep")), token))
+            assert post.status == 404
+        }
+    }
+}
+
+test "catch-all: a known route with the wrong method is 405 after the sign-in, as the handlers answer" {
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        adm_accounts()?
+        // the sign-in comes first: no session is 401, not the router's 405
+        let bare = http.call_req(csrf_req(http.TestReq.delete("/api/settings")))
+        assert bare.status == 401
+        // a signed-in user: 405 "Method not allowed" (Go's login handler writes it with the same status)
+        let user = http.call_req(with_cookie(http.TestReq.get("/api/auth/login"), "tok-demo-user"))
+        assert user.status == 405
+        assert (user.body_text()?) == "{\"error\":\"Method not allowed\"}"
+        // a public route with the wrong method: no session needed, so the 405 is the answer
+        let public = http.call_req(csrf_req(http.TestReq.get("/api/auth/login")))
+        assert public.status == 405
+        assert (public.body_text()?) == "{\"error\":\"Method not allowed\"}"
+    }
+}
+
+test "catch-all: a public path skips the sign-in gate, its unknown sub-paths too" {
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        adm_accounts()?
+        let version = http.call_req(http.TestReq.get("/api/version"))
+        assert version.status == 200
+        // Go's publicAPIPaths: /api/mcp/ and /api/share/ are open to every caller; the handler answers
+        let mcp = http.call_req(http.TestReq.get("/api/mcp/zz-unknown/1"))
+        assert mcp.status != 401
+        let share = http.call_req(http.TestReq.get("/api/share/zz-unknown"))
+        assert share.status != 401
+    }
+}
+
+test "catch-all: the mux's path cleaning and slash redirect come after the sign-in" {
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        adm_accounts()?
+        // no session: 401 first, for an unclean path and for a write to a bare subtree path
+        let unclean_bare = http.call_req(http.TestReq.get("/api//version"))
+        assert unclean_bare.status == 401
+        let subtree_bare = http.call_req(csrf_req(http.TestReq.post("/api/mcp")))
+        assert subtree_bare.status == 401
+        // a signed-in user: 307 to the cleaned path, with the query kept
+        let unclean = http.call_req(with_cookie(http.TestReq.get("/api//version?x=1"), "tok-demo-user"))
+        assert unclean.status == 307
+        assert (unclean.header("Location") ?? "") == "/api/version?x=1"
+        // a redirect on GET gets Go's HTML link; on a write, no body
+        let read = http.call_req(with_cookie(http.TestReq.get("/api//version"), "tok-demo-user"))
+        assert (read.header("Content-Type") ?? "").contains("text/html")
+        assert (read.body_text()?) == "<a href=\"/api/version\">Temporary Redirect</a>.\n\n"
+        let write = http.call_req(with_cookie(csrf_req(http.TestReq.post("/api//version")), "tok-demo-user"))
+        assert write.status == 307
+        assert (write.header("Location") ?? "") == "/api/version"
+        assert (write.body_text()?) == ""
+        // a bare subtree path with no route is 404 here (Go redirects it: a documented deviation)
+        let bare = http.call_req(with_cookie(http.TestReq.get("/api/mcp"), "tok-demo-user"))
+        assert bare.status == 404
+    }
+}
+
+test "catch-all: the CSRF rule still comes before the sign-in gate" {
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        adm_accounts()?
+        // no header and no session: Go's securityMiddleware answers 403 before authGate's 401
+        let bare = http.call_req(http.TestReq.post("/api/no-such-route"))
+        assert bare.status == 403
+        assert (bare.body_text()?).contains("\"error\":\"Request blocked by CSRF protection")
+    }
+}
