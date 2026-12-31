@@ -740,6 +740,35 @@ counts. The unfiltered export was compared by its header and its seeded rows onl
 first-run entries of the two binaries differ, because the serve-path entries are not all written yet
 (the TODO list, "Serve-path audit entries"). A plain user's 403 on the CSV was not compared with Go.
 
+**P4, security alert rules, slice S1 (`alerts.blood`, namespace `wrm.alerts`).** Ported the pure
+decisions of `alertCheck` (`alerts.go`) and their texts: the switch in Go's order (the first case that
+claims an entry decides it, even with its setting off), the eleven rules (break-glass sign-in with no
+notice, break-glass access, new administrator, secret reveal, AI full access, audit broken, audit lost,
+recording failed, SIEM entries skipped, the identity provider's last administrator, audit or SIEM turned
+off), each `alert_*` setting, the failed sign-ins (the address and account keys, the window, the limit,
+one alert per key per window, the two texts), and the hourly and daily dedupe (`alertOnceIn`) over an
+injected clock value. The texts are Go's, English and Croatian, character for character. The inputs are
+an entry (action, username, address, target, details as text) and the settings as explicit values; the
+history of failed sign-ins and the claimed dedupe keys come in as values, and the caller records them.
+Not ported, by design (slices S2-S6): raising the alert (the `security.alert` audit row and the notice to
+administrators, which need the notices and SIEM tables and `notifyUser`), `mailObserve`, the SIEM export,
+the leader forwarding of a failed sign-in (cluster state), the pruning of the failure table at 10000 keys,
+and `alert_cli_reset` (its alert is raised by the CLI path, not by `alertCheck`).
+**Premise correction.** The scoping said "security.* entries never match (alerts.go:45)". Go's guard is
+the prefix `security.alert` only. `security.audit_broken` and `security.audit_lost` are rules (their
+cases in `alertCheck`), so they do match; the port keeps Go's behaviour, and the tests say so.
+**Go comparison.** A throwaway Go test (outside the repository) ran Go's `alertCheck` on 41 cases from
+one shared case table (every rule, every `alert_*` setting off, the repeats that dedupe, the failed
+sign-in threshold over three calls, the mixed-case account). Blood gives the same rows, text and notice
+flag for all 41 cases (24 cases raise rows; the other 17 are the none-cases). A flipped expected flag
+makes the comparison fail, so it is not vacuous. Deviations: the rules are `priv` until S2 wires them
+(the lint's unwired-export rule, as in `sessions.blood`); the detail values are text (Go's `detStr`:
+a bool is `true`/`false`, a number is `fmt.Sprint`), so the S2 caller converts the JSON; the account key
+is lower-cased with Blood's `std.text.lower` (Go's `strings.ToLower`); the caller, not this file, records
+the clock value of a claimed dedupe key. Tests: 25 rule and decision tests (one per rule, each setting
+off, the guard, the failed-sign-in threshold and window on a fake clock, hourly and daily dedupe, the
+break-glass notice).
+
 **P2, bookmarks (`bookmarks.blood`, `bookmarks_routes.blood`).** Ported the owner's bookmarks
 (bookmarks.go): the table as Go creates it, the rules of validateBookmark (path, control characters,
 name and note lengths, colour, the global, folder and connection scopes, sharing only for global),
@@ -1001,6 +1030,13 @@ as of 2026-12-30.
 - **TLS and HTTPS enforcement.** `require_https` and `hsts`. `pkg/tls` is unaudited.
 - **WinSCP import size.** An upload over 1 MB is refused with 413; Go accepts 4 MB.
 - **No packages yet:** passkeys/WebAuthn, SSH CA, JIT access and device trust.
+- **Alert and SIEM hooks: slices S2-S6.** S1 (the rules, texts and dedupe, `alerts.blood`) is done
+  and local-only. Still open: raising the alert (the `security.alert` row and the administrators'
+  notices, which need the notices and SIEM tables), mail, the SIEM export and the leader forwarding of
+  failed sign-ins. Blockers, from the scoping: (1) owner decision on which external channels are allowed
+  (mail, SIEM destinations, webhooks); (2) SMTP password crypto: the mail password is a stored secret,
+  and its encryption waits for the crypto decision (the crypto review standing rule applies); (3) the
+  first slice is local-only, so nothing in S2-S6 may send anything before the owner decides (1).
 - **Platforms.** Every `TODO(platform)` target in the OS support table. Linux is the
   only target for now.
 

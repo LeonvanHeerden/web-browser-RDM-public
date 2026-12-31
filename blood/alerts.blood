@@ -1,0 +1,688 @@
+namespace wrm.alerts
+
+// Blood port of the pure rule logic of remote-manager/alerts.go: alertCheck, the rules it
+// calls, and the failed sign-in count (alertFailedSignIn). Slice S1 of the alert and SIEM
+// hooks (blood/PORTING.md, P4 alerts). This file is decisions and texts only: no database,
+// no file, no network, no notification. The caller (a later slice) reads the settings and the
+// history, passes them in with a clock value, and stores what comes back.
+//
+// Ported:
+//   - the guard of alertObserve: an entry whose action starts with "security.alert" is never
+//     checked. The guard is that prefix only: security.audit_broken and security.audit_lost are
+//     rules (alertCheck's cases), so they do match.
+//   - the switch of alertCheck, in its order. The first case that claims an entry decides it,
+//     even when its setting is off, so a later case never runs for that entry.
+//   - the rules: break-glass sign-in (no notice), break-glass access, new administrator, secret
+//     reveal, AI full access, audit broken, audit lost, recording failed, SIEM entries skipped,
+//     the identity provider's last administrator, and audit or SIEM turned off.
+//   - the failed sign-ins: the keys (address, then account in lower case), the window and the
+//     limit, the fire rule (at the limit, and once per key per window) and the two texts.
+//   - the hourly and daily dedupe (alertOnceIn), over an injected clock value.
+//   - the texts in English and Croatian, as alerts.go and recording_failed.go write them.
+//
+// Not ported here (later slices, S2-S6): raising the alert (the security.alert audit row and
+// the notice to administrators: needs the audit writer, the notices table and notifyUser),
+// mailObserve, the cluster forwarding of a failed sign-in to the leader, the SIEM export, and
+// cli_reset (its alert is raised by the CLI path, not by alertCheck). The pruning of the
+// failure table at 10000 keys is state, not a decision, and is left to the caller.
+//
+// Detail values arrive as text, as detStr gives them: a string as it is, a bool as "true" or
+// "false", a number as Go's fmt.Sprint writes it, and "" when the key is missing.
+//
+// Times are i64 nanoseconds of the injected clock. Blood literals carry the i64 suffix.
+
+// ─── Shapes ──────────────────────────────────────────
+
+// One audit entry as the rules read it.
+pub struct AlertEntry {
+    action: str,
+    username: str,
+    ip: str,
+    target: str,
+    details: Map<str, str>,
+}
+
+// The alert settings the rules read (settingBool and settingInt in alerts.go). failed_limit is
+// alert_failed_signins (0 turns the failed sign-in rule off); failed_minutes is
+// alert_failed_signins_minutes.
+@derive(Copy)
+pub struct AlertSettings {
+    failed_limit: i64,
+    failed_minutes: i64,
+    break_glass: bool,
+    new_admin: bool,
+    secret_reveal: bool,
+    ai_full_access: bool,
+    audit_off: bool,
+}
+
+// A rule that matches: its name, the security.alert text in English and Croatian, whether the
+// administrators are told (notify), and its dedupe. dedupe_key is "" when the rule is not
+// deduplicated; otherwise the alert goes out only when that key was not claimed within
+// dedupe_ns (see decide). A claimed key is the caller's to record.
+pub struct Alert {
+    rule: str,
+    summary: str,
+    summary_hr: str,
+    notify: bool,
+    dedupe_key: str,
+    dedupe_ns: i64,
+}
+
+// A key of the failed sign-in count: "ip:<address>" (address = true) or "user:<name, lower
+// case>" (address = false). what is the value the text names.
+pub struct FailedKey {
+    key: str,
+    address: bool,
+    what: str,
+}
+
+// One count of a failed sign-in key: the new history (the hits still in the window, and this
+// one), how many count, and whether the alert fires for the key now.
+pub struct FailedStep {
+    hits: Vec<i64>,
+    count: i64,
+    fires: bool,
+}
+
+pub const HOUR_NS: i64 = 3600000000000i64
+pub const DAY_NS: i64 = 86400000000000i64
+const MINUTE_NS: i64 = 60000000000i64
+const ROLE_ADMIN: str = "admin"
+
+// ─── Classes of entries and the guard ────────────────
+
+// alertObserve's guard: the alert's own entries are never checked.
+priv fn is_checked(action: str) -> bool {
+    !action.starts_with("security.alert")
+}
+
+// The four actions that count as failed sign-ins (alertCheck's first case). They are counted
+// by failed_keys and failed_step, never by match_rule.
+priv fn is_failed_signin(action: str) -> bool {
+    action == "auth.login_failed" || action == "auth.step_up_failed" || action == "auth.mfa_failed" || action == "mcp.auth_failed"
+}
+
+// detStr: the value of a detail key, "" when it is missing.
+priv fn det(d: Map<str, str>, k: str) -> str {
+    d.lookup(k) ?? ""
+}
+
+// ─── Failed sign-ins (alertFailedSignIn) ─────────────
+
+// The keys a failed sign-in counts under, in Go's order: the address, then the account in lower
+// case. An empty address or name is not counted.
+priv fn failed_keys(e: AlertEntry) -> Vec<FailedKey> {
+    let out: Vec<FailedKey> = []
+    if e.ip != "" {
+        out.push(FailedKey { key: "ip:${e.ip}", address: true, what: e.ip.clone() })
+    }
+    if e.username != "" {
+        let name = std.text.lower(e.username)
+        out.push(FailedKey { key: "user:${name}", address: false, what: name.clone() })
+    }
+    out
+}
+
+// One count for one key. The hits of the window are those less than the window old (Go's
+// now.Sub(t) < window); this sign-in joins them. The alert fires when the count reaches the
+// limit and no alert for the key came within the window (once_in). A limit of 0 or less does
+// nothing: the history is left as it was, as Go returns before it counts.
+priv fn failed_step(hits: Vec<i64>, limit: i64, minutes: i64, now_ns: i64, last_fired: Option<i64>) -> FailedStep {
+    if limit <= 0i64 {
+        return FailedStep { hits: hits.clone(), count: 0i64, fires: false }
+    }
+    let window_ns = minutes * MINUTE_NS
+    let kept: Vec<i64> = []
+    let count: i64 = 1i64
+    for i in 0..hits.len() {
+        if now_ns - hits[i] < window_ns {
+            kept.push(hits[i])
+            count += 1i64
+        }
+    }
+    kept.push(now_ns)
+    let fires = count >= limit && once_in(last_fired, now_ns, window_ns)
+    FailedStep { hits: kept, count: count, fires: fires }
+}
+
+// The failed sign-in alert for a key that fired. Its texts are Go's, with the count, the
+// window in minutes and the value of the key.
+priv fn failed_alert(k: FailedKey, count: i64, minutes: i64) -> Alert {
+    let kind = if k.address { "address" } else { "account" }
+    let kind_hr = if k.address { "adresu" } else { "račun" }
+    Alert {
+        rule: "failed_signins",
+        summary: "${count} failed sign-ins within ${minutes} minutes for the ${kind} ${k.what}",
+        summary_hr: "${count} neuspjelih prijava unutar ${minutes} minuta za ${kind_hr} ${k.what}",
+        notify: true,
+        dedupe_key: "",
+        dedupe_ns: 0i64,
+    }
+}
+
+// ─── Dedupe (alertOnceIn, alertHourly, alertDaily) ───
+
+// A key passes when it was not claimed within the period; a key never claimed passes. The
+// first claim is the caller's to record with the time it passed.
+priv fn once_in(last: Option<i64>, now_ns: i64, period_ns: i64) -> bool {
+    let .Some(t) = last else { return true }
+    now_ns - t >= period_ns
+}
+
+// ─── The rules (alertCheck's switch) ─────────────────
+
+// The rule that claims an entry, or None. The order is alertCheck's: a case that claims the
+// entry returns here, even when its setting is off. Failed sign-ins and the alert's own entries
+// are never claimed here.
+priv fn match_rule(e: AlertEntry, s: AlertSettings) -> Option<Alert> {
+    if !is_checked(e.action) || is_failed_signin(e.action) {
+        return .None
+    }
+    if e.action == "auth.break_glass_login" {
+        if !s.break_glass { return .None }
+        // administrators already get security.break_glass_login; the alert is for the SIEM
+        return .Some(alert("break_glass",
+            "Break-glass administrator ${e.username} signed in from ${e.ip}",
+            "Break-glass administrator ${e.username} prijavio se s adrese ${e.ip}", false))
+    }
+    if e.action == "access.break_glass" {
+        if !s.break_glass { return .None }
+        let reason = det(e.details, "reason")
+        return .Some(alert("access_break_glass",
+            "Break-glass access to ${e.target} by ${e.username}: ${reason}",
+            "Break-glass pristup vezi ${e.target} korisnika ${e.username}: ${reason}", true))
+    }
+    if makes_admin(e) {
+        if !s.new_admin { return .None }
+        return .Some(alert("new_admin",
+            "Account ${e.target} became an administrator (${e.action})",
+            "Račun ${e.target} postao je administrator (${e.action})", true))
+    }
+    if reveals_secret(e) {
+        if !s.secret_reveal { return .None }
+        let (what, what_hr) = reveal_text(e.action)
+        let en = "${e.username} ${what} ${e.target}".trim()
+        let hr = "${e.username} ${what_hr} ${e.target}".trim()
+        return .Some(alert("secret_reveal", en, hr, true))
+    }
+    if e.action == "ai.approved" && det(e.details, "rule") == "full_access" {
+        if !s.ai_full_access { return .None }
+        let tool = det(e.details, "tool")
+        return .Some(alert("ai_full_access",
+            "An AI command WRM normally refuses was approved under full access (${tool})",
+            "Odobrena je AI naredba koju WRM inače odbija, uz puni pristup (${tool})", true))
+    }
+    if e.action == "security.audit_broken" {
+        if !s.audit_off { return .None }
+        let what = det(e.details, "what")
+        let known = det(e.details, "last_known_entry")
+        let last = det(e.details, "last_entry")
+        let ids = " ${known} / ${last}"
+        return .Some(alert("audit_broken",
+            "The audit log was changed outside WRM: ${what} (last known entry / last entry now:${ids})",
+            "Revizijski zapis promijenjen je izvan WRM-a: najnoviji zapisi ili potpisana oznaka njegova kraja uklonjeni su ili promijenjeni (zadnji poznati zapis / zadnji zapis sada:${ids})", true))
+    }
+    if e.action == "security.audit_lost" {
+        if !s.audit_off { return .None }
+        let records = det(e.details, "records")
+        let since = det(e.details, "since")
+        return .Some(alert("audit_lost",
+            "The database did not take ${records} records (audit entries, sessions, recordings or file transfers) since ${since}. They are only in the program log of WRM",
+            "Baza nije primila zapise (audit, sesije, snimke ili prijenosi datoteka) od ${since}, broj: ${records}. Nalaze se samo u programskom logu WRM-a", true))
+    }
+    if e.action == "session.recording_failed" {
+        if !s.audit_off { return .None }
+        let outcome = det(e.details, "outcome")
+        let kind = det(e.details, "kind")
+        let reason = det(e.details, "reason")
+        let (what, what_hr) = recording_text(outcome)
+        let rest = ": ${e.username}, ${e.target} (${kind}). "
+        let a = alert("recording_failed",
+            "${what}${rest}Reason: ${reason}",
+            "${what_hr}${rest}Razlog: ${reason}", true)
+        return .Some(once_per(a, "recording_failed:${outcome}:${e.username}", HOUR_NS))
+    }
+    if e.action == "siem.entries_skipped" {
+        if !s.audit_off { return .None }
+        let ids = det(e.details, "entry_ids")
+        let reason = det(e.details, "reason")
+        let a = alert("siem_skipped",
+            "The SIEM destination ${e.target} refuses audit entries, and WRM left them out: ${ids}. Reason: ${reason}",
+            "SIEM odredište ${e.target} odbija zapise audita, pa ih je WRM preskočio: ${ids}. Razlog: ${reason}", true)
+        return .Some(once_per(a, "siem_skipped:${e.target}", HOUR_NS))
+    }
+    if e.action == "scim.disable_refused" {
+        // always on: the identity provider asks again and again, so once a day for each account
+        let a = alert("scim_last_admin",
+            "The identity provider ended the account ${e.target}, but it is the last active administrator and stays enabled. Make another account an administrator; the identity provider then disables this one with its next request",
+            "Identity provider ugasio je račun ${e.target}, ali to je zadnji aktivni administrator pa ostaje uključen. Postavi drugi račun za administratora; identity provider zatim će ovaj isključiti idućim zahtjevom", true)
+        return .Some(once_per(a, "scim.disable_refused:${e.target}", DAY_NS))
+    }
+    if audit_turned_off(e) {
+        if !s.audit_off { return .None }
+        return .Some(alert("audit_off",
+            "Audit or SIEM export was turned off or removed by ${e.username} (${e.action})",
+            "Audit ili izvoz u SIEM isključio je ili uklonio ${e.username} (${e.action})", true))
+    }
+    .None
+}
+
+// The rule and its dedupe together: the alert that goes out for an entry with the dedupe
+// state the caller holds (last maps a dedupe key to the time it was claimed). The caller
+// records now_ns for the key of an alert that comes back with a dedupe_key.
+priv fn decide(e: AlertEntry, s: AlertSettings, now_ns: i64, last: Map<str, i64>) -> Option<Alert> {
+    let .Some(a) = match_rule(e, s) else { return .None }
+    if a.dedupe_key == "" {
+        return .Some(a)
+    }
+    if once_in(last.lookup(a.dedupe_key.clone()), now_ns, a.dedupe_ns) {
+        return .Some(a)
+    }
+    .None
+}
+
+// An alert with no dedupe.
+priv fn alert(rule: str, en: str, hr: str, notify: bool) -> Alert {
+    Alert { rule: rule.clone(), summary: en.clone(), summary_hr: hr.clone(), notify: notify, dedupe_key: "", dedupe_ns: 0i64 }
+}
+
+// The same alert, deduplicated by key within period_ns.
+priv fn once_per(a: Alert, key: str, period_ns: i64) -> Alert {
+    Alert { rule: a.rule.clone(), summary: a.summary.clone(), summary_hr: a.summary_hr.clone(), notify: a.notify, dedupe_key: key.clone(), dedupe_ns: period_ns }
+}
+
+// alertMakesAdmin: an entry that makes an account an administrator.
+priv fn makes_admin(e: AlertEntry) -> bool {
+    let role = det(e.details, "role")
+    if e.action == "admin.user_created" {
+        return det(e.details, "admin") == "true" || role == ROLE_ADMIN
+    }
+    if e.action == "admin.user_updated" {
+        return role == ROLE_ADMIN || det(e.details, "is_admin") == "true"
+    }
+    if e.action == "oidc.account_created" || e.action == "ldap.account_created" {
+        return role == ROLE_ADMIN
+    }
+    e.action.ends_with(".role_synced") && det(e.details, "to") == ROLE_ADMIN
+}
+
+// The secret reveals and exports (alertCheck's secret case).
+priv fn reveals_secret(e: AlertEntry) -> bool {
+    e.action == "credential.revealed" || e.action == "connection.secret_revealed" || e.action == "ssh_key.exported" || (e.action == "config.exported" && det(e.details, "with_secrets") == "true")
+}
+
+// alertRevealText: the English and Croatian verb phrase of a secret reveal. An export of
+// connections with their secrets is the default.
+priv fn reveal_text(action: str) -> (str, str) {
+    if action == "credential.revealed" {
+        return ("revealed the stored credential", "otkrio je spremljenu vjerodajnicu")
+    }
+    if action == "ssh_key.exported" {
+        return ("exported the private SSH key", "izvezao je privatni SSH ključ")
+    }
+    if action == "connection.secret_revealed" {
+        return ("revealed what the connection logs in with:", "otkrio je s čime se veza prijavljuje:")
+    }
+    ("exported connections including their stored credentials", "izvezao je veze sa spremljenim vjerodajnicama")
+}
+
+// The texts of a recording failure by outcome (alertRecordingFailed). An unknown outcome gets
+// the general text.
+priv fn recording_text(outcome: str) -> (str, str) {
+    if outcome == "refused" {
+        return ("A session was refused because it cannot be recorded", "Sesija je odbijena jer se ne može snimati")
+    }
+    if outcome == "break_glass" {
+        return ("A break-glass administrator works in a session that is not recorded", "Break-glass administrator radi u sesiji koja se ne snima")
+    }
+    if outcome == "stopped" {
+        return ("The recording of a running session stopped", "Snimanje sesije koja traje je prekinuto")
+    }
+    if outcome == "limit_stopped" {
+        return ("The recording of a running session stopped at its size limit", "Snimanje sesije koja traje stalo je na granici veličine")
+    }
+    if outcome == "limit_passed" {
+        return ("The recording of a running session is larger than the size limit and goes on", "Snimka sesije koja traje veća je od granice i nastavlja se")
+    }
+    ("A session goes on without the recording it should have", "Sesija teče bez snimke koju bi trebala imati")
+}
+
+// alertAuditOff: an entry that turns audit or a SIEM export off or removes it.
+priv fn audit_turned_off(e: AlertEntry) -> bool {
+    if e.action == "admin.settings" {
+        return det(e.details, "audit_enabled") == "0"
+    }
+    if e.action == "siem.destination_deleted" {
+        return true
+    }
+    if e.action == "siem.destination_updated" {
+        return det(e.details, "enabled") == "false"
+    }
+    false
+}
+
+// ─── Tests ───────────────────────────────────────────
+
+// 2026-01-01T00:00:00Z in nanoseconds: the fake clock's start.
+priv fn t0() -> i64 {
+    1767225600000000000i64
+}
+
+// The settings with the failed sign-in limit at 3 in 10 minutes and the given alerts.
+priv fn sets(bg: bool, na: bool, sr: bool, ai: bool, ao: bool) -> AlertSettings {
+    AlertSettings { failed_limit: 3i64, failed_minutes: 10i64, break_glass: bg, new_admin: na, secret_reveal: sr, ai_full_access: ai, audit_off: ao }
+}
+
+priv fn all_on() -> AlertSettings {
+    sets(true, true, true, true, true)
+}
+
+// A detail map with one key.
+priv fn one(k: str, v: str) -> Map<str, str> {
+    let m = Map.new<str, str>()
+    m.insert(k.clone(), v.clone())
+    m
+}
+
+// An entry by the demo administrator about the demo user, from 192.0.2.10.
+priv fn ev(action: str, move d: Map<str, str>) -> AlertEntry {
+    AlertEntry { action: action.clone(), username: "demo-admin", ip: "192.0.2.10", target: "demo-user", details: d }
+}
+
+// The alert a rule gives, or an alert with the rule "" for none.
+priv fn got(e: AlertEntry, s: AlertSettings) -> Alert {
+    match match_rule(e, s) {
+        .Some(a) => a,
+        .None => alert("", "", "", false),
+    }
+}
+
+test "the guard: the alert's own entries are never checked, the security entries that are rules are" {
+    assert !is_checked("security.alert")
+    assert !is_checked("security.alert.sent")
+    assert is_checked("security.audit_broken")
+    assert is_checked("security.audit_lost")
+    assert is_checked("auth.login")
+    // the guard applies to the rules themselves: an alert entry matches nothing
+    assert got(ev("security.alert", Map.new<str, str>()), all_on()).rule == ""
+    // Go's guard is the prefix only: the two audit security entries do match
+    assert got(ev("security.audit_broken", Map.new<str, str>()), all_on()).rule == "audit_broken"
+    assert got(ev("security.audit_lost", Map.new<str, str>()), all_on()).rule == "audit_lost"
+}
+
+test "break-glass sign-in: the rule, its texts, and no notice to the administrators" {
+    let a = got(ev("auth.break_glass_login", Map.new<str, str>()), all_on())
+    assert a.rule == "break_glass"
+    assert a.summary == "Break-glass administrator demo-admin signed in from 192.0.2.10"
+    assert a.summary_hr == "Break-glass administrator demo-admin prijavio se s adrese 192.0.2.10"
+    assert !a.notify
+    assert a.dedupe_key == ""
+    assert got(ev("auth.break_glass_login", Map.new<str, str>()), sets(false, true, true, true, true)).rule == ""
+}
+
+test "break-glass access: the rule, the reason in both texts, and a notice" {
+    let a = got(ev("access.break_glass", one("reason", "demo outage")), all_on())
+    assert a.rule == "access_break_glass"
+    assert a.summary == "Break-glass access to demo-user by demo-admin: demo outage"
+    assert a.summary_hr == "Break-glass pristup vezi demo-user korisnika demo-admin: demo outage"
+    assert a.notify
+    assert got(ev("access.break_glass", one("reason", "x")), sets(false, true, true, true, true)).rule == ""
+}
+
+test "new administrator: each action form gives the rule, an ordinary account does not" {
+    assert got(ev("admin.user_created", one("admin", "true")), all_on()).rule == "new_admin"
+    assert got(ev("admin.user_created", one("role", "admin")), all_on()).rule == "new_admin"
+    assert got(ev("admin.user_updated", one("is_admin", "true")), all_on()).rule == "new_admin"
+    assert got(ev("oidc.account_created", one("role", "admin")), all_on()).rule == "new_admin"
+    assert got(ev("ldap.account_created", one("role", "admin")), all_on()).rule == "new_admin"
+    assert got(ev("demo.role_synced", one("to", "admin")), all_on()).rule == "new_admin"
+    let a = got(ev("admin.user_updated", one("role", "admin")), all_on())
+    assert a.summary == "Account demo-user became an administrator (admin.user_updated)"
+    assert a.summary_hr == "Račun demo-user postao je administrator (admin.user_updated)"
+    assert a.notify
+    // an ordinary account, and a role sync to a plain role, are not administrators
+    assert got(ev("admin.user_created", one("role", "user")), all_on()).rule == ""
+    assert got(ev("demo.role_synced", one("to", "user")), all_on()).rule == ""
+    assert got(ev("admin.user_created", one("role", "admin")), sets(true, false, true, true, true)).rule == ""
+}
+
+test "secret reveal: the four actions give the rule, and a config export without secrets does not" {
+    assert got(ev("credential.revealed", Map.new<str, str>()), all_on()).rule == "secret_reveal"
+    assert got(ev("ssh_key.exported", Map.new<str, str>()), all_on()).rule == "secret_reveal"
+    assert got(ev("connection.secret_revealed", Map.new<str, str>()), all_on()).rule == "secret_reveal"
+    assert got(ev("config.exported", one("with_secrets", "true")), all_on()).rule == "secret_reveal"
+    assert got(ev("config.exported", one("with_secrets", "false")), all_on()).rule == ""
+    assert got(ev("config.exported", Map.new<str, str>()), all_on()).rule == ""
+}
+
+test "secret reveal: the texts, trimmed when a name or a target is missing" {
+    let a = got(ev("credential.revealed", Map.new<str, str>()), all_on())
+    assert a.summary == "demo-admin revealed the stored credential demo-user"
+    assert a.summary_hr == "demo-admin otkrio je spremljenu vjerodajnicu demo-user"
+    let b = got(AlertEntry { action: "ssh_key.exported", username: "", ip: "", target: "", details: Map.new<str, str>() }, all_on())
+    assert b.summary == "exported the private SSH key"
+    assert b.summary_hr == "izvezao je privatni SSH ključ"
+    let c = got(AlertEntry { action: "config.exported", username: "demo-admin", ip: "", target: "", details: one("with_secrets", "true") }, all_on())
+    assert c.summary == "demo-admin exported connections including their stored credentials"
+    assert c.summary_hr == "demo-admin izvezao je veze sa spremljenim vjerodajnicama"
+    assert got(ev("connection.secret_revealed", Map.new<str, str>()), all_on()).summary == "demo-admin revealed what the connection logs in with: demo-user"
+}
+
+test "AI full access: the rule for an approval under full access, and not for another rule" {
+    let d = Map.new<str, str>()
+    d.insert("rule", "full_access")
+    d.insert("tool", "demo-shell")
+    let a = got(ev("ai.approved", d), all_on())
+    assert a.rule == "ai_full_access"
+    assert a.summary == "An AI command WRM normally refuses was approved under full access (demo-shell)"
+    assert a.summary_hr == "Odobrena je AI naredba koju WRM inače odbija, uz puni pristup (demo-shell)"
+    assert a.notify
+    assert got(ev("ai.approved", one("rule", "ask")), all_on()).rule == ""
+}
+
+test "audit broken: the rule and both texts with the entries named" {
+    let d = Map.new<str, str>()
+    d.insert("what", "entries removed")
+    d.insert("last_known_entry", "12")
+    d.insert("last_entry", "9")
+    let a = got(ev("security.audit_broken", d), all_on())
+    assert a.rule == "audit_broken"
+    assert a.summary == "The audit log was changed outside WRM: entries removed (last known entry / last entry now: 12 / 9)"
+    assert a.summary_hr == "Revizijski zapis promijenjen je izvan WRM-a: najnoviji zapisi ili potpisana oznaka njegova kraja uklonjeni su ili promijenjeni (zadnji poznati zapis / zadnji zapis sada: 12 / 9)"
+    assert a.notify
+}
+
+test "audit lost: the rule and both texts with the records and the time named" {
+    let d = Map.new<str, str>()
+    d.insert("records", "3")
+    d.insert("since", "2026-01-01T00:00:00Z")
+    let a = got(ev("security.audit_lost", d), all_on())
+    assert a.rule == "audit_lost"
+    assert a.summary == "The database did not take 3 records (audit entries, sessions, recordings or file transfers) since 2026-01-01T00:00:00Z. They are only in the program log of WRM"
+    assert a.summary_hr == "Baza nije primila zapise (audit, sesije, snimke ili prijenosi datoteka) od 2026-01-01T00:00:00Z, broj: 3. Nalaze se samo u programskom logu WRM-a"
+    assert a.notify
+}
+
+test "recording failed: the rule, the outcome text, and the hourly dedupe key" {
+    let d = Map.new<str, str>()
+    d.insert("outcome", "refused")
+    d.insert("kind", "ssh")
+    d.insert("reason", "disk full")
+    let a = got(AlertEntry { action: "session.recording_failed", username: "demo-user", ip: "", target: "demo-host", details: d }, all_on())
+    assert a.rule == "recording_failed"
+    assert a.summary == "A session was refused because it cannot be recorded: demo-user, demo-host (ssh). Reason: disk full"
+    assert a.summary_hr == "Sesija je odbijena jer se ne može snimati: demo-user, demo-host (ssh). Razlog: disk full"
+    assert a.dedupe_key == "recording_failed:refused:demo-user"
+    assert a.dedupe_ns == HOUR_NS
+    // an outcome the table does not know gets the general text
+    let g = got(AlertEntry { action: "session.recording_failed", username: "demo-user", ip: "", target: "demo-host", details: one("outcome", "other") }, all_on())
+    assert g.summary == "A session goes on without the recording it should have: demo-user, demo-host (). Reason: "
+}
+
+test "SIEM entries skipped: the rule, the texts, and an hourly dedupe for the destination" {
+    let d = Map.new<str, str>()
+    d.insert("entry_ids", "7, 8")
+    d.insert("reason", "HTTP 400")
+    let a = got(AlertEntry { action: "siem.entries_skipped", username: "system", ip: "", target: "demo-siem", details: d }, all_on())
+    assert a.rule == "siem_skipped"
+    assert a.summary == "The SIEM destination demo-siem refuses audit entries, and WRM left them out: 7, 8. Reason: HTTP 400"
+    assert a.summary_hr == "SIEM odredište demo-siem odbija zapise audita, pa ih je WRM preskočio: 7, 8. Razlog: HTTP 400"
+    assert a.dedupe_key == "siem_skipped:demo-siem"
+    assert a.dedupe_ns == HOUR_NS
+}
+
+test "the identity provider's last administrator: the rule, the texts, a daily dedupe, always on" {
+    let a = got(ev("scim.disable_refused", Map.new<str, str>()), sets(false, false, false, false, false))
+    assert a.rule == "scim_last_admin"
+    assert a.summary == "The identity provider ended the account demo-user, but it is the last active administrator and stays enabled. Make another account an administrator; the identity provider then disables this one with its next request"
+    assert a.summary_hr == "Identity provider ugasio je račun demo-user, ali to je zadnji aktivni administrator pa ostaje uključen. Postavi drugi račun za administratora; identity provider zatim će ovaj isključiti idućim zahtjevom"
+    assert a.notify
+    assert a.dedupe_key == "scim.disable_refused:demo-user"
+    assert a.dedupe_ns == DAY_NS
+}
+
+test "audit or SIEM turned off: the three forms give the rule, a plain setting does not" {
+    let a = got(ev("admin.settings", one("audit_enabled", "0")), all_on())
+    assert a.rule == "audit_off"
+    assert a.summary == "Audit or SIEM export was turned off or removed by demo-admin (admin.settings)"
+    assert a.summary_hr == "Audit ili izvoz u SIEM isključio je ili uklonio demo-admin (admin.settings)"
+    assert got(ev("admin.settings", one("audit_enabled", "1")), all_on()).rule == ""
+    assert got(ev("siem.destination_deleted", Map.new<str, str>()), all_on()).rule == "audit_off"
+    assert got(ev("siem.destination_updated", one("enabled", "false")), all_on()).rule == "audit_off"
+    assert got(ev("siem.destination_updated", one("enabled", "true")), all_on()).rule == ""
+}
+
+test "each alert setting off gives no match for its own rule" {
+    assert got(ev("auth.break_glass_login", Map.new<str, str>()), sets(false, true, true, true, true)).rule == ""
+    assert got(ev("access.break_glass", one("reason", "r")), sets(false, true, true, true, true)).rule == ""
+    assert got(ev("admin.user_created", one("admin", "true")), sets(true, false, true, true, true)).rule == ""
+    assert got(ev("credential.revealed", Map.new<str, str>()), sets(true, true, false, true, true)).rule == ""
+    assert got(ev("ai.approved", one("rule", "full_access")), sets(true, true, true, false, true)).rule == ""
+    assert got(ev("security.audit_broken", Map.new<str, str>()), sets(true, true, true, true, false)).rule == ""
+    assert got(ev("security.audit_lost", Map.new<str, str>()), sets(true, true, true, true, false)).rule == ""
+    assert got(ev("session.recording_failed", one("outcome", "refused")), sets(true, true, true, true, false)).rule == ""
+    assert got(ev("siem.entries_skipped", Map.new<str, str>()), sets(true, true, true, true, false)).rule == ""
+    assert got(ev("siem.destination_deleted", Map.new<str, str>()), sets(true, true, true, true, false)).rule == ""
+    // the identity provider's rule is always on: no setting turns it off
+    assert got(ev("scim.disable_refused", Map.new<str, str>()), sets(false, false, false, false, false)).rule == "scim_last_admin"
+}
+
+test "failed sign-ins: the four actions are counted, never matched as rules" {
+    assert is_failed_signin("auth.login_failed")
+    assert is_failed_signin("auth.step_up_failed")
+    assert is_failed_signin("auth.mfa_failed")
+    assert is_failed_signin("mcp.auth_failed")
+    assert !is_failed_signin("auth.login")
+    assert got(ev("auth.login_failed", Map.new<str, str>()), all_on()).rule == ""
+}
+
+test "failed sign-ins: the keys are the address, then the account in lower case; empty ones are not counted" {
+    let ks = failed_keys(AlertEntry { action: "auth.login_failed", username: "Demo-User", ip: "192.0.2.10", target: "", details: Map.new<str, str>() })
+    assert ks.len() == 2
+    assert ks[0].key == "ip:192.0.2.10" && ks[0].address && ks[0].what == "192.0.2.10"
+    assert ks[1].key == "user:demo-user" && !ks[1].address && ks[1].what == "demo-user"
+    let one_key = failed_keys(AlertEntry { action: "auth.login_failed", username: "", ip: "192.0.2.10", target: "", details: Map.new<str, str>() })
+    assert one_key.len() == 1
+    assert failed_keys(AlertEntry { action: "auth.login_failed", username: "", ip: "", target: "", details: Map.new<str, str>() }).len() == 0
+}
+
+test "failed sign-ins: the threshold on a fake clock, one alert per window" {
+    let base = t0()
+    let minute = 60000000000i64
+    let none: Vec<i64> = []
+    // the first sign-in and the second are below the limit of 3
+    let s1 = failed_step(none, 3i64, 10i64, base, .None)
+    assert s1.count == 1i64 && !s1.fires
+    let s2 = failed_step(s1.hits, 3i64, 10i64, base + minute, .None)
+    assert s2.count == 2i64 && !s2.fires
+    // the third reaches the limit: it fires
+    let s3 = failed_step(s2.hits, 3i64, 10i64, base + 2i64 * minute, .None)
+    assert s3.count == 3i64 && s3.fires
+    // the next one, within the window of the last alert, counts but does not fire again
+    let s4 = failed_step(s3.hits, 3i64, 10i64, base + 3i64 * minute, .Some(base + 2i64 * minute))
+    assert s4.count == 4i64 && !s4.fires
+}
+
+test "failed sign-ins: the window is strict, a hit exactly one window old no longer counts" {
+    let base = t0()
+    let hits: Vec<i64> = [base]
+    // 599 s after the hit: it still counts, so the limit of 2 is reached
+    let inside = failed_step(hits, 2i64, 10i64, base + 599000000000i64, .None)
+    assert inside.count == 2i64 && inside.fires
+    // 600 s after the hit: it has left the window, so only this sign-in counts
+    let outside = failed_step(hits, 2i64, 10i64, base + 600000000000i64, .None)
+    assert outside.count == 1i64 && !outside.fires
+    assert outside.hits.len() == 1
+}
+
+test "failed sign-ins: a fired key waits a full window before it fires again" {
+    let base = t0()
+    let hits: Vec<i64> = [base + 100000000000i64, base + 200000000000i64]
+    // 600 s after the first alert, with two sign-ins still in the window: fires again
+    let again = failed_step(hits, 2i64, 10i64, base + 600000000000i64, .Some(base))
+    assert again.count == 3i64 && again.fires
+    // 599 s after the alert: the window is not over, no second alert
+    let early = failed_step(hits, 2i64, 10i64, base + 599000000000i64, .Some(base))
+    assert early.count == 3i64 && !early.fires
+}
+
+test "failed sign-ins: a limit of 0 switches the rule off and leaves the history alone" {
+    let base = t0()
+    let hits: Vec<i64> = [base]
+    let off = failed_step(hits, 0i64, 10i64, base + 1000000000i64, .None)
+    assert !off.fires && off.count == 0i64
+    assert off.hits.len() == 1 && off.hits[0] == base
+}
+
+test "failed sign-in alerts: the address and the account texts" {
+    let k = failed_keys(AlertEntry { action: "auth.login_failed", username: "demo-user", ip: "192.0.2.10", target: "", details: Map.new<str, str>() })
+    let addr = failed_alert(k[0].clone(), 3i64, 10i64)
+    assert addr.rule == "failed_signins"
+    assert addr.summary == "3 failed sign-ins within 10 minutes for the address 192.0.2.10"
+    assert addr.summary_hr == "3 neuspjelih prijava unutar 10 minuta za adresu 192.0.2.10"
+    assert addr.notify
+    let acc = failed_alert(k[1].clone(), 3i64, 10i64)
+    assert acc.summary == "3 failed sign-ins within 10 minutes for the account demo-user"
+    assert acc.summary_hr == "3 neuspjelih prijava unutar 10 minuta za račun demo-user"
+}
+
+test "hourly and daily dedupe: a key passes once its period has run, the first claim always passes" {
+    let base = t0()
+    assert once_in(.None, base, HOUR_NS)
+    assert !once_in(.Some(base), base + HOUR_NS - 1i64, HOUR_NS)
+    assert once_in(.Some(base), base + HOUR_NS, HOUR_NS)
+    assert !once_in(.Some(base), base + DAY_NS - 1i64, DAY_NS)
+    assert once_in(.Some(base), base + DAY_NS, DAY_NS)
+}
+
+test "decide: the SIEM alert goes out once an hour for each destination" {
+    let base = t0()
+    let seen = Map.new<str, i64>()
+    seen.insert("siem_skipped:demo-siem", base)
+    let siem = AlertEntry { action: "siem.entries_skipped", username: "system", ip: "", target: "demo-siem", details: Map.new<str, str>() }
+    assert decide(siem, all_on(), base + HOUR_NS - 1i64, seen) is .None
+    let siem2 = AlertEntry { action: "siem.entries_skipped", username: "system", ip: "", target: "demo-siem", details: Map.new<str, str>() }
+    assert decide(siem2, all_on(), base + HOUR_NS, seen) is .Some(_)
+    // another destination has its own key
+    let other = AlertEntry { action: "siem.entries_skipped", username: "system", ip: "", target: "demo-other", details: Map.new<str, str>() }
+    assert decide(other, all_on(), base + HOUR_NS - 1i64, seen) is .Some(_)
+    // a first claim always passes
+    let first = AlertEntry { action: "siem.entries_skipped", username: "system", ip: "", target: "demo-siem", details: Map.new<str, str>() }
+    assert decide(first, all_on(), base, Map.new<str, i64>()) is .Some(_)
+}
+
+test "decide: the identity provider's alert goes out once a day for each account" {
+    let base = t0()
+    let seen = Map.new<str, i64>()
+    seen.insert("scim.disable_refused:demo-user", base)
+    assert decide(ev("scim.disable_refused", Map.new<str, str>()), all_on(), base + DAY_NS - 1i64, seen) is .None
+    assert decide(ev("scim.disable_refused", Map.new<str, str>()), all_on(), base + DAY_NS, seen) is .Some(_)
+}
+
+test "decide: a rule with no dedupe passes at once, and an entry that matches no rule gives None" {
+    let base = t0()
+    let seen = Map.new<str, i64>()
+    assert decide(ev("credential.revealed", Map.new<str, str>()), all_on(), base, seen) is .Some(_)
+    assert decide(ev("auth.login", Map.new<str, str>()), all_on(), base, seen) is .None
+}
