@@ -1,0 +1,73 @@
+namespace wrm.heartbeat
+
+// The heartbeat of this server (Go's runServerHeartbeat, cli_reset.go): one row, id 1, that says a WRM
+// server uses this database. The Go command `wrm -reset-password` (cli_reset.go serverRunning) and the
+// key rotation (keyrotate.blood noRecentHeartbeat) read it: a row younger than a minute means running.
+// This server writes it at start and then every 20 seconds, on the serve loop's periodic turn (the
+// tick of http.serve_with), so no thread is needed. Go writes the same row with the same columns:
+// id 1, the process id, the host name, and the time as RFC 3339 in UTC, whole seconds.
+//
+// Not written here (PORTING.md, the CLI reset item): the feed of the write's result to the disk-full
+// state (Go's databaseHeartbeat, disk_full.go, not ported), and the delete at a graceful stop, which
+// Blood's serve does not offer; the row then ages out after a minute, as after a crash.
+
+pub const HEARTBEAT_EVERY_MS: u64 = 20000u64
+
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE IF NOT EXISTS server_heartbeat (id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', at TEXT NOT NULL DEFAULT '')")?
+}
+
+// beat writes the row: the same statement as Go's runServerHeartbeat, with the time given.
+pub fn beat(at: str, pid: i64, host: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO server_heartbeat (id, pid, host, at) VALUES (1, $pid, $host, $at) ON CONFLICT(id) DO UPDATE SET pid = excluded.pid, host = excluded.host, at = excluded.at".exec()?
+}
+
+// beat_now writes the row with the clock of this server. A failed write does not stop the server (Go
+// ignores it too, but says so here); the next beat tries again.
+pub fn beat_now(pid: i64, host: str) needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+    let at = wrm.audit.now_rfc()
+    try { beat(at, pid, host)? } catch {
+        _ => std.sys.Stdio.eprintln("server heartbeat: the row was not written; the next beat tries again"),
+    }
+}
+
+// ─── Tests ───────────────────────────────────────────
+
+// One PRAGMA table_info row.
+@derive(sql.Row)
+priv struct HbCol {
+    cid: i64,
+    name: str,
+    type: str,
+    notnull: i64,
+    dflt_value: Option<str>,
+    pk: i64,
+}
+
+test "heartbeat: one row, id 1, with Go's four columns; a later beat replaces it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        // Go's CREATE: id INTEGER PRIMARY KEY, pid, host and at NOT NULL with defaults 0 and ''
+        let cols = sql"PRAGMA table_info(server_heartbeat)".query_as<HbCol>()?
+        let shape = ""
+        for c in cols {
+            shape = "${shape}${c.name} ${c.type} ${c.notnull} ${c.pk};"
+        }
+        assert shape == "id INTEGER 0 1;pid INTEGER 1 0;host TEXT 1 0;at TEXT 1 0;"
+        beat("2026-01-02T03:04:05Z", 4242i64, "demo-host")?
+        beat("2026-01-02T03:04:25Z", 4343i64, "demo-host")?
+        assert sql"SELECT COUNT(1) FROM server_heartbeat".scalar<i64>()? == 1i64
+        assert sql"SELECT at FROM server_heartbeat WHERE id = 1".scalar<str>()? == "2026-01-02T03:04:25Z"
+        assert sql"SELECT pid FROM server_heartbeat WHERE id = 1".scalar<i64>()? == 4343i64
+        assert sql"SELECT host FROM server_heartbeat WHERE id = 1".scalar<str>()? == "demo-host"
+    }
+}
+
+test "heartbeat: the time is RFC 3339 in UTC with whole seconds, as Go writes it" {
+    provide { std.sys.Clock.Live } {
+        let at = wrm.audit.now_rfc()
+        assert at.len() == 20u64
+        assert at.ends_with("Z")
+        let _ = std.time.parse_rfc3339(at)?
+    }
+}

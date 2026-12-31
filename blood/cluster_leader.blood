@@ -1,0 +1,53 @@
+namespace wrm.cluster_leader
+
+// The leader state of this server, as far as a single server has one, and the decision that sends a
+// failed sign-in to the leader (Go's cluster.go, clusterState.leads and leaderName; alerts.go
+// alertCheck, the auth.login_failed case).
+//
+// Go has two standings. With no cluster (cluster == nil: no WRM_NODE) the server is the leader, and a
+// failed sign-in is counted by this server (alertFailedSignIn). With a cluster, a node that does not
+// lead hands the failed sign-in to the leader (tellNodes, a call to another instance) and counts
+// nothing itself; a node that knows no leader counts it itself.
+//
+// Blood has no cluster. Its standing is Alone, always: the server leads, and nothing is forwarded.
+// Clustered is the Go decision with its inputs (whether this node leads, and the name of the leader it
+// knows), so the rule can be read and tested; no code builds it, because the cluster is not ported (the
+// nodes, their heartbeat rows and the lock of the leader, PORTING.md), and the call to the leader is an
+// outbound send that owner decision 1 keeps out. Nothing in Blood leaves this machine for this.
+
+pub enum Standing {
+    Alone,
+    Clustered { leads: bool, leader: str },
+}
+
+// forward_to: the name of the node that gets a failed sign-in instead of this one, or None when this
+// server counts it itself (alertCheck: `cluster != nil && !leads() && leaderName() != ""`).
+pub fn forward_to(move s: Standing) -> Option<str> {
+    match move s {
+        .Alone => .None,
+        .Clustered { leads, leader } => {
+            if !leads && leader.len() > 0 {
+                .Some(leader)
+            } else {
+                .None
+            }
+        },
+    }
+}
+
+// ─── Tests ───────────────────────────────────────────
+
+test "a single server never forwards a failed sign-in: it is the leader and counts its own" {
+    assert forward_to(Standing.Alone).is_none()
+}
+
+test "forwarding follows the leader state: a node that does not lead hands over to a known leader" {
+    // the node leads: it counts
+    assert forward_to(Standing.Clustered { leads: true, leader: "demo-node-a" }).is_none()
+    // the leader is lost (its heartbeat expired): this node does not lead, the other one does
+    assert (forward_to(Standing.Clustered { leads: false, leader: "demo-node-b" }) ?? "") == "demo-node-b"
+    // no leader is known: nothing to hand over to, so this node counts it
+    assert forward_to(Standing.Clustered { leads: false, leader: "" }).is_none()
+    // the leader takes over this node's standing: it counts again
+    assert forward_to(Standing.Clustered { leads: true, leader: "demo-node-a" }).is_none()
+}

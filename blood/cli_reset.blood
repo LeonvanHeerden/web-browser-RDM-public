@@ -13,8 +13,9 @@ namespace wrm.serve
 //
 // The stopped rule: a Go server writes the heartbeat row server_heartbeat every 20 seconds, and the command
 // treats WRM as running while the heartbeat is younger than a minute (cli_reset.go serverRunning). A Blood
-// server writes no heartbeat yet, so the command also asks the database lock that serve holds
-// (keyrotate.lock_database): a held lock means a WRM process uses the database. See blood/PORTING.md.
+// server writes the same row (heartbeat.blood), so the command finds it; the command also asks the database
+// lock that serve holds (keyrotate.lock_database): a held lock means a WRM process uses the database. See
+// blood/PORTING.md.
 //
 // Not sent: the mail notice to the user (mail is not ported; PORTING.md). The one-hour wait is shown in
 // UTC, where Go shows its local time (the same when TZ is UTC).
