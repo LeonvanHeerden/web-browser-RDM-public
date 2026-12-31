@@ -388,8 +388,9 @@ reason, never silently skipped:
   ready, the route answers 403 instead of sending a link. A database with no
   `mail_settings` table counts as not ready, as in Go. A public URL of only
   slashes is not ready either (Go's `mailLinkBase` trims it).
-- **`local_login=break_glass`.** Go allows registration there when no directory
-  provider is enabled; this build cannot count providers, so it refuses.
+- **`local_login=break_glass`.** Registration is refused (403, Go's text, no entry) while
+  an enabled OIDC or LDAP provider exists, as Go's `localLoginLimited` decides it
+  (`users.blood` `local_login_limited`; see the P4 note on the break-glass notice below).
 
 Deferred: the in-memory attempt limiter (as for sign-in), the self-signed HTTPS of the
 first account (refused, see above), and the remote-peer check of the personal
@@ -452,6 +453,10 @@ verifier refuses the log at it; a failed write is logged and the request goes on
 and the entry waits in the queue of the seventh increment. Not written yet:
 the `local_login` limit, the break-glass notification to other
 administrators, `system.https_self_signed_failed`, and the alert and SIEM hooks. Go's verifier accepted
+
+the second-step entries of two-factor sign-in, `auth.account_locked` for an
+unknown name, `system.https_self_signed_failed`, and the alert and SIEM hooks (including the
+`security.alert` row of a break-glass sign-in, see below). Go's verifier accepted
 a log that Blood wrote and extended (10 rows checked, 0 unsigned). Eleven tests cover
 the entries, the chain and the refusals.
 
@@ -498,6 +503,30 @@ repository.
 Tests (already in the suite): `audit_route_test.blood` (the unknown-name lock, and the second
 step's wrong-code, lock and recovery entries) and `two_factor_route_test.blood` (the right code
 writes `auth.login` with method `totp`; the recovery code is audited with the codes left).
+
+**P4, break-glass notice and the `local_login` count, checked against Go (`break_glass.blood`,
+`users.blood`, `serve.blood`, `audit_route_test.blood`).** The notice of `breakGlassSignedIn` is
+written: after `auth.break_glass_login`, each other active administrator (not disabled, not the
+account that signed in, table order, as Go's query) gets the event in the in-app list, with Go's
+title and body in the recipient's language (`notify_prefs`: `hr`, otherwise English). What is not
+written, and why: the channel part of `notifyUser` (`notify_subscriptions`, `notify_pending` and
+the dispatcher, the notifications addon of P4, so a subscribed channel gets no message here); the
+live `events_changed` push (no hub); and the `security.alert` row that Go's alerts.go writes for a
+break-glass sign-in (rule `break_glass`, setting `alert_break_glass`, default on). That row goes to
+the audit log and the SIEM, and tells no administrator (`notify` is false), so it belongs to the
+alert hook above. The `local_login` count is Go's `localLoginLimited`: the enabled rows of
+`oidc_providers` plus the enabled rows of `ldap_directories`, read on each request, with a limit
+only under `break_glass`. Deviation: a table that is missing counts no provider for that table, where Go
+would answer 503. Go's initDB creates both tables, so a database Go made always has them; a database
+only Blood made can lack them. The register, login and auth-config answers use the same count.
+
+A side-by-side run with the Go binary (`demo-*` accounts, the same seeded rows, one database each, both
+made by the Go binary's start-up so they have Go's tables) matched on the sign-in answers, the notices (title,
+body, recipient, language and order), the `local_login_limited` flag, the limited sign-in and
+registration answers with their texts and audit entries, and the user count. The one difference is the
+Go `security.alert` rows listed above. Tests: the notice in `audit_route_test.blood` (both languages,
+the disabled administrator left out) and the count (an enabled OIDC or LDAP provider limits, a
+disabled one does not, a missing table counts as none, and only `break_glass` limits).
 
 
 Crypto review (standing rule): the review has not started and no reviewer is named. This

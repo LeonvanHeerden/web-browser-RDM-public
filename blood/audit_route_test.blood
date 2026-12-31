@@ -328,6 +328,25 @@ test "audit: local sign-in is refused with Go's reason while local_login is brea
     }
 }
 
+// localLoginLimited (oidc.go): the count is the enabled rows of both provider tables, and only
+// break_glass limits. A disabled provider and a missing table count as none.
+test "local_login_limited: an enabled OIDC or LDAP provider limits, a disabled one does not, and only break_glass limits" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let none = wrm.users.local_login_limited("break_glass")?
+        assert !none
+        let _ = sql"CREATE TABLE IF NOT EXISTS oidc_providers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, enabled INTEGER NOT NULL DEFAULT 0)".exec()?
+        let _ = sql"CREATE TABLE IF NOT EXISTS ldap_directories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, enabled INTEGER NOT NULL DEFAULT 0)".exec()?
+        let _ = sql"INSERT INTO oidc_providers (name, enabled) VALUES ('demo-idp', 0)".exec()?
+        let disabled = wrm.users.local_login_limited("break_glass")?
+        assert !disabled
+        let _ = sql"INSERT INTO ldap_directories (name, enabled) VALUES ('demo-ldap', 1)".exec()?
+        let ldap = wrm.users.local_login_limited("break_glass")?
+        assert ldap
+        let other = wrm.users.local_login_limited("all")?
+        assert !other
+    }
+}
+
 test "audit: a break-glass sign-in writes auth.break_glass_login and keeps a notice for each other active administrator" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, wrm.serve.WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, wrm.serve.WrmApi.Http.App, http.Call.Loopback } {
         audit_put_key()?
@@ -342,6 +361,9 @@ test "audit: a break-glass sign-in writes auth.break_glass_login and keeps a not
         assert audit_count("auth.break_glass_login", "demo-boss", "127.0.0.1", "demo-boss", "{\"ip\":\"127.0.0.1\"}")? == 1
         assert notice_count("demo-admin", "Break-glass administrator signed in", "The break-glass account demo-boss signed in from 127.0.0.1.")? == 1
         assert notice_count("demo-hr-admin", "Break-glass administrator signed in", "The break-glass account demo-boss signed in from 127.0.0.1.")? == 1
+        // a disabled administrator and the signed-in account itself get no notice (Go's query)
+        assert notice_count("demo-retired", "Break-glass administrator signed in", "The break-glass account demo-boss signed in from 127.0.0.1.")? == 0
+        assert notice_count("demo-boss", "Break-glass administrator signed in", "The break-glass account demo-boss signed in from 127.0.0.1.")? == 0
         // the recipient's language (notify_prefs, Go's table; the reader takes only the language)
         let _ = sql"CREATE TABLE IF NOT EXISTS notify_prefs (user_id INTEGER PRIMARY KEY, lang TEXT NOT NULL DEFAULT 'en')".exec()?
         let _ = sql"INSERT INTO notify_prefs (user_id, lang) VALUES ((SELECT id FROM users WHERE username = 'demo-hr-admin'), 'hr')".exec()?
