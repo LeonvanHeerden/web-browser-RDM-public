@@ -329,7 +329,7 @@ pub fn check_request(eff: Effective, minutes: Option<i64>, reason: str) -> i64 f
 // maximum, the default (at least 1, at most the maximum), and the reason and owner flags, which take the
 // settings or true when absent. actor_id is the administrator; now is the time of the write (the caller
 // reads the clock).
-priv fn rule_from_input(input: RuleInput, actor_id: i64, now: str, s: RuleSettings, known_teams: Vec<str>, refs: RuleRefs) -> AccessRule fails { PolicyError } {
+pub fn rule_from_input(input: RuleInput, actor_id: i64, now: str, s: RuleSettings, known_teams: Vec<str>, refs: RuleRefs) -> AccessRule fails { PolicyError } {
     let kind = std.text.lower(std.text.trim(input.scope_kind))
     if kind == "" {
         kind = SCOPE_CONNECTION
@@ -587,7 +587,7 @@ priv fn folder_of(folders: Vec<FolderNode>, id: i64) -> Option<FolderNode> {
 
 // normalizeTags (inventory.go): the scope value split at ",", ";" and "|", each part normalized as a tag,
 // without repeats, at most MAX_CONN_TAGS. A gap character is dropped, as Go drops it (tags.blood).
-priv fn tag_list(raw: str) -> Vec<str> {
+pub fn tag_list(raw: str) -> Vec<str> {
     let parts = std.text.replace(std.text.replace(raw, ";", ","), "|", ",")
     let out = Vec.new<str>()
     for p in parts.split(",") {
