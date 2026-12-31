@@ -1,0 +1,259 @@
+namespace wrm.folders
+
+// The tests of the folders storage and its pure rules (folders.blood), and of the visual labels and the
+// stored proxies it reads (visual_labels.blood, proxies.blood): the columns against Go's statements (the
+// shapes of Go's final tables on SQLite), the natural order, the path, the subtree, the parent check (the
+// loop and the depth), the sort plan and its scopes, the route checks, and the delete of a subtree with its
+// connections. Each test is a fresh in-memory database. Invented names only (demo-*).
+
+// One PRAGMA table_info row.
+@derive(sql.Row)
+priv struct ColInfo {
+    cid: i64,
+    name: str,
+    type: str,
+    notnull: i64,
+    dflt_value: Option<str>,
+    pk: i64,
+}
+
+// One line per column: "name TYPE notnull default pk;", "-" for no default.
+priv fn shape_of(table: str) -> str needs { sql.Db } fails { sql.Error } {
+    let rows = sql"PRAGMA table_info(${sql.frag(table)})".query_as<ColInfo>()?
+    let out = ""
+    for c in rows {
+        let d = match c.dflt_value {
+            .Some(v) => v.clone(),
+            .None => "-",
+        }
+        out.push("${c.name} ${c.type} ${c.notnull} ${d} ${c.pk};")
+    }
+    out
+}
+
+// Go's final columns (the output of the statements in main.go, on SQLite).
+priv const GO_FOLDERS_SHAPE: str = "id INTEGER 0 - 1;name TEXT 1 - 0;user_id INTEGER 0 NULL 0;parent_id INTEGER 0 NULL 0;sort_order INTEGER 1 0 0;jump_conn_id INTEGER 0 NULL 0;proxy_id INTEGER 0 NULL 0;auto_sort INTEGER 1 0 0;"
+priv const GO_LABELS_SHAPE: str = "kind TEXT 1 - 1;ref_id INTEGER 1 - 2;user_id INTEGER 1 - 0;color TEXT 1 '' 0;icon TEXT 1 '' 0;"
+priv const GO_GRANTS_SHAPE: str = "proxy_id INTEGER 1 - 1;user_id INTEGER 1 - 2;"
+priv const GO_PROXIES_SHAPE: str = "id INTEGER 0 - 1;owner_id INTEGER 1 - 0;name TEXT 1 '' 0;kind TEXT 1 'socks5' 0;host TEXT 1 '' 0;port INTEGER 1 0 0;username TEXT 1 '' 0;password TEXT 1 '' 0;credential_id INTEGER 0 NULL 0;remote_dns INTEGER 1 1 0;tunnel_id INTEGER 0 NULL 0;description TEXT 1 '' 0;shared_all INTEGER 1 0 0;created_at TEXT 1 '' 0;updated_at TEXT 1 '' 0;"
+
+// A folder row for the pure rules: no defaults, no names of defaults.
+priv fn row(id: i64, name: str, parent: Option<i64>, order: i64) -> FolderRow {
+    FolderRow { id: id, name: name.clone(), parent_id: parent, jump_conn_id: .None, proxy_id: .None, sort_order: order, auto_sort: 0, jump_name: "", proxy_name: "" }
+}
+
+// A connection row for the route rules.
+priv fn conn(id: i64, name: str, protocol: str, folder: Option<i64>, jump: Option<i64>, password: i64) -> ConnRouteRow {
+    ConnRouteRow { id: id, name: name.clone(), protocol: protocol.clone(), folder_id: folder, jump_conn_id: jump, proxy_id: .None, has_password: password, has_bmc: 0 }
+}
+
+// The outcome of check_parent as a word, for the assertions.
+priv fn parent_word(rows: Vec<FolderRow>, id: i64, parent: Option<i64>) -> str {
+    try {
+        check_parent(rows, id, parent)?
+        "ok"
+    } catch {
+        FolderError.ParentNotFound => "missing",
+        FolderError.TooDeep => "deep",
+        FolderError.Cycle => "cycle",
+        FolderError.NotFound => "not-found",
+    }
+}
+
+test "ensure_schema creates Go's folder, label, proxy and grant columns, and is repeat-safe" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        wrm.visual_labels.ensure_schema()?
+        wrm.proxies.ensure_schema()?
+        assert shape_of("folders")? == GO_FOLDERS_SHAPE
+        assert shape_of("visual_labels")? == GO_LABELS_SHAPE
+        assert shape_of("proxies")? == GO_PROXIES_SHAPE
+        assert shape_of("proxy_grants")? == GO_GRANTS_SHAPE
+        ensure_schema()?
+        wrm.visual_labels.ensure_schema()?
+        wrm.proxies.ensure_schema()?
+        assert shape_of("folders")? == GO_FOLDERS_SHAPE
+        assert shape_of("visual_labels")? == GO_LABELS_SHAPE
+    }
+}
+
+test "natural order: digit runs by value, case without weight, equal names compare equal" {
+    assert natural_compare("srv2", "srv10") < 0
+    assert natural_compare("SRV2", "srv10") < 0
+    assert natural_compare("srv10", "srv2") > 0
+    assert natural_compare("a007", "a7") == 0
+    assert natural_compare("a", "a1") < 0
+    assert natural_compare("b", "a10") > 0
+    assert natural_compare("demo", "demo") == 0
+}
+
+test "path, subtree and the ancestor walk follow the parent links" {
+    let rows = Vec.new<FolderRow>()
+    rows.push(row(1, "demo-a", .None, 1))
+    rows.push(row(2, "demo-b", .Some(1), 1))
+    rows.push(row(3, "demo-c", .Some(2), 1))
+    rows.push(row(4, "demo-d", .None, 2))
+    assert path_of(rows, 3) == "demo-a / demo-b / demo-c"
+    assert path_of(rows, 4) == "demo-d"
+    assert subtree(rows, 1).len() == 3
+    assert subtree(rows, 4).len() == 1
+    assert subtree(rows, 99).len() == 0
+    assert under(rows, 3, 1)
+    assert !under(rows, 1, 3)
+}
+
+test "check_parent refuses a missing parent, a cycle and a chain of 32 levels or more" {
+    let rows = Vec.new<FolderRow>()
+    rows.push(row(1, "demo-a", .None, 1))
+    rows.push(row(2, "demo-b", .Some(1), 1))
+    rows.push(row(3, "demo-c", .Some(2), 1))
+    assert parent_word(rows, 4, .Some(3)) == "ok"
+    assert parent_word(rows, 4, .Some(77)) == "missing"
+    assert parent_word(rows, 1, .Some(3)) == "cycle"
+    assert parent_word(rows, 1, .Some(1)) == "cycle"
+    assert parent_word(rows, 4, .None) == "ok"
+    // A chain of 31 folders takes one more under it (32 levels); 32 above the new one is too deep.
+    let chain = Vec.new<FolderRow>()
+    let i: i64 = 1
+    while i <= 32 {
+        let parent: Option<i64> = if i == 1 { .None } else { .Some(i - 1) }
+        chain.push(row(i, "demo-deep", parent, 1))
+        i = i + 1
+    }
+    assert parent_word(chain, 100, .Some(31)) == "ok"
+    assert parent_word(chain, 100, .Some(32)) == "deep"
+}
+
+test "the sort plan orders the siblings by name, writes the places that change and counts them" {
+    let rows = Vec.new<FolderRow>()
+    rows.push(row(1, "srv10", .None, 1))
+    rows.push(row(2, "srv2", .None, 2))
+    rows.push(row(3, "srv1", .None, 3))
+    let scope = level_scope(rows, 0, false)
+    assert scope.len() == 1
+    let plan = sort_plan(rows, scope)
+    assert plan.moved == 2
+    assert plan.writes.len() == 2
+    assert plan.writes[0] == (3, 1)
+    assert plan.writes[1] == (1, 3)
+    // A keep-sorted folder marks its own level and the levels below it, not the rest.
+    let marked = Vec.new<FolderRow>()
+    marked.push(row(1, "demo-top", .None, 1))
+    marked.push(row(2, "demo-b", .Some(1), 1))
+    marked.push(row(3, "demo-other", .None, 2))
+    marked.push(row(4, "demo-under", .Some(2), 1))
+    marked[0].auto_sort = 1
+    let auto = auto_scope(marked, false)
+    assert auto.contains(1)
+    assert auto.contains(2)
+    assert !auto.contains(0)
+    assert auto_scope(marked, true).len() == 3
+}
+
+test "the route rules: a jump chain that loops, a hop that is not SSH, a missing hop, and a saved secret behind a hop" {
+    let conns = Vec.new<ConnRouteRow>()
+    conns.push(conn(1, "demo-a", "SSH", .None, .Some(2), 0))
+    conns.push(conn(2, "demo-b", "SSH", .None, .Some(1), 0))
+    conns.push(conn(3, "demo-rdp", "RDP", .None, .None, 0))
+    conns.push(conn(4, "demo-c", "SSH", .None, .Some(3), 0))
+    conns.push(conn(5, "demo-d", "SSH", .None, .Some(99), 0))
+    conns.push(conn(6, "demo-e", "SSH", .None, .Some(2), 1))
+    let folders = Vec.new<FolderRow>()
+    assert chain_problem(conns[0].clone(), conns, folders) == .Some("the jump host chain of \"demo-a\" is a loop")
+    assert chain_problem(conns[3].clone(), conns, folders) == .Some("jump host \"demo-rdp\" is not an SSH connection")
+    assert chain_problem(conns[4].clone(), conns, folders) == .Some("the jump host of \"demo-d\" no longer exists")
+    // demo-e (id 6) has a saved password and reaches demo-b (id 2) through its jump host.
+    assert secret_behind(2, conns, folders)
+    assert !secret_behind(3, conns, folders)
+}
+
+test "the label rules and the stored labels: a colour is #RRGGBB or empty, an icon is listed or empty, a save replaces the row" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        assert wrm.visual_labels.problem("#12AbEF", "server") == .None
+        assert wrm.visual_labels.problem("", "") == .None
+        assert wrm.visual_labels.problem("12AbEF", "") == .Some("color must be #RRGGBB or empty")
+        assert wrm.visual_labels.problem("#12AbEG", "") == .Some("color must be #RRGGBB or empty")
+        assert wrm.visual_labels.problem("", "nope") == .Some("unsupported visual icon")
+        wrm.visual_labels.ensure_schema()?
+        wrm.visual_labels.save_folder(1, 7, "#112233", "rack")?
+        wrm.visual_labels.save_folder(1, 7, "#445566", "cloud")?
+        let labels = wrm.visual_labels.folder_labels()?
+        assert labels.len() == 1
+        assert labels[0].color == "#445566"
+        assert labels[0].icon == "cloud"
+    }
+}
+
+test "a proxy is found by id, is accessible to its owner, to a grant and to everybody when shared, and says only whether it has a password" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        wrm.proxies.ensure_schema()?
+        sql.exec_script("INSERT INTO proxies (id, owner_id, name, kind, password, shared_all) VALUES (1, 1, 'demo-proxy', 'socks5', 'ENC:x', 0), (2, 1, 'demo-open', 'http', '', 1), (3, 1, 'demo-private', 'socks5', '', 0)")?
+        sql.exec_script("INSERT INTO proxy_grants (proxy_id, user_id) VALUES (3, 2)")?
+        assert wrm.proxies.load(1)?.is_some()
+        let found = proxy_at(1)?
+        assert found.has_password == 1
+        assert wrm.proxies.accessible(found, 2)? == false
+        assert wrm.proxies.accessible(proxy_at(2)?, 2)?
+        assert wrm.proxies.accessible(proxy_at(3)?, 2)?
+        assert wrm.proxies.accessible(proxy_at(3)?, 5)? == false
+        assert wrm.proxies.load(42)?.is_none()
+    }
+}
+
+// The stored proxy with this id; an empty row when there is none (the callers assert on its fields, so a
+// missing row fails the test).
+priv fn proxy_at(id: i64) -> wrm.proxies.ProxyRow needs { sql.Db } fails { sql.Error } {
+    match wrm.proxies.load(id)? {
+        .Some(p) => p,
+        .None => wrm.proxies.ProxyRow { id: 0, owner_id: 0, name: "", kind: "", tunnel_id: .None, shared_all: 0, has_password: 0 },
+    }
+}
+
+// A folder of the user for the storage tests (the columns Go writes).
+priv fn add_folder(id: i64, name: str, user: i64, parent: i64) needs { sql.Db } fails { sql.Error } {
+    let p: Option<i64> = if parent > 0 { .Some(parent) } else { .None }
+    let _ = sql"INSERT INTO folders (id, name, user_id, parent_id, sort_order) VALUES ($id, $name, $user, $p, $id)".exec()?
+}
+
+test "delete_tree removes the subtree, its connections and their rows, and clears the defaults that point at them" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        wrm.connections.ensure_schema()?
+        wrm.proxies.ensure_schema()?
+        wrm.snippets.ensure_schema()?
+        wrm.bookmarks.ensure_schema()?
+        wrm.shares.ensure_schema()?
+        add_folder(1, "demo-a", 1, 0)?
+        add_folder(2, "demo-b", 1, 1)?
+        add_folder(3, "demo-c", 1, 2)?
+        add_folder(4, "demo-d", 1, 0)?
+        add_folder(5, "demo-other", 2, 0)?
+        sql.exec_script("INSERT INTO connections (id, name, protocol, host, user_id, folder_id) VALUES (10, 'demo-x', 'SSH', '192.0.2.10', 1, 1), (11, 'demo-y', 'SSH', '192.0.2.11', 1, 2), (12, 'demo-z', 'SSH', '192.0.2.12', 1, 3), (13, 'demo-w', 'SSH', '192.0.2.13', 1, 4)")?
+        sql.exec_script("UPDATE connections SET jump_conn_id = 10 WHERE id = 13")?
+        sql.exec_script("INSERT INTO snippets (user_id, name, command, scope, scope_id) VALUES (1, 'demo-s', 'uptime', 'folder', 2)")?
+        let count = delete_tree(1, 1)?
+        assert count.folders == 3
+        assert count.connections == 3
+        assert sql"SELECT COUNT(*) FROM folders WHERE user_id = 1".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM connections WHERE id = 13".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM connections WHERE id = 10".scalar<i64>()? == 0
+        assert sql"SELECT COALESCE(jump_conn_id, -1) FROM connections WHERE id = 13".scalar<i64>()? == -1
+        assert sql"SELECT COUNT(*) FROM snippets WHERE scope = 'folder'".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM folders WHERE id = 5".scalar<i64>()? == 1
+        let missing = try {
+            delete_tree(1, 1)?
+            "deleted"
+        } catch {
+            FolderError.NotFound => "not-found",
+            _ => ?,
+        }
+        assert missing == "not-found"
+        let foreign = try {
+            delete_tree(1, 5)?
+            "deleted"
+        } catch {
+            FolderError.NotFound => "not-found",
+            _ => ?,
+        }
+        assert foreign == "not-found"
+    }
+}

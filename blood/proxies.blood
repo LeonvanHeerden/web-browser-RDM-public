@@ -1,0 +1,71 @@
+namespace wrm.proxies
+
+// Blood port of the proxies storage of remote-manager (the proxies and proxy_grants tables of
+// initDB in main.go, v10.9, and the reads the folder routes make: loadProxy, proxyAccessible and
+// the owner and kind checks of proxy.go). A proxy is defined in WRM PRO; this build reads the
+// stored ones and does not create, change or delete them (the proxy API is not ported).
+//
+// The password is stored encrypted, as Go stores it. Nothing here reads it: a row says only
+// whether one is set (has_password), which the folder route needs for a shared proxy.
+//
+// Additive: CREATE TABLE IF NOT EXISTS, as Go's ensureTable and CREATE INDEX IF NOT EXISTS.
+
+priv const PROXIES_DDL: str = "CREATE TABLE IF NOT EXISTS proxies (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		owner_id INTEGER NOT NULL,
+		name TEXT NOT NULL DEFAULT '',
+		kind TEXT NOT NULL DEFAULT 'socks5',
+		host TEXT NOT NULL DEFAULT '',
+		port INTEGER NOT NULL DEFAULT 0,
+		username TEXT NOT NULL DEFAULT '',
+		password TEXT NOT NULL DEFAULT '',
+		credential_id INTEGER DEFAULT NULL,
+		remote_dns INTEGER NOT NULL DEFAULT 1,
+		tunnel_id INTEGER DEFAULT NULL,
+		description TEXT NOT NULL DEFAULT '',
+		shared_all INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT NOT NULL DEFAULT '',
+		updated_at TEXT NOT NULL DEFAULT '')"
+
+priv const PROXY_GRANTS_DDL: str = "CREATE TABLE IF NOT EXISTS proxy_grants (
+		proxy_id INTEGER NOT NULL,
+		user_id INTEGER NOT NULL,
+		PRIMARY KEY (proxy_id, user_id))"
+
+// One stored proxy as the folder checks read it. kind is socks5, socks4, http or wrm_tunnel.
+@derive(sql.Row)
+pub struct ProxyRow {
+    id: i64,
+    owner_id: i64,
+    name: str,
+    kind: str,
+    tunnel_id: Option<i64>,
+    shared_all: i64,
+    has_password: i64,
+}
+
+// Creates the two tables and the owner index (Go's initDB).
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(PROXIES_DDL)?
+    sql.exec_script(PROXY_GRANTS_DDL)?
+    sql.exec_script("CREATE INDEX IF NOT EXISTS ix_proxies_owner ON proxies(owner_id)")?
+}
+
+// loadProxy: the stored proxy with this id, or None when there is none.
+pub fn load(id: i64) -> Option<ProxyRow> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id AS id, owner_id AS owner_id, COALESCE(name, '') AS name, COALESCE(kind, '') AS kind, tunnel_id AS tunnel_id, shared_all AS shared_all, (COALESCE(password, '') <> '') AS has_password FROM proxies WHERE id = $id".query_as<ProxyRow>()?
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(rows[0].clone())
+}
+
+// proxyAccessible: the owner, anybody when the proxy is shared with everybody, or a user it is granted to.
+pub fn accessible(p: ProxyRow, user_id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if p.owner_id == user_id || p.shared_all == 1 {
+        return true
+    }
+    let pid = p.id
+    let n = sql"SELECT COUNT(*) AS n FROM proxy_grants WHERE proxy_id = $pid AND user_id = $user_id".scalar<i64>()?
+    n > 0
+}

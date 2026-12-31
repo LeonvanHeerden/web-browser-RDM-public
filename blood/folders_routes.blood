@@ -1,0 +1,851 @@
+namespace wrm.serve
+
+// The folders API of the Blood port (remote-manager/folders.go, folder_sort.go and the folder routes of
+// main.go): the list and the create on the collection, the update and the delete on one folder
+// (apiFolderByIDHandler), the reorder (apiFolderReorderHandler) and the sort (apiFolderSortHandler).
+// The storage and its rules are wrm.folders' (folders.blood), the visual labels are wrm.visual_labels',
+// the stored proxies are wrm.proxies'. The routes keep Go's order of checks, status codes, error texts,
+// JSON shapes and audit entries (folder.created, folder.updated, folder.reordered, folder.sorted,
+// folder.deleted, with Go's detail keys in Go's sorted order). The routes are declared in serve.blood.
+//
+// Not here, each a documented no-op or a refusal (blood/PORTING.md has the reasons):
+//   - revalidateFolderShares (shares.go:1607) after an update, a reorder and a delete: Blood has no live
+//     share access or room to re-check, so nothing is revalidated.
+//   - restartTunnels and statusMon.poke after an update that changes a route: no tunnel or status
+//     monitor runs in this build.
+//   - endConnections after a delete: no live terminal, tunnel or session is open in this build.
+//   - the just-in-time guard (jitGuarded): a non-administrator's change is refused while jit_enabled is
+//     on, as the connections routes refuse theirs (CONN_JIT_NOT_PORTED).
+//   - the password step-up for a moved saved secret (movedPasswords, confirmSavedSecretMove): refused
+//     (FOLDER_MOVE_NOT_PORTED) when a connection that reaches an inheriting connection through its
+//     jump hosts has a saved password, a BMC login or a proxy.
+//   - a WRM tunnel proxy in a route that needs its own-tunnel check (validateProxyChoice): refused
+//     (FOLDER_TUNNEL_NOT_PORTED), as the tunnel definitions are not read here.
+//
+// Deviations: a method the literal paths /api/folders/reorder and /api/folders/sort do not take is the
+// router's 405 (its own text, no sign-in check first; Go answers the sign-in first, then "Method not
+// allowed"); a database error is 503 (Go answers 500 or the partial result of its list); the rollback
+// of a refused route write propagates its own error (Go ignores it); a text in a quoted name is not
+// escaped as Go's %q escapes it (names with quotes or control characters). The folder ids in a path
+// that is not a number are 404, as Go answers them.
+
+pub const FOLDER_NAME_REQUIRED: str = "Name required"
+pub const FOLDER_INVALID_ORDER: str = "Invalid folder order"
+pub const FOLDER_INVALID_REQUEST: str = "Invalid request"
+pub const FOLDER_ANCHOR: str = "Order anchor is not a sibling owned by you"
+pub const FOLDER_ORDER_FAILED: str = "Cannot change folder order"
+pub const FOLDER_METHOD: str = "Method not allowed"
+pub const FOLDER_QUICK: str = "a quick connection cannot be a folder's default jump host: save it first"
+pub const FOLDER_TUNNEL_JUMP: str = "a WRM tunnel proxy runs on the WRM server: it cannot be combined with a jump host"
+pub const FOLDER_PROXY_NOT_FOUND: str = "proxy not found"
+pub const FOLDER_TUNNEL_NOT_PORTED: str = "A WRM tunnel proxy is checked by the tunnel code, which is not ported to this build yet: make this change in WRM PRO."
+pub const FOLDER_MOVE_NOT_PORTED: str = "This changes the route of a connection that a saved password or a proxy is used through, which needs a password confirmation this build cannot ask for: make this change in WRM PRO."
+pub const FOLDER_PARENT_NOT_FOUND: str = "parent folder not found"
+pub const FOLDER_CYCLE: str = "a folder cannot contain itself or one of its ancestors"
+
+// The fields of a folder's label as the browser sends them (Go's visualLabel).
+@derive(std.Json)
+pub struct FolderLabelBody {
+    color: Option<str>,
+    icon: Option<str>,
+}
+
+// The fields of a folder as the browser sends them (Folder in folders.go). Every field of Go's struct is
+// typed here, so a field of the wrong type is Bad JSON, as Go's decoder refuses it.
+@derive(std.Json)
+pub struct FolderBody {
+    label: Option<FolderLabelBody>,
+    sort_order: Option<i64>,
+    parent_id: Option<i64>,
+    path: Option<str>,
+    id: Option<i64>,
+    name: Option<str>,
+    jump_id: Option<i64>,
+    proxy_id: Option<i64>,
+    jump_name: Option<str>,
+    proxy_name: Option<str>,
+    proxy_ref: Option<str>,
+    auto_sort: Option<bool>,
+}
+
+// The body of a reorder: the folder, its new parent (null: the top level) and the sibling it goes before or after.
+@derive(Copy, std.Json)
+pub struct FolderReorderBody {
+    id: Option<i64>,
+    parent_id: Option<i64>,
+    before_id: Option<i64>,
+    after_id: Option<i64>,
+}
+
+// The body of a sort: the folder (0: the top level), whether to sort every level below it, and the keep flag.
+@derive(Copy, std.Json)
+pub struct FolderSortBody {
+    folder_id: Option<i64>,
+    recursive: Option<bool>,
+    keep: Option<bool>,
+}
+
+// ─── Decoding and small values ───────────────────────
+
+// The folder body, with the JSON null read as an empty object (Go's Decode leaves every field zero). A body
+// that does not decode is Bad JSON (nil). The root is returned for the key checks (key_given).
+priv fn folder_decode(bytes: [u8]) -> Option<(FolderBody, std.json.Value)> {
+    let out = try {
+        let root: std.json.Value = std.json.decode_bytes<std.json.Value>(bytes)?
+        let b: FolderBody = match root {
+            std.json.Value.Null => std.json.decode_bytes<FolderBody>(std.bytes.of_str("{}").view_of())?,
+            _ => std.json.decode_bytes<FolderBody>(bytes)?,
+        }
+        .Some((b, root))
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    out
+}
+
+priv fn reorder_decode(bytes: [u8]) -> Option<FolderReorderBody> {
+    let out = try {
+        .Some(std.json.decode_bytes<FolderReorderBody>(bytes)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    out
+}
+
+priv fn sort_decode(bytes: [u8]) -> Option<FolderSortBody> {
+    let out = try {
+        .Some(std.json.decode_bytes<FolderSortBody>(bytes)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    out
+}
+
+// The name as Go stores it: trimmed (strings.TrimSpace), cut to 120 bytes (truncateStr).
+priv fn folder_name(raw: Option<str>) -> str {
+    wrm.users.truncate_str(wrm.snippets.go_trim(folder_text(raw)), 120)
+}
+
+priv fn folder_text(v: Option<str>) -> str {
+    match v {
+        .Some(s) => s.clone(),
+        .None => "",
+    }
+}
+
+// A number above zero, or none (folders store a default only when it names a connection or a proxy).
+priv fn positive_opt(v: Option<i64>) -> Option<i64> {
+    match v {
+        .Some(x) => if x > 0 { .Some(x) } else { .None },
+        .None => .None,
+    }
+}
+
+// Go's intPtrEq on the stored and the sent values: both none, or both the same number.
+priv fn folder_same(a: Option<i64>, b: Option<i64>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => x == y,
+            .None => false,
+        },
+        .None => b.is_none(),
+    }
+}
+
+// The number as the audit details write it: null for none.
+priv fn opt_text(v: Option<i64>) -> str {
+    match v {
+        .Some(n) => "${n}",
+        .None => "null",
+    }
+}
+
+priv fn opt_num(v: Option<i64>) -> std.json.Value {
+    match v {
+        .Some(n) => std.json.Value.from_i64(n),
+        .None => std.json.Value.Null,
+    }
+}
+
+// The label's colour or icon as the body sends it ("" when the label has none, or there is no label).
+priv fn label_part(label: Option<FolderLabelBody>, colour: bool) -> str {
+    match label {
+        .Some(l) => if colour { folder_text(l.color) } else { folder_text(l.icon) },
+        .None => "",
+    }
+}
+
+// The ids of the rows that share a parent, in the rows' order.
+priv fn siblings_of(rows: Vec<wrm.folders.FolderRow>, parent: Option<i64>, skip: i64) -> Vec<i64> {
+    let out = Vec.new<i64>()
+    let i: u64 = 0
+    while i < rows.len() {
+        if rows[i].id != skip && folder_same(rows[i].parent_id, parent) {
+            out.push(rows[i].id)
+        }
+        i = i + 1
+    }
+    out
+}
+
+// ─── The folder values (Go's Folder JSON) ────────────
+
+priv fn label_value(move l: wrm.visual_labels.LabelRow) -> std.json.Value {
+    let o = std.json.object()
+    o.push("color", std.json.Value.Str { value: l.color })
+    o.push("icon", std.json.Value.Str { value: l.icon })
+    o.finish()
+}
+
+// One folder as Go's Folder JSON, in Go's field order: label (when it has one), sort_order, parent_id, path,
+// id, name, jump_id, proxy_id, jump_name and proxy_name (when not empty), auto_sort (when on).
+priv fn folder_value(move row: wrm.folders.FolderRow, move path: str, move label: Option<wrm.visual_labels.LabelRow>) -> std.json.Value {
+    let o = std.json.object()
+    match label {
+        .Some(l) => o.push("label", label_value(l)),
+        .None => (),
+    }
+    o.push("sort_order", std.json.Value.from_i64(row.sort_order))
+    o.push("parent_id", opt_num(row.parent_id))
+    if path.len() > 0 {
+        o.push("path", std.json.Value.Str { value: path })
+    }
+    o.push("id", std.json.Value.from_i64(row.id))
+    o.push("name", std.json.Value.Str { value: row.name })
+    o.push("jump_id", opt_num(row.jump_conn_id))
+    o.push("proxy_id", opt_num(row.proxy_id))
+    if row.jump_name.len() > 0 {
+        o.push("jump_name", std.json.Value.Str { value: row.jump_name })
+    }
+    if row.proxy_name.len() > 0 {
+        o.push("proxy_name", std.json.Value.Str { value: row.proxy_name })
+    }
+    if row.auto_sort == 1 {
+        o.push("auto_sort", std.json.Value.Bool { value: true })
+    }
+    o.finish()
+}
+
+priv fn label_of(labels: Vec<wrm.visual_labels.LabelRow>, id: i64) -> Option<wrm.visual_labels.LabelRow> {
+    let i: u64 = 0
+    while i < labels.len() {
+        if labels[i].ref_id == id {
+            return .Some(labels[i].clone())
+        }
+        i = i + 1
+    }
+    .None
+}
+
+// loadFolders as the list answers it: every folder of the user, in Go's order, with its path and label.
+priv fn folders_value(user_id: i64) -> std.json.Value needs { sql.Db } fails { sql.Error } {
+    let rows = wrm.folders.list_rows(user_id)?
+    let labels = wrm.visual_labels.folder_labels()?
+    let items = std.buf.new<std.json.Value>()
+    let i: u64 = 0
+    while i < rows.len() {
+        let r = rows[i].clone()
+        items.push(folder_value(r.clone(), wrm.folders.path_of(rows, r.id), label_of(labels, r.id)))
+        i = i + 1
+    }
+    std.json.Value.List { items: items }
+}
+
+// One folder of the user as loadFolders gives it, or None when the user has no such folder.
+priv fn folder_entry(user_id: i64, id: i64) -> Option<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let rows = wrm.folders.list_rows(user_id)?
+    match wrm.folders.find(rows, id) {
+        .Some(r) => {
+            let labels = wrm.visual_labels.folder_labels()?
+            .Some(folder_value(r.clone(), wrm.folders.path_of(rows, id), label_of(labels, id)))
+        }
+        .None => .None,
+    }
+}
+
+// The folder rows as they stand after a change of one folder, for the route checks that run on the new defaults.
+priv fn folders_after(rows: Vec<wrm.folders.FolderRow>, id: i64, name: str, parent: Option<i64>, jump: Option<i64>, proxy: Option<i64>) -> Vec<wrm.folders.FolderRow> {
+    let out = Vec.new<wrm.folders.FolderRow>()
+    let i: u64 = 0
+    while i < rows.len() {
+        let r = rows[i].clone()
+        if r.id == id {
+            out.push(wrm.folders.FolderRow { id: r.id, name: name.clone(), parent_id: parent, jump_conn_id: jump, proxy_id: proxy, sort_order: r.sort_order, auto_sort: r.auto_sort, jump_name: r.jump_name, proxy_name: r.proxy_name })
+        } else {
+            out.push(r)
+        }
+        i = i + 1
+    }
+    out
+}
+
+// ─── The checks of the folder defaults and of the routes ─
+
+// The parent's check (validateFolderParent) as Go words it, or None.
+priv fn parent_problem(rows: Vec<wrm.folders.FolderRow>, id: i64, parent: Option<i64>) -> Option<str> fails { wrm.folders.FolderError } {
+    let out = try {
+        wrm.folders.check_parent(rows, id, parent)?
+        .None
+    } catch {
+        wrm.folders.FolderError.ParentNotFound => .Some(FOLDER_PARENT_NOT_FOUND),
+        wrm.folders.FolderError.TooDeep => .Some("at most ${wrm.folders.MAX_DEPTH} nested folders"),
+        wrm.folders.FolderError.Cycle => .Some(FOLDER_CYCLE),
+        _ => ?,
+    }
+    out
+}
+
+// The default jump host (validateFolderDefaults): not a quick connection, and a valid SSH chain of the user's.
+priv fn jump_problem(user_id: i64, jump: Option<i64>) -> Option<str> needs { sql.Db } fails { sql.Error, wrm.connections.ConnectionError } {
+    match jump {
+        .None => .None,
+        .Some(j) => {
+            if wrm.folders.is_temporary(j)? {
+                return .Some(FOLDER_QUICK)
+            }
+            let out = try {
+                wrm.connections.check_jump(user_id, 0, .Some(j))?
+                .None
+            } catch {
+                wrm.connections.ConnectionError.JumpSelf => .Some(CONN_JUMP_SELF),
+                wrm.connections.ConnectionError.JumpNotFound => .Some(CONN_JUMP_NOT_FOUND),
+                wrm.connections.ConnectionError.JumpNotSsh => .Some(CONN_JUMP_NOT_SSH),
+                wrm.connections.ConnectionError.JumpLoop => .Some(CONN_JUMP_LOOP),
+                wrm.connections.ConnectionError.JumpDepth => .Some(CONN_JUMP_DEPTH),
+                _ => ?,
+            }
+            out
+        }
+    }
+}
+
+// The default proxy (validateFolderDefaults): stored and usable by the user, and with a jump host
+// neither a WRM tunnel proxy nor a proxy shared with a password.
+priv fn folder_proxy_problem(user_id: i64, proxy: Option<i64>, jump: Option<i64>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    match proxy {
+        .None => .None,
+        .Some(pid) => match wrm.proxies.load(pid)? {
+            .None => .Some(FOLDER_PROXY_NOT_FOUND),
+            .Some(p) => {
+                if !wrm.proxies.accessible(p, user_id)? {
+                    return .Some(FOLDER_PROXY_NOT_FOUND)
+                }
+                if jump.is_some() && p.kind == "wrm_tunnel" {
+                    return .Some(FOLDER_TUNNEL_JUMP)
+                }
+                if jump.is_some() && p.owner_id != user_id && p.has_password == 1 {
+                    return .Some("proxy \"${p.name}\" is shared with a password: it cannot be reached through your own jump hosts")
+                }
+                .None
+            }
+        },
+    }
+}
+
+// validateFolderDefaults in Go's order: the label, the parent, the jump host, the proxy. id is 0 for a new folder.
+priv fn defaults_problem(user_id: i64, id: i64, rows: Vec<wrm.folders.FolderRow>, parent: Option<i64>, jump: Option<i64>, proxy: Option<i64>, colour: str, icon: str) -> Option<str> needs { sql.Db } fails { sql.Error, wrm.connections.ConnectionError, wrm.folders.FolderError } {
+    let label = wrm.visual_labels.problem(colour, icon)
+    if label.is_some() {
+        return label
+    }
+    let p = parent_problem(rows, id, parent)?
+    if p.is_some() {
+        return p
+    }
+    let j = jump_problem(user_id, jump)?
+    if j.is_some() {
+        return j
+    }
+    folder_proxy_problem(user_id, proxy, jump)?
+}
+
+// The problem of a connection's route with its folder's defaults (validateProxyChoice, after jumpChain):
+// the proxy is stored and usable, and the rules of a jump host and a proxy hold.
+priv fn conn_proxy_problem(user_id: i64, c: wrm.folders.ConnRouteRow, conns: Vec<wrm.folders.ConnRouteRow>, folders: Vec<wrm.folders.FolderRow>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let pid = wrm.folders.eff_proxy(c, folders)
+    if pid <= 0 {
+        return .None
+    }
+    let has_jump = wrm.folders.eff_jump(c, folders) > 0
+    match wrm.proxies.load(pid)? {
+        .None => .Some(FOLDER_PROXY_NOT_FOUND),
+        .Some(p) => {
+            if !wrm.proxies.accessible(p, user_id)? {
+                return .Some(FOLDER_PROXY_NOT_FOUND)
+            }
+            if p.kind == "wrm_tunnel" {
+                if has_jump {
+                    return .Some(FOLDER_TUNNEL_JUMP)
+                }
+                if p.tunnel_id.is_some() {
+                    return .Some(FOLDER_TUNNEL_NOT_PORTED)
+                }
+            }
+            if has_jump && p.owner_id != user_id && p.has_password == 1 {
+                return .Some("proxy \"${p.name}\" is shared with a password: it cannot be reached through your own jump hosts")
+            }
+            .None
+        }
+    }
+}
+
+// validateRoutesOf: each connection that takes its route from the folder keeps a sound route. Go's message
+// names the connection ("name: problem"); None when every route holds.
+priv fn routes_problem(user_id: i64, ids: Vec<i64>, conns: Vec<wrm.folders.ConnRouteRow>, folders: Vec<wrm.folders.FolderRow>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let i: u64 = 0
+    while i < ids.len() {
+        match wrm.folders.conn_of(conns, ids[i]) {
+            .None => (),
+            .Some(c) => {
+                match wrm.folders.chain_problem(c, conns, folders) {
+                    .Some(m) => return .Some("${c.name}: ${m}"),
+                    .None => (),
+                }
+                match conn_proxy_problem(user_id, c, conns, folders)? {
+                    .Some(m) => return .Some("${c.name}: ${m}"),
+                    .None => (),
+                }
+            }
+        }
+        i = i + 1
+    }
+    .None
+}
+
+// The index of an id among the siblings, or -1 when it is not one.
+priv fn index_among(siblings: Vec<i64>, id: i64) -> i64 {
+    let i: u64 = 0
+    while i < siblings.len() {
+        if siblings[i] == id {
+            return i.to_i64()
+        }
+        i = i + 1
+    }
+    -1
+}
+
+// ─── Audit and the guards ────────────────────────────
+
+// One folder entry in the audit log, with the request's address (auditLog in Go).
+priv fn folder_audit(req: http.Request, user_id: i64, action: str, target: str, details: str) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { sql.Error } {
+    let stored = wrm.store.load_all()?
+    let env = env_map()
+    let ip = ip_of(req, stored, env)
+    let username = username_of(user_id)
+    audit_write(stored, env, ip, user_id, username, action, target, details)
+}
+
+// The just-in-time guard of a folder change (jitGuarded): a non-administrator is refused while
+// jit_enabled is on, as the connections routes refuse theirs.
+priv fn folder_jit_blocked(user_id: i64) -> bool needs { sql.Db, std.sys.Env } fails { sql.Error } {
+    let role = role_of_user(user_id)?
+    let stored = wrm.store.load_all()?
+    let env = env_map()
+    jit_blocks(role, stored, env)
+}
+
+// The move audit of a folder's sorted order: the levels autoSortFolders keeps (all, or the ones at or
+// below a marked folder), then the count of folders that changed place.
+priv fn level_sort(user_id: i64, parent: i64, recursive: bool) -> i64 needs { sql.Db } fails { sql.Error } {
+    let rows = wrm.folders.list_rows(user_id)?
+    let plan = wrm.folders.sort_plan(rows, wrm.folders.level_scope(rows, parent, recursive))
+    wrm.folders.apply_orders(user_id, plan.writes)?
+    plan.moved
+}
+
+// autoSortFolders: keeps the levels the user asked to keep sorted, after a folder was added, renamed or moved.
+priv fn autosort(user_id: i64) needs { sql.Db } fails { sql.Error } {
+    let rows = wrm.folders.list_rows(user_id)?
+    let all = wrm.folders.keep_all(user_id)?
+    let plan = wrm.folders.sort_plan(rows, wrm.folders.auto_scope(rows, all))
+    wrm.folders.apply_orders(user_id, plan.writes)?
+}
+
+// The tables a folder route touches exist (the same statements Go's initDB runs).
+priv fn folder_prepare() needs { sql.Db } fails { sql.Error } {
+    wrm.store.ensure_schema()?
+    wrm.connections.ensure_schema()?
+    wrm.visual_labels.ensure_schema()?
+    wrm.proxies.ensure_schema()?
+    wrm.user_state.ensure_schema()?
+}
+
+// ─── The routes ──────────────────────────────────────
+
+// GET /api/folders (apiFoldersHandler, GET): the user's folders in Go's order.
+pub fn folders_list_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    let out = try {
+        let user = session_user(req)?
+        folder_prepare()?
+        json_ok(folders_value(user)?)
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// POST /api/folders (apiFoldersHandler, POST): the name and the defaults are checked, the folder is
+// appended to its siblings, the label is stored, the levels kept sorted are sorted, and folder.created is
+// written when the folder has a default. 201 with the folder.
+pub fn folders_create_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let decoded = folder_decode(req.body_bytes())
+    let out = try {
+        let user = session_user(req)?
+        folder_prepare()?
+        let .Some((body, _)) = decoded else {
+            return json_error(400, CONN_BAD_JSON)
+        }
+        let name = folder_name(body.name)
+        if name.len() == 0 {
+            return json_error(400, FOLDER_NAME_REQUIRED)
+        }
+        let parent = positive_opt(body.parent_id)
+        let jump = positive_opt(body.jump_id)
+        let proxy = positive_opt(body.proxy_id)
+        let colour = label_part(body.label, true)
+        let icon = label_part(body.label, false)
+        let rows = wrm.folders.list_rows(user)?
+        let problem = defaults_problem(user, 0, rows, parent, jump, proxy, colour, icon)?
+        match problem {
+            .Some(m) => return json_error(400, m),
+            .None => (),
+        }
+        let siblings = siblings_of(rows, parent, 0)
+        let id = wrm.folders.insert_folder(user, name, parent, jump, proxy, siblings)?
+        if body.label.is_some() {
+            wrm.visual_labels.save_folder(user, id, colour, icon)?
+        }
+        autosort(user)?
+        if jump.is_some() || proxy.is_some() {
+            let details = "{\"default_jump\":${opt_text(jump)},\"default_proxy\":${opt_text(proxy)},\"folder_id\":${id}}"
+            folder_audit(req, user, "folder.created", name, details)?
+        }
+        match folder_entry(user, id)? {
+            .Some(v) => http.Response.json(201, v),
+            .None => json_error(503, CONN_DB_DOWN),
+        }
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// POST /api/folders/reorder (apiFolderReorderHandler): the folder moves under the parent it names and goes
+// before or after a sibling (or to the end). 200 with the folders, as the list gives them.
+pub fn folders_reorder_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let decoded = reorder_decode(req.body_bytes())
+    let out = try {
+        let user = session_user(req)?
+        folder_prepare()?
+        let .Some(body) = decoded else {
+            return json_error(400, FOLDER_INVALID_ORDER)
+        }
+        let want = num_of(body.id)
+        let before = num_of(body.before_id)
+        let after = num_of(body.after_id)
+        if want <= 0 || (before != 0 && after != 0) {
+            return json_error(400, FOLDER_INVALID_ORDER)
+        }
+        let rows = wrm.folders.list_rows(user)?
+        let moved = match wrm.folders.find(rows, want) {
+            .Some(f) => f,
+            .None => return json_error(404, CONN_NOT_FOUND),
+        }
+        let parent = positive_opt(body.parent_id)
+        let problem = parent_problem(rows, want, parent)?
+        match problem {
+            .Some(m) => return json_error(400, m),
+            .None => (),
+        }
+        if folder_jit_blocked(user)? {
+            return json_error(403, CONN_JIT_NOT_PORTED)
+        }
+        let siblings = siblings_of(rows, parent, want)
+        let anchor = if before != 0 { before } else { after }
+        let index: i64 = siblings.len().to_i64()
+        if anchor != 0 {
+            index = index_among(siblings, anchor)
+            if index < 0 {
+                return json_error(400, FOLDER_ANCHOR)
+            }
+            if after != 0 {
+                index = index + 1
+            }
+        }
+        let order = Vec.new<i64>()
+        let m: u64 = 0
+        while m <= siblings.len() {
+            if m.to_i64() == index {
+                order.push(want)
+            }
+            if m < siblings.len() {
+                order.push(siblings[m])
+            }
+            m = m + 1
+        }
+        // Go answers a failed write of the order with 500 and this text; the database error is not shown.
+        let _ = try {
+            wrm.folders.reorder_folder(user, want, parent, order)?
+        } catch {
+            e => fail http.Answered { answer: json_error(500, FOLDER_ORDER_FAILED) },
+        }
+        autosort(user)?
+        folder_audit(req, user, "folder.reordered", moved.name, "{\"folder_id\":${want},\"parent_id\":${opt_text(parent)}}")?
+        json_ok(folders_value(user)?)
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// GET /api/folders/sort (apiFolderSortHandler, GET): whether every folder is kept sorted.
+pub fn folders_sort_get_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    let out = try {
+        let user = session_user(req)?
+        folder_prepare()?
+        let o = std.json.object()
+        o.push("keep_all", std.json.Value.Bool { value: wrm.folders.keep_all(user)? })
+        json_ok(o.finish())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// POST /api/folders/sort (apiFolderSortHandler, POST): sorts the subfolders of a folder by name (and every
+// level below it when recursive), switches the keep-sorted flag (of the folder, or of every folder for 0),
+// and writes folder.sorted. 200 with the folders, the keep-all flag and the count that moved.
+pub fn folders_sort_post_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let decoded = sort_decode(req.body_bytes())
+    let out = try {
+        let user = session_user(req)?
+        folder_prepare()?
+        let .Some(body) = decoded else {
+            return json_error(400, FOLDER_INVALID_REQUEST)
+        }
+        let fid = num_of(body.folder_id)
+        if fid < 0 {
+            return json_error(400, FOLDER_INVALID_REQUEST)
+        }
+        let rows = wrm.folders.list_rows(user)?
+        let name = ""
+        if fid > 0 {
+            match wrm.folders.find(rows, fid) {
+                .Some(f) => {
+                    name = f.name.clone()
+                }
+                .None => return json_error(404, CONN_NOT_FOUND),
+            }
+        }
+        let recursive = body.recursive.unwrap_or(false)
+        let keep = body.keep
+        match keep {
+            .Some(on) => {
+                if fid == 0 {
+                    wrm.folders.set_keep_all(user, on, wrm.audit.now_rfc())?
+                } else {
+                    wrm.folders.set_auto_sort(user, fid, on)?
+                }
+            }
+            .None => (),
+        }
+        let keep_on = match keep {
+            .Some(on) => on,
+            .None => false,
+        }
+        let moved = level_sort(user, fid, recursive || keep_on)?
+        autosort(user)?
+        let details = match keep {
+            .Some(on) => "{\"folder_id\":${fid},\"keep_sorted\":${folder_bool_text(on)},\"moved\":${moved},\"recursive\":${folder_bool_text(recursive)}}",
+            .None => "{\"folder_id\":${fid},\"moved\":${moved},\"recursive\":${folder_bool_text(recursive)}}",
+        }
+        folder_audit(req, user, "folder.sorted", name, details)?
+        let o = std.json.object()
+        o.push("folders", folders_value(user)?)
+        o.push("keep_all", std.json.Value.Bool { value: wrm.folders.keep_all(user)? })
+        o.push("moved", std.json.Value.from_i64(moved))
+        json_ok(o.finish())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+priv fn folder_bool_text(b: bool) -> str {
+    if b {
+        "true"
+    } else {
+        "false"
+    }
+}
+
+// /api/folders/{id}: PUT updates the folder, DELETE deletes it with its subfolders and connections. The
+// order of Go's handler is kept: the CSRF rule (for a write), the sign-in, the id, the folder's owner
+// ("Not found" before the method), then the method ("Method not allowed" for any other). The literal paths
+// /api/folders/reorder and /api/folders/sort are matched before this route: a method they do not take is
+// the router's 405, which is not preceded by the sign-in (see the header of this file).
+pub fn folder_by_id_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    let writes = !(req.method() is http.Method.Get)
+    if writes && csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        folder_prepare()?
+        let fid = match parse_id(id) {
+            .Some(x) => x,
+            .None => 0,
+        }
+        let owned = match wrm.folders.find(wrm.folders.list_rows(user)?, fid) {
+            .Some(_) => true,
+            .None => false,
+        }
+        if !owned {
+            return json_error(404, CONN_NOT_FOUND)
+        }
+        if req.method() is http.Method.Put {
+            folder_update(fid, req, user)?
+        } else if req.method() is http.Method.Delete {
+            folder_delete(fid, req, user)?
+        } else {
+            json_error(405, FOLDER_METHOD)
+        }
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.folders.FolderError.NotFound => fail http.Answered { answer: json_error(404, CONN_NOT_FOUND) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// PUT /api/folders/{id} (updateFolder): the name, the parent and the defaults are checked as on create, the
+// just-in-time guard and the moved-secret rule run, the folder and its label are stored, the levels kept sorted
+// are sorted, and the routes of the inheriting connections are validated (a failure is undone, as Go does).
+// folder.updated lists what changed. 200 with the folder.
+priv fn folder_update(fid: i64, req: http.Request, user_id: i64) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { sql.Error, wrm.connections.ConnectionError, wrm.folders.FolderError } {
+    let decoded = folder_decode(req.body_bytes())
+    let .Some((body, root)) = decoded else {
+        return json_error(400, CONN_BAD_JSON)
+    }
+    let rows = wrm.folders.list_rows(user_id)?
+    let cur = match wrm.folders.find(rows, fid) {
+        .Some(c) => c,
+        .None => return json_error(404, CONN_NOT_FOUND),
+    }
+    let parent = if key_given(root, "parent_id") { positive_opt(body.parent_id) } else { positive_opt(cur.parent_id) }
+    let name = folder_name(body.name)
+    if name.len() == 0 {
+        return json_error(400, FOLDER_NAME_REQUIRED)
+    }
+    let jump = positive_opt(body.jump_id)
+    let proxy = positive_opt(body.proxy_id)
+    let colour = label_part(body.label, true)
+    let icon = label_part(body.label, false)
+    let problem = defaults_problem(user_id, fid, rows, parent, jump, proxy, colour, icon)?
+    match problem {
+        .Some(m) => return json_error(400, m),
+        .None => (),
+    }
+    let route_changed = !folder_same(jump, cur.jump_conn_id) || !folder_same(proxy, cur.proxy_id)
+    let inheriting = if route_changed { wrm.folders.inheriting_ids(user_id, fid)? } else { Vec.new<i64>() }
+    if folder_jit_blocked(user_id)? {
+        return json_error(403, CONN_JIT_NOT_PORTED)
+    }
+    // The folder as it will stand, for the checks that read the new defaults.
+    let after = folders_after(rows, fid, name, parent, jump, proxy)
+    if inheriting.len() > 0 {
+        // Go asks for a password step-up when a saved secret would go another way. This build cannot ask, so
+        // it refuses a change that a connection with a saved secret or a proxy reaches through the connection.
+        let conns = wrm.folders.route_rows(user_id)?
+        let k: u64 = 0
+        while k < inheriting.len() {
+            if wrm.folders.secret_behind(inheriting[k], conns, after) {
+                return json_error(403, FOLDER_MOVE_NOT_PORTED)
+            }
+            k = k + 1
+        }
+    }
+    wrm.folders.update_folder(user_id, fid, name, parent, jump, proxy)?
+    if body.label.is_some() {
+        wrm.visual_labels.save_folder(user_id, fid, colour, icon)?
+    }
+    autosort(user_id)?
+    // The connections that inherit the defaults: validated after the write, undone when one breaks (folders.go).
+    if inheriting.len() > 0 {
+        let conns = wrm.folders.route_rows(user_id)?
+        match routes_problem(user_id, inheriting, conns, after)? {
+            .Some(m) => {
+                wrm.folders.update_folder(user_id, fid, cur.name, cur.parent_id, cur.jump_conn_id, cur.proxy_id)?
+                return json_error(400, "Not saved: the folder defaults would break connection ${m}")
+            }
+            .None => (),
+        }
+    }
+    let changed = Vec.new<str>()
+    if name != cur.name {
+        changed.push("\"name\"")
+    }
+    if !folder_same(parent, cur.parent_id) {
+        changed.push("\"parent\"")
+    }
+    if !folder_same(jump, cur.jump_conn_id) {
+        changed.push("\"default_jump\"")
+    }
+    if !folder_same(proxy, cur.proxy_id) {
+        changed.push("\"default_proxy\"")
+    }
+    if changed.len() > 0 {
+        let list = std.text.join(changed, ",")
+        let details = "{\"changed\":[${list}],\"default_jump\":${opt_text(jump)},\"default_proxy\":${opt_text(proxy)},\"folder_id\":${fid}}"
+        folder_audit(req, user_id, "folder.updated", name, details)?
+    }
+    // Go's restartTunnels, statusMon.poke and revalidateFolderShares have nothing to act on here: see the
+    // header of this file.
+    match folder_entry(user_id, fid)? {
+        .Some(v) => json_ok(v),
+        .None => json_error(503, CONN_DB_DOWN),
+    }
+}
+
+// DELETE /api/folders/{id} (apiFolderByIDHandler, DELETE): the folder, its subfolders and every connection in
+// that subtree go in one transaction, with the rows that point at them (deleteFolderTree). folder.deleted names
+// the folder. 200 with the counts. Live terminals, tunnels and share revalidation have nothing to end here.
+priv fn folder_delete(fid: i64, req: http.Request, user_id: i64) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { sql.Error, wrm.folders.FolderError } {
+    let name = match wrm.folders.find(wrm.folders.list_rows(user_id)?, fid) {
+        .Some(f) => f.name.clone(),
+        .None => "",
+    }
+    if folder_jit_blocked(user_id)? {
+        return json_error(403, CONN_JIT_NOT_PORTED)
+    }
+    wrm.snippets.ensure_schema()?
+    wrm.bookmarks.ensure_schema()?
+    wrm.shares.ensure_schema()?
+    let count = wrm.folders.delete_tree(user_id, fid)?
+    folder_audit(req, user_id, "folder.deleted", name, "{\"connections\":${count.connections},\"folder_id\":${fid},\"folders\":${count.folders},\"recursive\":true}")?
+    let o = std.json.object()
+    o.push("connections", std.json.Value.from_i64(count.connections))
+    o.push("folders", std.json.Value.from_i64(count.folders))
+    o.push("ok", std.json.Value.Bool { value: true })
+    json_ok(o.finish())
+}

@@ -141,6 +141,46 @@ service WrmApi {
     @http.request(req)
     fn snippets_delete(id: str, req: http.Request) -> http.Response fails { http.Answered }
 
+    // The folders (folders.go, folder_sort.go and the folder routes of main.go): the list and the create on
+    // the collection, the reorder and the sort (the literal paths; their other methods are the router's 405),
+    // and one folder by id (its update and its delete; the other methods answer as Go's handler does). The
+    // routes are in folders_routes.blood.
+    @http.get(path: "/api/folders")
+    @http.request(req)
+    fn folders_list(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/folders")
+    @http.request(req)
+    fn folders_create(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/folders/reorder")
+    @http.request(req)
+    fn folders_reorder(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.get(path: "/api/folders/sort")
+    @http.request(req)
+    fn folders_sort_get(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/folders/sort")
+    @http.request(req)
+    fn folders_sort_post(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.get(path: "/api/folders/{id}")
+    @http.request(req)
+    fn folders_by_id_get(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/folders/{id}")
+    @http.request(req)
+    fn folders_by_id_post(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/api/folders/{id}")
+    @http.request(req)
+    fn folders_by_id_put(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/api/folders/{id}")
+    @http.request(req)
+    fn folders_by_id_delete(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
     // The bookmarks (bookmarks.go apiBookmarksHandler): the list (and ?conn=ID for one connection),
     // the create, the update and the delete (bookmarks_routes.blood).
     @http.get(path: "/api/bookmarks")
@@ -1283,6 +1323,43 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
 
     fn snippets_delete(id: str, req: http.Request) -> http.Response fails { http.Answered } {
         snippets_delete_route(id, req)?
+    }
+
+    // The folders routes (folders_routes.blood).
+    fn folders_list(req: http.Request) -> http.Response fails { http.Answered } {
+        folders_list_route(req)?
+    }
+
+    fn folders_create(req: http.Request) -> http.Response fails { http.Answered } {
+        folders_create_route(req)?
+    }
+
+    fn folders_reorder(req: http.Request) -> http.Response fails { http.Answered } {
+        folders_reorder_route(req)?
+    }
+
+    fn folders_sort_get(req: http.Request) -> http.Response fails { http.Answered } {
+        folders_sort_get_route(req)?
+    }
+
+    fn folders_sort_post(req: http.Request) -> http.Response fails { http.Answered } {
+        folders_sort_post_route(req)?
+    }
+
+    fn folders_by_id_get(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        folder_by_id_route(id, req)?
+    }
+
+    fn folders_by_id_post(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        folder_by_id_route(id, req)?
+    }
+
+    fn folders_by_id_put(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        folder_by_id_route(id, req)?
+    }
+
+    fn folders_by_id_delete(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        folder_by_id_route(id, req)?
     }
 
     // The bookmarks routes (bookmarks_routes.blood).

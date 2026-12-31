@@ -299,7 +299,7 @@ test "connections: a label, a BMC, desktop options, a folder and a quick connect
         assert empty_opts.status == 201
         let folder = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"folder_id\":5}")
         assert folder.status == 400
-        assert (folder.body_text()?).contains("Folders are not ported")
+        assert (folder.body_text()?).contains("Changing a connection's folder is not ported to this build yet")
         let quick = conn_post("tok-demo-user", "{\"name\":\"demo-quick\",\"host\":\"192.0.2.13\"}")
         assert quick.status == 201
         sql"UPDATE connections SET temp_until = '2026-01-01T00:00:00Z' WHERE id = 2".exec()?

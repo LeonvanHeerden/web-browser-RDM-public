@@ -1,0 +1,285 @@
+namespace wrm.serve
+
+// The route tests of the folders API (folders_routes.blood): the sign-in and CSRF order, the create, the update,
+// the reorder, the sort and the delete of a subtree, each refusal the routes make, and the audit entries. Accounts
+// and sessions come from serve.blood's helpers. Invented names only: demo-*, demo-user, demo-other, 192.0.2.x.
+// Each test is a fresh in-memory database and key file (std.sys.MemFs), so the first folder of a test is id 1.
+
+priv fn fl_accounts() needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    std.sys.Fs.write("wrm.db.key", b"0123456789abcdef0123456789abcdef")?
+    let owner = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+    seed_session(owner, "tok-demo-user", 30 * 86400)?
+    let other = seed_user("demo-other", "bossPass", 0, 0, 0, 0)?
+    seed_session(other, "tok-demo-other", 30 * 86400)?
+}
+
+priv fn fl_get(token: str, path: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(http.TestReq.get(path), token))
+}
+
+priv fn fl_post(token: str, path: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.post(path)), token).body_json(body))
+}
+
+priv fn fl_put(token: str, path: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.put(path)), token).body_json(body))
+}
+
+priv fn fl_del(token: str, path: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.delete(path)), token))
+}
+
+// A plain SSH connection of demo-user (the id is the order of creation within a test).
+priv fn fl_conn(name: str, host: str) -> http.TestRes needs { http.App } {
+    fl_post("tok-demo-user", "/api/connections", "{\"name\":\"${name}\",\"protocol\":\"SSH\",\"host\":\"${host}\",\"username\":\"demo-user\",\"auth_method\":\"PASSWORD\",\"password\":\"demo-pass-1\"}")
+}
+
+// A folder of demo-user with a name and an optional parent (0: the top level).
+priv fn fl_folder(name: str, parent: i64) -> http.TestRes needs { http.App } {
+    if parent > 0 {
+        fl_post("tok-demo-user", "/api/folders", "{\"name\":\"${name}\",\"parent_id\":${parent}}")
+    } else {
+        fl_post("tok-demo-user", "/api/folders", "{\"name\":\"${name}\"}")
+    }
+}
+
+// The audit entries with one action, target and details.
+priv fn fl_audit(action: str, target: str, details: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM audit_log WHERE action = $action AND target = $target AND details = $details".scalar<i64>()?
+}
+
+// ─── Sign-in, CSRF and the list ──────────────────────
+
+test "folders: the list needs a sign-in, a write needs the CSRF header first, and each user sees only its folders" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        fl_accounts()?
+        let bare = http.call_req(http.TestReq.get("/api/folders"))
+        assert bare.status == 401
+        assert (bare.body_text()?).contains("\"error\":\"Unauthorized\"")
+        let no_csrf = http.call_req(with_cookie(http.TestReq.post("/api/folders"), "tok-demo-user").body_json("{\"name\":\"demo-a\"}"))
+        assert no_csrf.status == 403
+        assert (no_csrf.body_text()?).contains("CSRF protection")
+        assert (fl_get("tok-demo-user", "/api/folders").body_text()?) == "[]"
+        assert fl_folder("demo-a", 0).status == 201
+        assert (fl_get("tok-demo-user", "/api/folders").body_text()?).contains("\"name\":\"demo-a\"")
+        assert (fl_get("tok-demo-other", "/api/folders").body_text()?) == "[]"
+    }
+}
+
+// ─── Create ──────────────────────────────────────────
+
+test "folders: create answers 201 with the folder, its path and its label, and stores the rows Go reads" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        fl_accounts()?
+        let made = fl_post("tok-demo-user", "/api/folders", "{\"name\":\"  demo-lab  \",\"label\":{\"color\":\"#112233\",\"icon\":\"server\"}}")
+        assert made.status == 201
+        let text = made.body_text()?
+        assert text.contains("\"name\":\"demo-lab\"")
+        assert text.contains("\"path\":\"demo-lab\"")
+        assert text.contains("\"label\":{\"color\":\"#112233\",\"icon\":\"server\"}")
+        assert text.contains("\"id\":1")
+        assert sql"SELECT COUNT(*) FROM folders WHERE id = 1 AND user_id = 1 AND name = 'demo-lab' AND sort_order = 1".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM visual_labels WHERE kind = 'folder' AND ref_id = 1 AND color = '#112233' AND icon = 'server'".scalar<i64>()? == 1
+        assert fl_folder("demo-lab-2", 0).status == 201
+        assert sql"SELECT sort_order FROM folders WHERE id = 2".scalar<i64>()? == 2
+    }
+}
+
+test "folders: create refuses bad JSON, an empty name, a bad colour, a missing parent, a quick jump host and a missing proxy" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        fl_accounts()?
+        assert fl_conn("demo-host", "192.0.2.10").status == 201
+        sql"UPDATE connections SET temp_until = '2026-01-01T00:00:00Z' WHERE id = 1".exec()?
+        let bad = fl_post("tok-demo-user", "/api/folders", "{")
+        assert bad.status == 400
+        assert (bad.body_text()?).contains("\"error\":\"Bad JSON\"")
+        let blank = fl_post("tok-demo-user", "/api/folders", "{\"name\":\"   \"}")
+        assert blank.status == 400
+        assert (blank.body_text()?).contains("Name required")
+        let colour = fl_post("tok-demo-user", "/api/folders", "{\"name\":\"demo-c\",\"label\":{\"color\":\"red\"}}")
+        assert colour.status == 400
+        assert (colour.body_text()?).contains("color must be #RRGGBB or empty")
+        let parent = fl_post("tok-demo-user", "/api/folders", "{\"name\":\"demo-c\",\"parent_id\":77}")
+        assert parent.status == 400
+        assert (parent.body_text()?).contains("parent folder not found")
+        let quick = fl_post("tok-demo-user", "/api/folders", "{\"name\":\"demo-c\",\"jump_id\":1}")
+        assert quick.status == 400
+        assert (quick.body_text()?).contains("a quick connection cannot be a folder's default jump host")
+        let jump = fl_post("tok-demo-user", "/api/folders", "{\"name\":\"demo-c\",\"jump_id\":99}")
+        assert jump.status == 400
+        assert (jump.body_text()?).contains("jump host not found")
+        let proxy = fl_post("tok-demo-user", "/api/folders", "{\"name\":\"demo-c\",\"proxy_id\":99}")
+        assert proxy.status == 400
+        assert (proxy.body_text()?).contains("proxy not found")
+        // nothing was stored by any of the refused creates
+        assert sql"SELECT COUNT(*) FROM folders".scalar<i64>()? == 0
+    }
+}
+
+test "folders: a folder with a default jump host is audited as folder.created, a plain one is not" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        fl_accounts()?
+        assert fl_conn("demo-host", "192.0.2.10").status == 201
+        assert fl_folder("demo-plain", 0).status == 201
+        assert fl_audit("folder.created", "demo-plain", "{\"default_jump\":null,\"default_proxy\":null,\"folder_id\":1}")? == 0
+        let jumped = fl_post("tok-demo-user", "/api/folders", "{\"name\":\"demo-jump\",\"jump_id\":1}")
+        assert jumped.status == 201
+        assert fl_audit("folder.created", "demo-jump", "{\"default_jump\":1,\"default_proxy\":null,\"folder_id\":2}")? == 1
+    }
+}
+
+// ─── Update ──────────────────────────────────────────
+
+test "folders: an update renames and re-parents a folder, audits what changed, and refuses a cycle, another user and a bad id" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        fl_accounts()?
+        assert fl_folder("demo-a", 0).status == 201
+        assert fl_folder("demo-b", 0).status == 201
+        let moved = fl_put("tok-demo-user", "/api/folders/2", "{\"name\":\"demo-b2\",\"parent_id\":1}")
+        assert moved.status == 200
+        assert (moved.body_text()?).contains("\"path\":\"demo-a / demo-b2\"")
+        assert fl_audit("folder.updated", "demo-b2", "{\"changed\":[\"name\",\"parent\"],\"default_jump\":null,\"default_proxy\":null,\"folder_id\":2}")? == 1
+        let cycle = fl_put("tok-demo-user", "/api/folders/1", "{\"name\":\"demo-a\",\"parent_id\":2}")
+        assert cycle.status == 400
+        assert (cycle.body_text()?).contains("a folder cannot contain itself or one of its ancestors")
+        let foreign = fl_put("tok-demo-other", "/api/folders/2", "{\"name\":\"demo-x\"}")
+        assert foreign.status == 404
+        assert (foreign.body_text()?).contains("\"error\":\"Not found\"")
+        assert fl_put("tok-demo-user", "/api/folders/abc", "{}").status == 404
+        let blank = fl_put("tok-demo-user", "/api/folders/2", "{\"name\":\" \"}")
+        assert blank.status == 400
+        assert (blank.body_text()?).contains("Name required")
+        // a refused update wrote nothing
+        assert sql"SELECT COUNT(*) FROM folders WHERE id = 2 AND name = 'demo-b2' AND parent_id = 1".scalar<i64>()? == 1
+        // the folder's id answers only PUT and DELETE
+        let get_id = fl_get("tok-demo-user", "/api/folders/2")
+        assert get_id.status == 405
+        assert (get_id.body_text()?).contains("Method not allowed")
+    }
+}
+
+test "folders: a route change that would move a saved password is refused, and nothing is stored" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        fl_accounts()?
+        assert fl_folder("demo-a", 0).status == 201
+        // connection 1 is the jump host the folder would take, 2 inherits the folder's route,
+        // 3 reaches 2 through its own jump host and has a saved password
+        assert fl_conn("demo-jump", "192.0.2.10").status == 201
+        assert fl_conn("demo-inherit", "192.0.2.11").status == 201
+        assert fl_conn("demo-behind", "192.0.2.12").status == 201
+        sql"UPDATE connections SET folder_id = 1 WHERE id = 2".exec()?
+        sql"UPDATE connections SET jump_conn_id = 2 WHERE id = 3".exec()?
+        let refused = fl_put("tok-demo-user", "/api/folders/1", "{\"name\":\"demo-a\",\"jump_id\":1}")
+        assert refused.status == 403
+        assert (refused.body_text()?).contains("needs a password confirmation this build cannot ask for")
+        assert sql"SELECT COUNT(*) FROM folders WHERE id = 1 AND jump_conn_id IS NULL".scalar<i64>()? == 1
+    }
+}
+
+test "folders: with just-in-time access on, a non-administrator cannot change a folder" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        fl_accounts()?
+        assert fl_folder("demo-a", 0).status == 201
+        sql"INSERT INTO app_settings (key, value) VALUES ('jit_enabled', '1')".exec()?
+        let put = fl_put("tok-demo-user", "/api/folders/1", "{\"name\":\"demo-a2\"}")
+        assert put.status == 403
+        assert (put.body_text()?).contains("Just-in-time access is on")
+        let order = fl_post("tok-demo-user", "/api/folders/reorder", "{\"id\":1}")
+        assert order.status == 403
+        let del = fl_del("tok-demo-user", "/api/folders/1")
+        assert del.status == 403
+        assert sql"SELECT COUNT(*) FROM folders WHERE id = 1 AND name = 'demo-a'".scalar<i64>()? == 1
+    }
+}
+
+// ─── Reorder ─────────────────────────────────────────
+
+test "folders: a reorder moves a folder before or after a sibling, and refuses a bad order, a foreign anchor and a missing folder" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        fl_accounts()?
+        assert fl_folder("demo-c", 0).status == 201
+        assert fl_folder("demo-a", 0).status == 201
+        assert fl_folder("demo-b", 0).status == 201
+        let before = fl_post("tok-demo-user", "/api/folders/reorder", "{\"id\":3,\"before_id\":1}")
+        assert before.status == 200
+        assert (before.body_text()?).contains("\"name\":\"demo-b\"")
+        assert sql"SELECT id FROM folders WHERE user_id = 1 AND parent_id IS NULL ORDER BY sort_order, id LIMIT 1".scalar<i64>()? == 3
+        let after = fl_post("tok-demo-user", "/api/folders/reorder", "{\"id\":3,\"after_id\":2}")
+        assert after.status == 200
+        assert sql"SELECT id FROM folders WHERE user_id = 1 AND parent_id IS NULL ORDER BY sort_order, id LIMIT 1".scalar<i64>()? == 1
+        assert sql"SELECT id FROM folders WHERE user_id = 1 AND parent_id IS NULL ORDER BY sort_order DESC, id DESC LIMIT 1".scalar<i64>()? == 3
+        assert fl_audit("folder.reordered", "demo-b", "{\"folder_id\":3,\"parent_id\":null}")? == 2
+        let both = fl_post("tok-demo-user", "/api/folders/reorder", "{\"id\":3,\"before_id\":1,\"after_id\":2}")
+        assert both.status == 400
+        assert (both.body_text()?).contains("Invalid folder order")
+        let none = fl_post("tok-demo-user", "/api/folders/reorder", "{\"before_id\":1}")
+        assert none.status == 400
+        let missing = fl_post("tok-demo-user", "/api/folders/reorder", "{\"id\":99,\"before_id\":1}")
+        assert missing.status == 404
+        assert fl_folder("demo-child", 1).status == 201
+        let foreign = fl_post("tok-demo-user", "/api/folders/reorder", "{\"id\":3,\"before_id\":4}")
+        assert foreign.status == 400
+        assert (foreign.body_text()?).contains("Order anchor is not a sibling owned by you")
+        // the router's 405 for a method the literal path does not take (see folders_routes.blood)
+        let get = fl_get("tok-demo-user", "/api/folders/reorder")
+        assert get.status == 405
+    }
+}
+
+// ─── Sort ────────────────────────────────────────────
+
+test "folders: a sort orders the subfolders by name, keeps the flag, and audits the move" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        fl_accounts()?
+        assert fl_folder("demo-c", 0).status == 201
+        assert fl_folder("demo-a", 0).status == 201
+        assert fl_folder("demo-b", 0).status == 201
+        let all = fl_post("tok-demo-user", "/api/folders/sort", "{\"folder_id\":0,\"keep\":true}")
+        assert all.status == 200
+        assert (all.body_text()?).contains("\"keep_all\":true")
+        assert (all.body_text()?).contains("\"moved\":3")
+        assert sql"SELECT id FROM folders WHERE user_id = 1 AND parent_id IS NULL ORDER BY sort_order, id LIMIT 1".scalar<i64>()? == 2
+        assert fl_audit("folder.sorted", "", "{\"folder_id\":0,\"keep_sorted\":true,\"moved\":3,\"recursive\":false}")? == 1
+        let flag = fl_get("tok-demo-user", "/api/folders/sort")
+        assert flag.status == 200
+        assert (flag.body_text()?).contains("\"keep_all\":true")
+        let one = fl_post("tok-demo-user", "/api/folders/sort", "{\"folder_id\":2,\"recursive\":true}")
+        assert one.status == 200
+        assert fl_audit("folder.sorted", "demo-a", "{\"folder_id\":2,\"moved\":0,\"recursive\":true}")? == 1
+        let negative = fl_post("tok-demo-user", "/api/folders/sort", "{\"folder_id\":-1}")
+        assert negative.status == 400
+        assert (negative.body_text()?).contains("Invalid request")
+        assert fl_post("tok-demo-user", "/api/folders/sort", "{\"folder_id\":99}").status == 404
+        assert fl_post("tok-demo-other", "/api/folders/sort", "{\"folder_id\":2}").status == 404
+    }
+}
+
+// ─── Delete ──────────────────────────────────────────
+
+test "folders: a delete takes the subtree and its connections, leaves the rest, and is refused for another user" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        fl_accounts()?
+        assert fl_folder("demo-top", 0).status == 201
+        assert fl_folder("demo-sub", 1).status == 201
+        assert fl_folder("demo-other-top", 0).status == 201
+        assert fl_conn("demo-host-a", "192.0.2.10").status == 201
+        assert fl_conn("demo-host-b", "192.0.2.11").status == 201
+        sql"UPDATE connections SET folder_id = 2 WHERE id = 1".exec()?
+        sql"UPDATE connections SET folder_id = 3 WHERE id = 2".exec()?
+        let foreign = fl_del("tok-demo-other", "/api/folders/1")
+        assert foreign.status == 404
+        assert fl_del("tok-demo-user", "/api/folders/99").status == 404
+        assert sql"SELECT COUNT(*) FROM folders".scalar<i64>()? == 3
+        let deleted = fl_del("tok-demo-user", "/api/folders/1")
+        assert deleted.status == 200
+        let text = deleted.body_text()?
+        assert text.contains("\"connections\":1")
+        assert text.contains("\"folders\":2")
+        assert text.contains("\"ok\":true")
+        assert sql"SELECT COUNT(*) FROM folders WHERE user_id = 1".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM folders WHERE name = 'demo-other-top'".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM connections WHERE id = 1".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM connections WHERE id = 2 AND folder_id = 3".scalar<i64>()? == 1
+        assert fl_audit("folder.deleted", "demo-top", "{\"connections\":1,\"folder_id\":1,\"folders\":2,\"recursive\":true}")? == 1
+    }
+}
