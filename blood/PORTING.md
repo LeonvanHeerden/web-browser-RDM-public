@@ -99,8 +99,12 @@ default compiler: `blood check`, `blood test` (228/228), `blood lint` (0 warning
    `serve_file` has path-traversal and symlink-swap protections and a
    buffered-size cap). No embedded strategy for now; revisit at P5 only if
    one-file distribution becomes required.
-5. **Passkeys / WebAuthn, SSH CA, JIT access** — no equivalent packages yet; these
-   features stay Go-only or wait for packages.
+5. **Passkeys / WebAuthn, SSH CA** — no equivalent packages yet; these features stay
+   Go-only or wait for packages. **JIT access is not a package problem:** `jit.go`,
+   `jit_manage.go` and `jit_scope.go` import only the standard library. Its real blocker
+   is the internal dependencies of its gate and routes: the vault, proxies, BMC, teams,
+   notification channels, live sessions and folder routes. Slice 1 is done; see the JIT
+   section before the TODO list.
 6. **Audit trail integrity.** WRM's audit log is a security feature; the port must
    reproduce redaction (done in skeleton), ordering and completeness before any
    production use.
@@ -140,7 +144,8 @@ Linux arm64 or macOS 15+ arm64 host.
 | `security.go` egress guard, `netguard.go` address rules | `egress.blood` | decision layer ported and matrix-tested (the egress guard section below); the dialer, transport and redirect rule are not |
 | Addons (git, AI, MCP, notify, jobs, lint…) | one Blood module per addon | later phases; several need packages that don't exist yet (MCP exists: `pkg/mcp`) |
 | Secrets at rest (`encryptValue`) | `crypto.blood` (owner decision 2026-12-28) | format-compatible port done; CLI `secret-encrypt`/`secret-decrypt`/`secret-db`; server use lands with P3 |
-| SSH CA, JIT, device trust | — | blocked: SSH CA needs an SSH package (`ssh_ca.go` imports `golang.org/x/crypto/ssh`); JIT is not ported (`jit*.go` import only the standard library); device trust needs OIDC and LDAP, which are not ported (`security_posture.go:387-389`) |
+| SSH CA, device trust | — | blocked: SSH CA needs an SSH package (`ssh_ca.go` imports `golang.org/x/crypto/ssh`); JIT is not ported (`jit*.go` import only the standard library); device trust needs OIDC and LDAP, which are not ported (`security_posture.go:387-389`) |
+| JIT access | `jit.go`, `jit_manage.go`, `jit_scope.go` | slice 1 done (`access_policy.blood`, `access_store.blood`); slices 2 to 7 open, see the JIT section |
 | `tools/` (test-parts, check-ui, check-links, wiki) | keep as-is (Node/shell) | no change |
 
 ## Phases
@@ -1366,6 +1371,55 @@ Go's `strings.ToLower`; the two may differ on non-ASCII host names, which the te
 A malformed address text is a parse error for the caller, not an input here (Go's
 `ip.To16() == nil` branch cannot be reached with a parsed address).
 
+## JIT access (Go: `jit.go`, `jit_manage.go`, `jit_scope.go`)
+
+**Slice 1 (done): the pure policy and the schema. No route, no gate, no behaviour change.**
+
+- `access_policy.blood`: the who-values (`who_parts`, `policy_allows`, `who_allows`,
+  `validate_who_value`, `approver_allowed`), the terms (`effective_terms`, `check_request`),
+  the rule validation (`rule_from_input`), the scope match (`in_scope`, `in_folder`, `tag_match`,
+  `scope_rules`, `covers`, `applies_to`, `binds_others`) and the scope and terms part of
+  `answers` (`grant_answers`). The functions stay private until a route calls them (the lint's
+  unwired-export rule). Checked against Go: 5133 generated cases, every line equal (the fixture
+  `testdata/access_policy_go.txt`, written by a driver that ran the Go functions on a SQLite
+  database; the driver is not in the repository).
+- `access_store.blood`: the tables `access_rules` and `access_requests` with the `target`
+  column and the three indexes, from `store.ensure_schema`. Additive only. Its shapes equal the
+  output of Go's statements. A Blood binary and a Go binary each start on a database the other
+  wrote, and each answers `/api/auth/config` with 200 and logs no upgrade or schema line.
+- **Not in slice 1, and why:** the server-keyed matching (`needs`, `route`, `sameServer`,
+  `serverKeys`, `server`, `routeServers`, the BMC hops, the connection branch of `answers`): it names
+  a server by its address and host key (`normalizeHostKeyHost`, `ensurePort`, the BMC address
+  helpers, `isLoopbackHost`); the grant time checks (`grantsOf`, `parseTS`, the clock); the
+  database reads of the gate (`loadJITIndex`, `check`, `jitDecisionTerms`, the names in
+  `jitRequestTarget`); the gate (`jitAllows`, `jitCheckReq`, `jitRequire`) and the call sites.
+
+**Slices 2 to 7 (open; the split is a proposal and the owner has not confirmed it).**
+
+| Slice | Content | Needs (not yet ported) |
+|---|---|---|
+| 2 | Server-keyed matching: `needs`, `sameServer`, `route`, the connection branch of `answers` | the BMC and tunnel address helpers; the connection layer |
+| 3 | The read side and the gate: `loadJITIndex`, `check`, `grantsOf` with the time checks, `jitAllows`, `jitCheckReq`; the connection refusal of `connections_routes.blood` lifts here | slice 2; the clock port for grant times |
+| 4 | The rule and request routes: `/api/admin/access-rules`, `/api/access/*` (create, list, pending, grants) | team membership (teams and team_members are not ported); the notification channels for approvers, or in-app only first |
+| 5 | The decisions: approve, deny, cancel, revoke, and their step-up and lockdown checks | step-up (ported) and lockdown (ported); slice 4 |
+| 6 | Expiry and session ending: `jitLoop`, `jitExpireDue`, `jitEndGrantSessions`, the early revoke | live sessions and tunnels (not ported) |
+| 7 | Break-glass (the reason, the audit entry, the alert, the notices), the other call sites (tunnels, web open, secrets, BMC, SSH keys, shares, folder routes through `jitGuarded`) | vault, proxies, BMC, notification channels, folder routes |
+
+**Owner questions (open, not decided).** From the JIT scoping report (origin/main, read-only). The
+owner decides before slice 2 starts.
+
+- a. Admins under the gate: with `jit_enabled` on, are administrators also held to a grant?
+- b. Teams as approvers: port team membership, or keep approvers administrator-only?
+- c. Expiry: checked lazily on read (no status or audit until a loop exists), or wait for a loop?
+- d. Revoke: accept that it cannot end open sessions until the live-session model exists?
+- e. Break-glass: port it (audit, alert and notice), or refuse it?
+- f. Notices: in-app only until notification channels exist?
+- g. Proxy, vault and BMC connections: keep refusing them under JIT?
+- h. `jit_blocks` per route: keep the refusal on each route until that route's gate lands?
+
+Also open: the defaults conflict. `jit_max_minutes` has a minimum of 15 (`settings.go:64`), while
+rule validation accepts 1.
+
 ## TODO (Blood port)
 
 Open items, in the order they should be handled. Each one is still outstanding
@@ -1443,9 +1497,12 @@ as of 2026-12-30.
   `require_https` refuses plain-HTTP sign-in (`users.blood:850-866`, `serve.blood:759-760`).
   Only the TLS listener is missing; `pkg/tls` is unaudited.
 - **Blocked:** passkeys/WebAuthn (no P-256 verifier in `blood/`), SSH CA (`ssh_ca.go`
-  imports `golang.org/x/crypto/ssh`, so it needs a package), JIT access (not ported;
-  `jit*.go` import only the standard library) and device trust (needs OIDC and LDAP, not
-  ported: `security_posture.go:387-389`).
+  imports `golang.org/x/crypto/ssh`, so it needs a package) and device trust (needs OIDC and
+  LDAP, not ported: `security_posture.go:387-389`).
+- **JIT access:** slice 1 is done (`access_policy.blood`, `access_store.blood`); slices 2 to 7
+  are open, see the JIT section. Its blocker is the internal dependencies (vault, proxies, BMC,
+  teams, notification channels, live sessions, folder routes), not a package: `jit*.go` import
+  only the standard library.
 - **Alert and SIEM hooks: the local parts (S2, S3) are done; channels remain.** The rules (S1,
   `alerts.blood`), the local write path (S2: the `security.alert` rows, the in-app administrator
   notices, the failed sign-in history) and the local SIEM file (S3: the `jsonl` kind, `siem_jsonl.blood`)
