@@ -117,7 +117,7 @@ priv fn static_dir() -> str needs { std.sys.Env } {
 
 // The answer to one request, before the security headers are added: the API's answer for an
 // /api/ path, else the static tree's (or a redirect, or a 404).
-priv fn answer(mut req: http.Request) -> http.Response needs { http.App, std.sys.Fs, std.sys.Env } {
+priv fn answer(mut req: http.Request) -> http.Response needs { http.App, std.sys.Fs, std.sys.Env, sql.Db, std.sys.Clock } {
     let target = clean_target(req)
     // The API answers its own paths; everything else comes from the tree.
     if target.starts_with("/api/") {
@@ -126,6 +126,12 @@ priv fn answer(mut req: http.Request) -> http.Response needs { http.App, std.sys
         // one this build does not serve yet. The route checks below repeat the rule.
         if csrf_applies(req, target) && csrf_blocked(req) {
             return json_error(403, CSRF_MESSAGE)
+        }
+        // The SIEM handler answers every path and method under its prefix itself (Go's mux
+        // sends them all to apiAdminSIEMHandler, after authGate): a path no route takes gets
+        // the sign-in and administrator checks, then 404, never the router's own 404 or 405.
+        if siem_handler_path(target) && !siem_route_taken(req.method(), target) {
+            return admin_siem_unmatched(req)
         }
         return http.App.handle(mut req)
     }
@@ -168,7 +174,7 @@ priv fn ui_script_sources() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     wrm.serve.inline_hashes(static_dir())
 }
 
-layer StaticUi: http.App needs { http.App, std.sys.Fs, std.sys.Env, std.sys.Stdio, sql.Db } {
+layer StaticUi: http.App needs { http.App, std.sys.Fs, std.sys.Env, std.sys.Stdio, sql.Db, std.sys.Clock } {
     let script_hashes: Vec<str> = ui_script_sources()
 
     // Forward the inner API's routes; the static tree is matched in answer.

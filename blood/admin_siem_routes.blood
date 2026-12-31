@@ -13,8 +13,11 @@ namespace wrm.serve
 // Not ported, and refused where the request asks for it (blood/PORTING.md, Alert and SIEM hooks): every kind
 // but jsonl. A kind Go does not know gets Go's own text (400); an off-machine kind (syslog, splunk, elastic,
 // sentinel, http) gets the reason of siem_jsonl.refused_kind (400), since Go has no refusal for those. A row of
-// another kind, found by id in a shared database, is refused by PUT and DELETE (400) and is left out of the
-// list. The test of a destination (/api/admin/siem/{id}/test) is not declared: the router answers it.
+// another kind, found by id in a shared database, is refused by PUT, DELETE and the test (400) and is left out
+// of the list. The test of a jsonl destination (/api/admin/siem/{id}/test) is ported (admin_siem_test_route).
+//
+// A SIEM path no route takes (another method, another shape) is answered before the router, by
+// admin_siem_unmatched: the sign-in (401), the administrator (403), then 404 "Not found", as Go's handler does.
 //
 // Deviations: a secret in the body is read and not stored (no jsonl write takes one); the config keeps only
 // the actions (Go keeps the other fields of siemConfig, which a jsonl write never reads); the list has no
@@ -22,7 +25,11 @@ namespace wrm.serve
 // alerts is logged and listed as empty (Go is silent about it); a failed write answers 503 where Go's delete
 // answers ok after its error is ignored; the body's keys are matched exactly (Go matches them without case),
 // and a body longer than 128 KiB is Bad JSON, as Go's LimitReader cuts it; a detail that is a number or a
-// boolean is not read as text (Go's detStr reads it); the answers have no trailing newline.
+// boolean is not read as text (Go's detStr reads it); the answers have no trailing newline; a trailing slash
+// on the collection or a destination is not taken (Go trims it: an administrator lists, or edits row 1 for
+// /api/admin/siem/1/); the test answers 503 where the row cannot be read (Go's loadSIEM answers 404 for any
+// error); a failed test writes the file's error as this build words it ("the lines could not be written to
+// <path>", Go adds the OS error), and a folder that does not exist as siem_jsonl.check_path words it.
 
 // The text of an unknown kind (siem.go apply), and the kinds the list names (siemKinds).
 pub const SIEM_UNKNOWN_KIND: str = "unknown kind: use syslog, jsonl, splunk, elastic, sentinel or http"
@@ -454,7 +461,123 @@ pub fn admin_siem_delete_route(id: str, req: http.Request) -> http.Response need
     out
 }
 
+// POST /api/admin/siem/{id}/test (apiAdminSIEMHandler, the test; siemTest, then the audit entry). Go has no
+// step-up for it and does not look at the enabled flag. The answer is {"ok":true}, or {"ok":false,"error":...}
+// with the reason when the file cannot take the line: Go answers a failed test with 200 too. The entry is
+// siem.tested, or siem.test_failed, with {"siem_id":N} and the destination's name as its target.
+pub fn admin_siem_test_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let user = admin_user(req)?
+    let out = try {
+        wrm.store.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let row = match wrm.siem_jsonl.find(int_param(id))? {
+            .Some(r) => r,
+            .None => return json_error(404, "Not found"),
+        }
+        if row.kind != "jsonl" {
+            return json_error(400, wrm.siem_jsonl.refused_kind(row.kind))
+        }
+        let username = username_of(user)
+        let ip = ip_of(req, stored, env)
+        let sid = std.text.show(row.id)
+        let failure: Option<str> = try {
+            wrm.siem_jsonl.send_test(row.url, row.name, username)?
+            .None
+        } catch {
+            wrm.siem_jsonl.SiemError.Refused { reason } => .Some(reason.clone()),
+            wrm.siem_jsonl.SiemError.Write { path } => .Some("the lines could not be written to ${path}"),
+        }
+        match failure {
+            .None => {
+                audit_write(stored, env, ip, user, username, "siem.tested", row.name, "{\"siem_id\":${sid}}")
+                ok_answer()
+            },
+            .Some(reason) => {
+                audit_write(stored, env, ip, user, username, "siem.test_failed", row.name, "{\"siem_id\":${sid}}")
+                test_failed_answer(reason)
+            },
+        }
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+    }
+    out
+}
+
+// The answer of a failed test: {"error":"...","ok":false}, the two keys in Go's sorted order (jsonOK of a map).
+priv fn test_failed_answer(reason: str) -> http.Response {
+    let o = std.json.object()
+    o.push("error", std.json.Value.Str { value: reason.clone() })
+    o.push("ok", std.json.Value.Bool { value: false })
+    json_ok(o.finish())
+}
+
+// The answer to a SIEM path that no route takes (apiAdminSIEMHandler's default, reached after authGate in Go):
+// the sign-in (401), then the administrator (403), then 404 "Not found" for a method or a path the handler does
+// not take. static_ui.blood calls it, after the CSRF rule and before the router, so the router's 404 and 405
+// never answer these paths.
+pub fn admin_siem_unmatched(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock } {
+    let out = try {
+        let _admin = admin_user(req)?
+        json_error(404, "Not found")
+    } catch {
+        http.Answered { answer: a } => a,
+    }
+    out
+}
+
 // ─── Tests of the pure parts ─────────────────────────
+
+// Whether a path is the SIEM handler's: the collection, or anything under it (Go's mux pattern /api/admin/siem/).
+pub fn siem_handler_path(target: str) -> bool {
+    target == "/api/admin/siem" || target.starts_with("/api/admin/siem/")
+}
+
+// Whether a route takes this method and path under the SIEM handler: GET and POST on the collection, PUT and
+// DELETE on one destination (a single non-empty segment), POST on its test (/{id}/test). Any other method or
+// shape is not taken, and admin_siem_unmatched answers it. A trailing slash is not taken here (Go trims it and
+// lists or edits; this build answers 404 for an administrator, see blood/PORTING.md).
+pub fn siem_route_taken(method: http.Method, target: str) -> bool {
+    if target == "/api/admin/siem" {
+        return method is http.Method.Get || method is http.Method.Post
+    }
+    let seg = target[16..target.len()].clone()
+    if seg.len() == 0 {
+        return false
+    }
+    if !seg.contains("/") {
+        return method is http.Method.Put || method is http.Method.Delete
+    }
+    if seg.ends_with("/test") {
+        let id = seg[0..seg.len() - 5].clone()
+        return method is http.Method.Post && id.len() > 0 && !id.contains("/")
+    }
+    false
+}
+
+test "the SIEM paths: the collection with GET and POST, one destination with PUT and DELETE, its test with POST" {
+    assert siem_route_taken(http.Method.Get, "/api/admin/siem")
+    assert siem_route_taken(http.Method.Post, "/api/admin/siem")
+    assert !siem_route_taken(http.Method.Patch, "/api/admin/siem")
+    assert !siem_route_taken(http.Method.Head, "/api/admin/siem")
+    assert siem_route_taken(http.Method.Put, "/api/admin/siem/1")
+    assert siem_route_taken(http.Method.Delete, "/api/admin/siem/12")
+    assert !siem_route_taken(http.Method.Get, "/api/admin/siem/1")
+    assert siem_route_taken(http.Method.Post, "/api/admin/siem/1/test")
+    assert !siem_route_taken(http.Method.Get, "/api/admin/siem/1/test")
+    assert !siem_route_taken(http.Method.Post, "/api/admin/siem/1/nope")
+    assert !siem_route_taken(http.Method.Post, "/api/admin/siem//test")
+    assert !siem_route_taken(http.Method.Put, "/api/admin/siem/1/")
+    assert !siem_route_taken(http.Method.Get, "/api/admin/siem/")
+    assert !siem_route_taken(http.Method.Put, "/api/admin/siem/1/2")
+    assert siem_handler_path("/api/admin/siem/1/test")
+    assert siem_handler_path("/api/admin/siem")
+    assert !siem_handler_path("/api/admin/siemx")
+    assert !siem_handler_path("/api/admin/settings")
+}
 
 test "the body: an empty body is an empty object, a wrong type is Bad JSON" {
     assert siem_body(std.bytes.of_str("").view_of()).is_some()

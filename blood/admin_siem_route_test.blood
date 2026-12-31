@@ -205,3 +205,144 @@ test "siem admin: with the step-up policy on, a stale session gets Go's answer a
         assert siem_rows("demo-jsonl")? == 0
     }
 }
+
+// POST /api/admin/siem/{id}/test with the header and the session of the token.
+priv fn siem_test(token: str, id: i64) -> http.TestRes needs { http.App } {
+    let path = "/api/admin/siem/${std.text.show(id)}/test"
+    http.call_req(with_cookie(csrf_req(http.TestReq.post(path)), token))
+}
+
+test "siem admin: the test appends Go's test line to the file, answers ok, and audits siem.tested" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        siem_accounts()?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        assert make_jsonl("demo-jsonl").status == 200
+        let before = std.sys.Fs.read_text("/var/log/wrm/audit.jsonl")?
+        let res = siem_test("tok-demo-root", 1i64)
+        assert res.status == 200
+        assert (res.body_text()?) == "{\"ok\":true}"
+        assert (adm_last_details("siem.tested")?) == "{\"siem_id\":1}"
+        assert adm_count("siem.tested", "demo-jsonl")? == 1
+        let who = sql"SELECT username FROM audit_log WHERE action = 'siem.tested' ORDER BY id DESC LIMIT 1".scalar<str>()?
+        assert who == "demo-root"
+        // the line the test wrote: id 0, the message, the administrator's name, no user and no hash
+        let after = std.sys.Fs.read_text("/var/log/wrm/audit.jsonl")?
+        assert after.starts_with(before)
+        let added = after[before.len()..after.len()]
+        assert added.starts_with("{\"@timestamp\":\"")
+        assert added.contains("\"action\":\"siem.test\"")
+        assert added.contains("\"details\":{\"message\":\"Test event from WRM PRO\"}")
+        assert added.contains("\"event\":{\"action\":\"siem.test\",\"category\":\"siem\",\"id\":0,")
+        assert added.contains("\"target\":\"demo-jsonl\"")
+        assert added.contains("\"user\":{\"name\":\"demo-root\"}")
+        assert added.contains("\"hash\":{\"prev\":\"\",\"this\":\"\"}")
+        // the audit entry of the test goes to the file by the same pass, after the test line
+        assert added.contains("\"action\":\"siem.tested\"")
+    }
+}
+
+test "siem admin: a test the file cannot take answers ok false with the reason, and audits siem.test_failed" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        siem_accounts()?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        assert make_jsonl("demo-jsonl").status == 200
+        let _ = sql"UPDATE siem_destinations SET url = '/var/log/gone/audit.jsonl' WHERE id = 1".exec()?
+        let res = siem_test("tok-demo-root", 1i64)
+        assert res.status == 200
+        assert (res.body_text()?) == "{\"error\":\"the folder /var/log/gone does not exist\",\"ok\":false}"
+        assert adm_count("siem.test_failed", "demo-jsonl")? == 1
+        assert (adm_last_details("siem.test_failed")?) == "{\"siem_id\":1}"
+        assert adm_count("siem.tested", "demo-jsonl")? == 0
+    }
+}
+
+test "siem admin: the test refuses an unknown id, a non-numeric id and a row of another kind, and audits nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        siem_accounts()?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        assert make_jsonl("demo-jsonl").status == 200
+        let unknown = siem_test("tok-demo-root", 99i64)
+        assert unknown.status == 404
+        assert (unknown.body_text()?) == "{\"error\":\"Not found\"}"
+        let text_id = http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/admin/siem/abc/test")), "tok-demo-root"))
+        assert text_id.status == 404
+        assert (text_id.body_text()?) == "{\"error\":\"Not found\"}"
+        wrm.store.ensure_schema()?
+        let _ = sql"INSERT INTO siem_destinations (name, kind, url, enabled, cursor) VALUES ('demo-syslog', 'syslog', '192.0.2.10:6514', 1, 0)".exec()?
+        let sid = sql"SELECT id FROM siem_destinations WHERE name = 'demo-syslog'".scalar<i64>()?
+        let other = siem_test("tok-demo-root", sid)
+        assert other.status == 400
+        assert (other.body_text()?).contains("sends the audit entries off this machine")
+        assert adm_count("siem.tested", "demo-syslog")? == 0
+        assert adm_count("siem.test_failed", "demo-syslog")? == 0
+    }
+}
+
+test "siem admin: the test needs the header, the session and the administrator, and no step-up" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        siem_accounts()?
+        std.sys.Fs.make_dir_all("/var/log/wrm")?
+        assert make_jsonl("demo-jsonl").status == 200
+        let path = "/api/admin/siem/1/test"
+        let bare = http.call_req(csrf_req(http.TestReq.post(path)))
+        assert bare.status == 401
+        assert (bare.body_text()?) == "{\"error\":\"Unauthorized\"}"
+        let no_header = http.call_req(with_cookie(http.TestReq.post(path), "tok-demo-root"))
+        assert no_header.status == 403
+        assert (no_header.body_text()?).contains("CSRF protection")
+        let plain = http.call_req(with_cookie(csrf_req(http.TestReq.post(path)), "tok-demo-user"))
+        assert plain.status == 403
+        assert (plain.body_text()?) == "{\"error\":\"Admin access required\"}"
+        assert adm_count("siem.tested", "demo-jsonl")? == 0
+        // Go's route has no requireStepUp: a stale session with the policy on still gets the test
+        let root = sql"SELECT id FROM users WHERE username = 'demo-root'".scalar<i64>()?
+        adm_stale_session(root, "tok-stale")?
+        let _ = wrm.store.save("require_step_up", "1")?
+        let stale = siem_test("tok-stale", 1i64)
+        assert stale.status == 200
+        assert (stale.body_text()?) == "{\"ok\":true}"
+    }
+}
+
+// The gate is in the StaticUi layer (static_ui.blood), which the server wraps around the routes, so this test
+// runs the layer, with the static tree the security headers read (as security_headers_test.blood does).
+test "siem admin: a SIEM path no route takes is refused by the sign-in and the administrator before the 404" {
+    let patch = try { std.sys.EnvPatch.new().set("BLOOD_STATIC_DIR", "../remote-manager/static")? } catch { std.Malformed => std.sys.EnvPatch.new() }
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.apply(std.sys.EnvMap.empty(), patch)), std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, StaticUi, http.Call.Loopback } {
+        siem_accounts()?
+        // no session: 401 for any method and shape, the trailing slash included (Go's authGate)
+        let bare_get = http.call_req(http.TestReq.get("/api/admin/siem/1"))
+        assert bare_get.status == 401
+        assert (bare_get.body_text()?) == "{\"error\":\"Unauthorized\"}"
+        let bare_patch = http.call_req(csrf_req(http.TestReq.patch("/api/admin/siem")))
+        assert bare_patch.status == 401
+        let bare_sub = http.call_req(csrf_req(http.TestReq.delete("/api/admin/siem/1/x")))
+        assert bare_sub.status == 401
+        let bare_test_get = http.call_req(http.TestReq.get("/api/admin/siem/1/test"))
+        assert bare_test_get.status == 401
+        let bare_put_slash = http.call_req(csrf_req(http.TestReq.put("/api/admin/siem/1/")))
+        assert bare_put_slash.status == 401
+        let bare_list_slash = http.call_req(http.TestReq.get("/api/admin/siem/"))
+        assert bare_list_slash.status == 401
+        // a signed-in non-administrator: 403 "Admin access required" for them too
+        let plain_get = http.call_req(with_cookie(http.TestReq.get("/api/admin/siem/1"), "tok-demo-user"))
+        assert plain_get.status == 403
+        assert (plain_get.body_text()?) == "{\"error\":\"Admin access required\"}"
+        let plain_patch = http.call_req(with_cookie(csrf_req(http.TestReq.patch("/api/admin/siem")), "tok-demo-user"))
+        assert plain_patch.status == 403
+        // an administrator: the handler's own 404 "Not found" (its default branch)
+        let admin_patch = http.call_req(with_cookie(csrf_req(http.TestReq.patch("/api/admin/siem")), "tok-demo-root"))
+        assert admin_patch.status == 404
+        assert (admin_patch.body_text()?) == "{\"error\":\"Not found\"}"
+        let admin_get = http.call_req(with_cookie(http.TestReq.get("/api/admin/siem/1"), "tok-demo-root"))
+        assert admin_get.status == 404
+        let admin_test_get = http.call_req(with_cookie(http.TestReq.get("/api/admin/siem/1/test"), "tok-demo-root"))
+        assert admin_test_get.status == 404
+        let admin_nope = http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/admin/siem/1/nope")), "tok-demo-root"))
+        assert admin_nope.status == 404
+        // the CSRF rule still comes first, as in Go's securityMiddleware
+        let no_header = http.call_req(with_cookie(http.TestReq.patch("/api/admin/siem"), "tok-demo-root"))
+        assert no_header.status == 403
+        assert (no_header.body_text()?).contains("CSRF protection")
+    }
+}

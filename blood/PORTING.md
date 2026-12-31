@@ -892,10 +892,10 @@ with it: a write that the export cannot make is logged and recorded.
 Boundary (owner decision (1), below): every other kind is off-machine (syslog, splunk, elastic,
 sentinel, http). `create` refuses them with the reason, and nothing is stored (no silent acceptance);
 the pass reads only the rows of kind `jsonl`, so no row of another kind is written to, and no request
-leaves the machine. The admin route for this kind is ported (the paragraph after the concurrency check below). Not ported:
-the off-machine kinds, with their validation (the secrets, the syslog TLS settings), and the test event
-(`POST /api/admin/siem/{id}/test`). `siem.entries_skipped` is not ported either: Go reports it only for an
-entry a destination refuses, and a jsonl write refuses none.
+leaves the machine. The admin route for this kind is ported (the paragraph after the concurrency check below), and
+so is its test event (the leftovers paragraph after the admin route). Not ported: the off-machine kinds, with their
+validation (the secrets, the syslog TLS settings). `siem.entries_skipped` is not ported either: Go reports it only
+for an entry a destination refuses, and a jsonl write refuses none (the leftovers paragraph gives the evidence).
 
 Deviations: (1) no backoff: Go waits 10 s to 5 min between the tries of a failing destination (in
 memory); here the next stored entry is the next try, and each failure is also written to the program
@@ -1001,10 +1001,10 @@ it reads the counts, since Go's export runs in a goroutine (deviation (3) above)
 syslog request: Go stores a disabled syslog destination (200 `{"id":1}`); this build refuses it (400) and
 stores nothing, the boundary of owner decision (1).
 
-Not ported (open): the off-machine kinds; the test event (`POST /api/admin/siem/{id}/test`, whose route is not
-declared, so the router answers it); `siem.entries_skipped`. A request to a path or method that Go's handler
-does not take under `/api/admin/siem` gets this router's 404 or 405 before the administrator check, where Go
-answers 401 or 403 first.
+Not ported (open): the off-machine kinds (the create and update refuse them, and so does the test); a trailing
+slash on the collection or on a destination (Go trims it, see the leftovers paragraph); `siem.entries_skipped`
+(see the leftovers paragraph). The answers to a path or method that Go's handler does not take under
+`/api/admin/siem` are Go's now (the leftovers paragraph), not the router's 404 or 405.
 
 Deviations: a secret in the body is read and not stored (a jsonl write takes none); the stored config keeps
 only the actions (Go also keeps the other fields of `siemConfig`, which a jsonl write never reads, and its
@@ -1020,6 +1020,59 @@ export, the syslog and unknown-kind refusals, the update, the delete, a row of a
 paths, the sign-in and CSRF order, the step-up); `admin_siem_routes.blood` (4 pure: the body, the kinds, the
 actions, the detail text); `siem_jsonl.blood` (1 pure: the state and the stored config). The suite: 579 passed
 (565 before, plus these 14).
+
+**P4, S3 leftovers: the test event, the status, `siem.entries_skipped` and the admin paths (`jsonl` only; `static_ui.blood`, `admin_siem_routes.blood`, `siem_jsonl.blood`).**
+- *The test event, `POST /api/admin/siem/{id}/test`: ported for `jsonl`.* Go's `siemTest` writes only to the
+  destination (siem.go: `siemSend` to a file for the jsonl kind), so it is local. It appends one line, Go's test
+  event (id 0, the message "Test event from WRM PRO", the administrator's name, no user, address, connection,
+  session or hash; `siem_jsonl.send_test`), through the export's path checks and rotation, then the audit entry
+  `siem.tested` or `siem.test_failed` with `{"siem_id":N}` and the destination's name as target. The answers are
+  Go's: `{"ok":true}`, or `{"error":"...","ok":false}` (status 200) when the file cannot take the line. The test
+  writes no cursor and no count, as in Go; it does not look at `enabled` and has no step-up, as in Go. A row of
+  another kind is refused with 400, as PUT and DELETE refuse it. The test of an off-machine kind stays unported
+  (owner decision (1)).
+- *The status endpoint: no change.* Go has no other status route: `siemJSON` is written only by the list
+  (`GET /api/admin/siem`, siem.go:1064). The list's destination keys (`sent`, `failed`, `last_ok_at`,
+  `last_error`, `last_error_at`, `waiting`, `state`) are already ported in Go's shape with no new state. Go's JSON
+  has no `cursor` key (the comparison below shows the list without it), so none is added. The one key this build
+  lacks is `retry_at`, which Go shows while a backoff is pending (no backoff here: the earlier deviation).
+- *`siem.entries_skipped`: not ported, and it cannot happen for jsonl.* Go calls `siemReportSkipped` only with the
+  entries a destination's `*siemRefused` answer leaves out (siem.go:389-408). A `siemRefused` is made by the
+  syslog connection (siem.go:689) and the Elasticsearch answer (siem_elastic.go:60-76). `siemSendFile`
+  (siem.go:820) returns a plain error and never a `siemRefused`, and its line carries every field the entry has
+  (a detail that is not JSON becomes `{"text": ...}`), so a jsonl pass never skips an entry. The counter waits for
+  an off-machine kind (owner decision (1)).
+- *The paths and methods under `/api/admin/siem`: Go's answers.* Go's handler sits behind authGate, so a request
+  without a session gets 401 for any method and shape, a signed-in non-administrator 403 ("Admin access required"),
+  and an administrator 404 ("Not found") for a method or path the handler does not take. Blood's router used to
+  answer 404 or 405 first. Now `static_ui.blood` checks the CSRF rule (as before), then, for a SIEM path no route
+  takes (`siem_route_taken` is false), `admin_siem_unmatched` runs the sign-in and the administrator checks and
+  answers 404 "Not found". The routes are GET and POST on the collection, PUT and DELETE on `{id}`, POST on
+  `{id}/test`. Not compared: restricted and screen-locked sessions on these paths.
+- *Deviations of this slice:* a trailing slash on the collection or a destination is not taken (Go trims it: an
+  administrator lists with `GET /api/admin/siem/` and edits row 1 with `PUT /api/admin/siem/1/`; this build answers
+  404 to an administrator, and the unauthenticated 401 is Go's); a failure to read the row for the test is 503 (Go
+  answers 404 for any `loadSIEM` error); a failed test words a path or write error as this build does, the folder
+  check as Go's `siemCheckPath` does, a write as "the lines could not be written to <path>" (Go adds the OS error);
+  Go's test line can land before the lines of earlier entries, because Go's export is a goroutine and this build's
+  pass runs inside the write (deviation (3) above); the answers have no trailing newline.
+- *Tests (6 new):* `admin_siem_route_test.blood`: the test writes Go's line and audits `siem.tested`; a test the file
+  cannot take answers `ok false` and audits `siem.test_failed`; an unknown id, a non-numeric id and a row of another
+  kind are refused and audit nothing; no header, no session and a non-administrator are refused, and a stale session
+  with step-up on still gets the test; the SIEM paths no route takes get 401 without a session, 403 for a
+  non-administrator and 404 for an administrator, and the CSRF rule still comes first (this test runs the `StaticUi`
+  layer, where the rule lives). `admin_siem_routes.blood`: the pure path rule (`siem_route_taken`, `siem_handler_path`).
+  The full suite: 586 passed, 0 failed (580 on origin/main before this slice, plus these six).
+- *Go comparison (2026-12-31):* the Go binary and the Blood binary, each on a fresh database with the administrator
+  signed in, run the same requests (scripts `siem-left-scripts`, outside the repository; invented names, scratch
+  folders under /tmp). Unauthenticated and signed-in probes: 21 requests, 20 with the same status and body; the one
+  difference is `GET /api/admin/siem/` for an administrator (Go lists, Blood 404; the deviation above). Test
+  scenario: 9 requests, the same status in all 9 and the same body in all 9 after the scratch folder and the
+  timestamps are normalised (Go's trailing newline ignored); the same 5 `siem.*` audit rows; the same 2 destination
+  rows after the scratch path is normalised; the jsonl file has the same 10 lines in both, as a multiset after the timestamps, the chain hashes, the
+  folder and the observer version are normalised (the order differs as described above). Regression, the earlier
+  25-request admin comparison: 25 of 25 with the same status and body, and the same audit and destination rows.
+  The syslog scenario differs as before (owner decision (1)).
 
 **P2, bookmarks (`bookmarks.blood`, `bookmarks_routes.blood`).** Ported the owner's bookmarks
 (bookmarks.go): the table as Go creates it, the rules of validateBookmark (path, control characters,
@@ -1383,9 +1436,11 @@ as of 2026-12-30.
   are done and local-only. Still open, exactly: (a) channel delivery: the notification subscriptions and
   their dispatcher (`notify_subscriptions`, `notify_pending`) and the Slack, Discord and webhook channels;
   (b) mail (`mailObserve`); (c) the off-machine SIEM kinds (syslog, splunk, elastic, sentinel, http): their
-  validation, their delivery, the test event and `siem.entries_skipped`. The admin route for the jsonl kind
-  is ported (`admin_siem_routes.blood`); it refuses the other kinds with 400, so their create and update
-  wait for owner decision (1); (d) the leader forwarding of a failed
+  validation, their delivery, their test event and `siem.entries_skipped` (which cannot happen for jsonl: the
+  leftovers paragraph gives the evidence). The jsonl kind is complete at the admin route: the list, the create,
+  the update, the delete and the test event are ported (`admin_siem_routes.blood`), and the paths and methods
+  no route takes are answered as Go answers them. The other kinds are refused with 400, so their create,
+  update and test wait for owner decision (1); (d) the leader forwarding of a failed
   sign-in (cluster state). Also open, not one of the four: the CLI reset alert (`alert_cli_reset`). It is
   blocked on the CLI reset path, which Blood does not have: Go's `-reset-password` flag (`main.go`),
   `resetPasswordCLIWith` and the stopped-server check (`cli_reset.go`, `serverRunning`), the
