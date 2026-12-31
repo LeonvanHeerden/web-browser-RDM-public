@@ -1036,11 +1036,16 @@ port and the handlers' own answers, listed here (the counts are the 1219 request
   router 405 (the route's method set). Per route.
 - **E3, 14 requests: the public MCP subtree** (`/api/mcp/`): Go's MCP handler checks the session itself (`requireAuth`)
   and answers 401; this build has no MCP route and answers 404. Not ported.
-- **E5, GET and other methods on `/api/health`: the route is not ported.** Go's `healthHandler` (main.go:1138) is a
-  readiness check: it pings the database, then reports the encryption key and the data directory, and answers 503 with
-  a JSON body when the database is unavailable. Blood has no `/api/health` route, so a smoke run of this build answered
-  404 with no session, where Go answers 200 or 503. Porting it is a follow-up (the checks depend on the key and data-directory
-  readers); until then the path is public in both builds, as Go lists it.
+- **E5, other methods on `/api/health`: only GET is ported.** `GET /api/health` answers Go's `healthHandler` (main.go:1138,
+  `health_routes.blood`): the ping (`select 1`, the statement the Go driver's Ping runs), the encryption key (the key
+  reader `wrm.crypto.load_key`) and the data directory (the directory of the database file), 200 or 503, with Go's
+  headers and JSON. Differences that remain: no `disk` entry (Blood keeps no database-full flag, so that check has no
+  counterpart and is not invented); `version` is the Blood build string; the key check reads the key file again, so a key
+  file deleted after start is `missing` here where Go, which holds its key in memory, says `ok`. Go answers the same
+  body for every method and this build has a GET route only, so other methods answer 405, as E7 describes for
+  `/api/version`. The 503 database-unavailable answer is checked as an answer (`unavailable_answer`); neither binary
+  can make its ping fail from outside. Evidence: `health_route_test.blood` (5 tests) and a Go comparison of the healthy
+  server, the key file deleted after start and the data directory moved after start (scratch scripts outside the repository).
 - **E4, 14 requests: a bare subtree path** (`/api/mcp`): Go's mux redirects to `/api/mcp/` (307); this build answers
   404, because it cannot tell which bare paths Go routes itself (exact routes such as `/api/git` or `/api/update` are
   not redirected by Go). A copy of Go's route table would be needed for the redirect.
