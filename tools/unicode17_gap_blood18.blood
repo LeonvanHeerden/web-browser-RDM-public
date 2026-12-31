@@ -1,0 +1,21 @@
+// Dumps Blood's answers of the tag normalizer's three predicates for every Unicode scalar value (surrogates
+// are not text). Used by tools/unicode17_gap.py, which compares them with the Unicode 17.0.0 answers of Go's
+// tag normalizer and writes the gap table (blood/tags_gap.blood). Run it with the Blood toolchain:
+//   blood run tools/unicode17_gap_blood18.blood > blood18.txt
+// Output: one line per scalar value, "code lower alnum space": the code point, the simple lower-case mapping
+// (std.text.lower_char), 1 when std.text.is_alphanumeric holds for that lower-cased character (else 0), and 1
+// when std.text.is_whitespace holds for the character (else 0). Written 2026-12-31 for Blood 0.0.28 (Unicode 18.0.0).
+fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let cp: u64 = 0
+    while cp <= 0x10FFFF {
+        if !(cp >= 0xD800 && cp <= 0xDFFF) {
+            let ch = std.text.Char(cp.to_u32())
+            let low = std.text.lower_char(ch)
+            let lu: u32 = low
+            let a: u8 = if std.text.is_alphanumeric(low) { 1 } else { 0 }
+            let s: u8 = if std.text.is_whitespace(ch) { 1 } else { 0 }
+            std.sys.Stdio.write_out(std.bytes.of_str("${cp} ${lu} ${a} ${s}\n"))?
+        }
+        cp = cp + 1
+    }
+}
