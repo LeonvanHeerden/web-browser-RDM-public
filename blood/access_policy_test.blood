@@ -1,0 +1,350 @@
+namespace wrm.access_policy
+
+// The tests of the pure JIT policy (access_policy.blood). Two parts:
+//   - the Go fixture testdata/access_policy_go.txt: every line is one call of a Go function of the JIT
+//     code (jit.go, jit_scope.go, roles.go) on generated inputs, written by a driver that ran the Go
+//     functions against a SQLite database (the team, user, folder and connection rows the functions read).
+//     The driver is not in the repository. The lines are: who_parts, rule_approvers, validate_who,
+//     policy_allows, who_allows, approver, tag_match, scope, rule (covers, appliesTo, bindsOthers),
+//     effective, normalize (normalizeAccessRuleInput), check_request (the inline checks of the request
+//     handler), and grant (answers, the scope and terms part). The last field of a line is Go's answer.
+//   - named cases ported from Go's JIT tests (TestV1454JitWhoParts, TestV1454JitStrictestRuleWins) and
+//     the pure behaviour the fixture does not state in words.
+// Invented names only: demo-*, team names Ops, Net Team, db-team.
+
+// ─── Fixture reading ─────────────────────────────────
+
+// The fields of a ";" list; an empty text is an empty list.
+priv fn list(s: str) -> Vec<str> {
+    if s == "" {
+        return Vec.new<str>()
+    }
+    s.split(";")
+}
+
+// "1" and "0" as Go's bool strings.
+priv fn b(x: bool) -> str {
+    if x {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+priv fn num(s: str) -> i64 fails { std.Malformed, std.Overflow } {
+    std.num.parse_i64(s)?
+}
+
+// An Option field: "-" is None.
+priv fn opt_num(s: str) -> Option<i64> fails { std.Malformed, std.Overflow } {
+    if s == "-" {
+        return .None
+    }
+    .Some(num(s)?)
+}
+
+priv fn opt_bool(s: str) -> Option<bool> {
+    if s == "-" {
+        return .None
+    }
+    .Some(s == "1")
+}
+
+priv fn mk_rule(id: i64, kind: str, value: str, owner: i64, approvers: str, max: i64, def: i64, req: bool, app: bool) -> AccessRule {
+    AccessRule { id: id, scope_kind: kind.clone(), scope_value: value.clone(), owner_id: owner, approvers: approvers.clone(), max_minutes: max, default_minutes: def, require_reason: req, applies_to_owner: app, created_by: 0, created_at: "" }
+}
+
+// "id|kind|value|owner|approvers|max|default|req|applies" (the driver's rule field).
+priv fn rule_of(s: str) -> AccessRule fails { std.Malformed, std.Overflow } {
+    let f = s.split("|")
+    mk_rule(num(f[0])?, f[1], f[2], num(f[3])?, f[4], num(f[5])?, num(f[6])?, f[7] == "1", f[8] == "1")
+}
+
+// "id|user|folder|tags|admin|cred|bmc" (the driver's connection field): the tags are joined by ",",
+// and folder "-" is none.
+priv fn conn_of(s: str) -> ConnMeta fails { std.Malformed, std.Overflow } {
+    let f = s.split("|")
+    let tags = Vec.new<str>()
+    if f[3] != "" {
+        tags = f[3].split(",")
+    }
+    ConnMeta { id: num(f[0])?, user_id: num(f[1])?, folder_id: opt_num(f[2])?, tags: tags, owner_admin: f[4] == "1", cred_owner: num(f[5])?, bmc_owner: num(f[6])? }
+}
+
+// "id|owner|parent" items joined by ";".
+priv fn folders_of(s: str) -> Vec<FolderNode> fails { std.Malformed, std.Overflow } {
+    let out = Vec.new<FolderNode>()
+    for item in list(s) {
+        let f = item.split("|")
+        out.push(FolderNode { id: num(f[0])?, owner: num(f[1])?, parent: num(f[2])? })
+    }
+    out
+}
+
+// The rule list of an effective line: "@"-joined rule fields, or empty.
+priv fn rules_of(s: str) -> Vec<AccessRule> fails { std.Malformed, std.Overflow } {
+    let out = Vec.new<AccessRule>()
+    if s == "" {
+        return out
+    }
+    for item in s.split("@") {
+        out.push(rule_of(item)?)
+    }
+    out
+}
+
+// "max/default/req" of a settings field.
+priv fn settings_of(s: str) -> RuleSettings fails { std.Malformed, std.Overflow } {
+    let f = s.split("/")
+    RuleSettings { max_minutes: num(f[0])?, default_minutes: num(f[1])?, require_reason: f[2] == "1" }
+}
+
+// "max|default|req|approvers|rule_id" as the answer of effective_terms.
+priv fn effective_text(e: Effective) -> str {
+    "${std.text.show(e.max_minutes)}|${std.text.show(e.default_minutes)}|${b(e.require_reason)}|${e.approvers}|${std.text.show(e.rule_id)}"
+}
+
+// The answer of one fixture line, in the fixture's own text. The last field of the line is Go's answer.
+priv fn answer(f: Vec<str>) -> str fails { std.Malformed, std.Overflow } {
+    let kind = f[0]
+    if kind == "who_parts" {
+        return std.text.join(who_parts(f[1]), ";")
+    }
+    if kind == "rule_approvers" {
+        return rule_approvers(mk_rule(0, "", "", 0, f[1], 0, 0, false, false))
+    }
+    if kind == "validate_who" {
+        return try { "ok:${validate_who_value(f[1], list(f[2]))?}" } catch { e => "err:${e.msg}" }
+    }
+    if kind == "policy_allows" {
+        return b(policy_allows(f[1], list(f[2]), f[3]))
+    }
+    if kind == "who_allows" {
+        return b(who_allows(f[1], list(f[2]), f[3]))
+    }
+    if kind == "approver" {
+        let requester = if f[3] == "1" { 1 } else { 2 }
+        return b(approver_allowed(1, requester, f[1], list(f[2]), f[4]))
+    }
+    if kind == "tag_match" {
+        return b(tag_match(list(f[1]), f[2]))
+    }
+    if kind == "scope" {
+        return b(in_scope(folders_of(f[4])?, f[1], f[2], conn_of(f[3])?))
+    }
+    if kind == "rule" {
+        let r = rule_of(f[1])?
+        let user = num(f[2])?
+        let c = conn_of(f[3])?
+        let m = conn_of(f[4])?
+        let cov = covers(folders_of(f[5])?, r, c)
+        let app = applies_to(folders_of(f[5])?, user, r, c)
+        return "${b(cov)}/${b(app)}/${b(binds_others(user, r, c, m))}"
+    }
+    if kind == "effective" {
+        return effective_text(effective_terms(rules_of(f[1])?, settings_of(f[2])?))
+    }
+    if kind == "normalize" {
+        let input = RuleInput { id: 0, scope_kind: f[1].clone(), scope_value: f[2].clone(), owner_id: opt_num(f[3])?, approvers: f[4].clone(), max_minutes: opt_num(f[5])?, default_minutes: opt_num(f[6])?, require_reason: opt_bool(f[7]), applies_to_owner: opt_bool(f[8]) }
+        let refs = f[12].split("/")
+        let rr = RuleRefs { scope_exists: refs[0] == "1", owner_exists: refs[1] == "1" }
+        let actor = num(f[11])?
+        let settings = settings_of(f[9])?
+        return try {
+            let r = rule_from_input(input, actor, "2026-01-02T03:04:05Z", settings, list(f[10]), rr)?
+            "ok:${std.text.show(r.id)}|${r.scope_kind}|${r.scope_value}|${std.text.show(r.owner_id)}|${r.approvers}|${std.text.show(r.max_minutes)}|${std.text.show(r.default_minutes)}|${b(r.require_reason)}|${b(r.applies_to_owner)}|${std.text.show(r.created_by)}"
+        } catch { e => "err:${e.msg}" }
+    }
+    if kind == "check_request" {
+        let f2 = f[1].split("|")
+        let eff = Effective { max_minutes: num(f2[0])?, default_minutes: num(f2[1])?, require_reason: f2[2] == "1", approvers: f2[3].clone(), rule_id: num(f2[4])? }
+        let mins = opt_num(f[2])?
+        return try { "ok:${std.text.show(check_request(eff, mins, f[3])?)}" } catch { e => "err:${e.msg}" }
+    }
+    if kind == "grant" {
+        let g = GrantTerms { scope_kind: f[1].clone(), scope_value: f[2].clone(), minutes: num(f[3])?, reason: f[4].clone(), approvers: f[5].clone(), decider_role: if f[6] == "-" { "" } else { f[6].clone() }, decider_teams: list(f[7]) }
+        return b(grant_answers(folders_of(f[10])?, g, rule_of(f[8])?, conn_of(f[9])?))
+    }
+    "unknown kind ${kind}"
+}
+
+test "the Go fixture (testdata/access_policy_go.txt): every line gives Go's answer" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("testdata/access_policy_go.txt")?
+        let lines = text.lines()
+        let n: u64 = 0
+        let i: u64 = 0
+        while i < lines.len() {
+            let f: Vec<str> = lines[i].split("\t")
+            assert answer(f)? == f[f.len() - 1u64]
+            n = n + 1u64
+            i = i + 1u64
+        }
+        assert n == 5133u64
+    }
+}
+
+// ─── Named cases (Go's JIT tests and the pure rules) ─
+
+// TestV1454JitWhoParts (v1454_jit_test.go): the parts of a who-value, and the joined text.
+test "who: the parts of a request's who-value, a team name with a plus sign included" {
+    let cases = [("operators", 1u64), ("admins + operators", 2u64), ("teams:a + b", 1u64), ("teams:a + b + teams:c,d", 2u64), ("", 1u64)]
+    for c in cases {
+        let got = who_parts(c.0)
+        assert got.len() == c.1
+        assert std.text.join(got, " + ") == c.0
+    }
+}
+
+// TestV1454JitStrictestRuleWins (v1454_jit_test.go): a tag rule (480, 60, reason) and a connection rule
+// (30, 15, no reason, administrators). The request has the shortest maximum and default, a reason, both
+// approvers, and the rule of the first id.
+test "effective: the strictest rule wins, the approvers of every rule, the first rule's id" {
+    let rules = rules_of("1|tag|zone:j54weak|0|operators|480|60|1|1@2|connection|7|0|admins|30|15|0|1")?
+    let e = effective_terms(rules, RuleSettings { max_minutes: 480, default_minutes: 60, require_reason: false })
+    assert e.max_minutes == 30
+    assert e.default_minutes == 15
+    assert e.require_reason
+    assert e.approvers == "operators + admins"
+    assert e.rule_id == 1
+}
+
+test "effective: no rule gives the settings and operators; the default is kept within the maximum" {
+    let e = effective_terms(Vec.new<AccessRule>(), RuleSettings { max_minutes: 0, default_minutes: 0, require_reason: true })
+    assert e.max_minutes == 480
+    assert e.default_minutes == 60
+    assert e.require_reason
+    assert e.approvers == "operators"
+    assert e.rule_id == 0
+    let rules = rules_of("5|folder|3|0||20|90|0|1")?
+    let f = effective_terms(rules, RuleSettings { max_minutes: 480, default_minutes: 60, require_reason: false })
+    assert f.max_minutes == 20
+    assert f.default_minutes == 20
+    assert f.approvers == "operators"
+    assert !f.require_reason
+}
+
+// apiAccessCreateRequest (jit.go): the default when no minutes are given, the maximum, the reason.
+test "a request: the default minutes, the maximum, and a reason when the rules want one" {
+    let e = Effective { max_minutes: 30, default_minutes: 15, require_reason: true, approvers: "operators", rule_id: 1 }
+    assert check_request(e, .None, "why")? == 15
+    assert check_request(e, .Some(20), "why")? == 20
+    let over = try { check_request(e, .Some(60), "why")? } catch { err => if err.msg == "This request allows between 1 and 30 minutes" { -1 } else { -2 } }
+    assert over == -1
+    let no_reason = try { check_request(e, .None, "   ")? } catch { err => if err.msg == "Write why you need access (a reason is required)" { -1 } else { -2 } }
+    assert no_reason == -1
+}
+
+// normalizeAccessRuleInput: an id scope, a folder, a tag written with a space, and the flags from the
+// settings when absent.
+test "rule validation: a connection id that exists, a folder, and a tag in its normal form" {
+    let s = RuleSettings { max_minutes: 480, default_minutes: 60, require_reason: true }
+    let input = RuleInput { id: 0, scope_kind: "connection", scope_value: " 7 ", owner_id: .None, approvers: "", max_minutes: .None, default_minutes: .None, require_reason: .None, applies_to_owner: .None }
+    let r = rule_from_input(input, 1, "2026-01-02T03:04:05Z", s, Vec.new<str>(), RuleRefs { scope_exists: true, owner_exists: false })?
+    assert r.scope_kind == "connection"
+    assert r.scope_value == "7"
+    assert r.approvers == "operators"
+    assert r.max_minutes == 480
+    assert r.default_minutes == 60
+    assert r.require_reason
+    assert r.applies_to_owner
+    assert r.created_by == 1
+    let tag = RuleInput { id: 0, scope_kind: " TAG ", scope_value: "Env : Prod", owner_id: .None, approvers: "admins", max_minutes: .Some(30), default_minutes: .Some(30), require_reason: .Some(false), applies_to_owner: .Some(false) }
+    let t = rule_from_input(tag, 1, "2026-01-02T03:04:05Z", s, Vec.new<str>(), RuleRefs { scope_exists: false, owner_exists: false })?
+    assert t.scope_kind == "tag"
+    assert t.scope_value == "env:prod"
+    assert t.approvers == "admins"
+    assert !t.require_reason
+    assert !t.applies_to_owner
+}
+
+test "rule validation: a connection that does not exist, and a default longer than the maximum, are refused" {
+    let s = RuleSettings { max_minutes: 480, default_minutes: 60, require_reason: true }
+    let missing = RuleInput { id: 0, scope_kind: "connection", scope_value: "7", owner_id: .None, approvers: "", max_minutes: .None, default_minutes: .None, require_reason: .None, applies_to_owner: .None }
+    let msg = try {
+        let _ = rule_from_input(missing, 1, "t", s, Vec.new<str>(), RuleRefs { scope_exists: false, owner_exists: false })?
+        "none"
+    } catch { e => e.msg }
+    assert msg == "connection 7 does not exist"
+    let long = RuleInput { id: 0, scope_kind: "folder", scope_value: "3", owner_id: .None, approvers: "", max_minutes: .Some(30), default_minutes: .Some(45), require_reason: .None, applies_to_owner: .None }
+    let msg2 = try {
+        let _ = rule_from_input(long, 1, "t", s, Vec.new<str>(), RuleRefs { scope_exists: true, owner_exists: false })?
+        "none"
+    } catch { e => e.msg }
+    assert msg2 == "default_minutes (45) cannot be longer than max_minutes (30)"
+}
+
+// A tag scope holds one tag: the list is split at ",", ";" and "|" (normalizeTags), so two tags are refused.
+test "rule validation: a tag scope with two tags is refused, as Go's normalizeTags counts them" {
+    let s = RuleSettings { max_minutes: 480, default_minutes: 60, require_reason: true }
+    let two = RuleInput { id: 0, scope_kind: "tag", scope_value: "env:prod;zone:x", owner_id: .None, approvers: "", max_minutes: .None, default_minutes: .None, require_reason: .None, applies_to_owner: .None }
+    let msg = try {
+        let _ = rule_from_input(two, 1, "t", s, Vec.new<str>(), RuleRefs { scope_exists: false, owner_exists: false })?
+        "none"
+    } catch { e => e.msg }
+    assert msg == "use one tag such as env:prod"
+}
+
+// validateWhoValue (roles.go): a team named in another case is kept once, with the stored spelling.
+test "who-values: the stored team name is returned, a repeat in another case is kept once" {
+    let v = validate_who_value("teams:ops,OPS, net team", list("Ops;Net Team"))?
+    assert v == "teams:Ops,Net Team"
+    assert validate_who_value("OPERATORS", Vec.new<str>())? == "operators"
+    let msg = try {
+        let _ = validate_who_value("teams:nobody", list("Ops"))?
+        "none"
+    } catch { e => e.msg }
+    assert msg == "unknown team \"nobody\""
+}
+
+// Auditors use no feature (policyAllows); an administrator passes any team; a member passes its team.
+test "policies: auditors use nothing, administrators pass a team, a member passes the team it is in" {
+    assert !policy_allows("auditor", list("Ops"), "all")
+    assert !policy_allows("", Vec.new<str>(), "all")
+    assert policy_allows("admin", Vec.new<str>(), "teams:zzz")
+    assert policy_allows("user", list("Ops"), "teams:zzz,ops")
+    assert !policy_allows("user", list("Ops"), "teams:zzz")
+    assert policy_allows("operator", Vec.new<str>(), "operators")
+    assert !policy_allows("user", Vec.new<str>(), "operators")
+}
+
+// approver_allowed (jit.go, jitApproverAllowed): nobody approves their own request; an empty who-value
+// is administrators; an auditor never approves.
+test "approver: nobody decides their own request, an empty who-value is for administrators, auditors never" {
+    assert !approver_allowed(1, 1, "admin", Vec.new<str>(), "operators")
+    assert approver_allowed(1, 2, "admin", Vec.new<str>(), "")
+    assert !approver_allowed(1, 2, "operator", Vec.new<str>(), "")
+    assert approver_allowed(1, 2, "operator", list("Ops"), "operators + teams:Ops")
+    assert !approver_allowed(1, 2, "operator", Vec.new<str>(), "operators + teams:Ops")
+    assert !approver_allowed(1, 2, "auditor", Vec.new<str>(), "all")
+}
+
+// The scope match (jit_scope.go): a folder covers its subfolders of the same owner; a folder of another
+// owner ends the walk; a cycle ends after its steps.
+test "scope: a folder holds its subfolders of the same owner, a foreign parent ends the walk, a cycle stops" {
+    let folders = folders_of("1|1|0;2|1|1;3|2|2;5|1|5")?
+    let in_two = ConnMeta { id: 10, user_id: 1, folder_id: .Some(2), tags: Vec.new<str>(), owner_admin: false, cred_owner: 0, bmc_owner: 0 }
+    assert in_scope(folders, "folder", "1", in_two)
+    assert in_scope(folders, "folder", "2", in_two)
+    assert !in_scope(folders, "folder", "3", in_two)
+    let foreign = ConnMeta { id: 11, user_id: 2, folder_id: .Some(3), tags: Vec.new<str>(), owner_admin: false, cred_owner: 0, bmc_owner: 0 }
+    assert !in_scope(folders, "folder", "1", foreign)
+    let cyc = ConnMeta { id: 12, user_id: 1, folder_id: .Some(5), tags: Vec.new<str>(), owner_admin: false, cred_owner: 0, bmc_owner: 0 }
+    assert !in_scope(folders, "folder", "9", cyc)
+}
+
+// jitTagMatch: without case and without the spaces around the value; an empty value matches nothing.
+test "tags: a tag matches without case and surrounding spaces; an empty value matches nothing" {
+    assert tag_match(list("env:prod;zone:x"), " ENV:PROD ")
+    assert !tag_match(list("env:prod"), "")
+    assert !tag_match(list("env:prod"), "   ")
+    assert !tag_match(Vec.new<str>(), "env:prod")
+}
+
+// The scope of a connection names the connection by its id (a plus sign and a space are read; a word is not).
+test "scope: a connection scope names the connection by id" {
+    let c = ConnMeta { id: 7, user_id: 1, folder_id: .None, tags: Vec.new<str>(), owner_admin: false, cred_owner: 0, bmc_owner: 0 }
+    assert in_scope(Vec.new<FolderNode>(), "connection", " +7 ", c)
+    assert !in_scope(Vec.new<FolderNode>(), "connection", "seven", c)
+    assert !in_scope(Vec.new<FolderNode>(), "connection", "0", c)
+}

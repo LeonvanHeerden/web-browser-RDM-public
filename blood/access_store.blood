@@ -1,0 +1,83 @@
+namespace wrm.access_store
+
+// The tables of just-in-time access (JIT): access_rules and access_requests, as Go's initJITSchema
+// (jit.go, the CREATE statements and the index list) creates them. Slice 1 of the JIT port: the tables
+// exist, nothing reads or writes them yet (the pure policy is access_policy.blood).
+//
+// Additive only, as the repository's rule is: CREATE TABLE IF NOT EXISTS, the ALTER for the target
+// column (a column that exists is refused as "duplicate column" and skipped, as known_hosts.blood
+// does), and CREATE INDEX IF NOT EXISTS. A database that Go wrote is accepted unchanged, and so is one
+// this build wrote (the shape test and the cross-binary check in blood/PORTING.md).
+//
+// Not ported: Go's ensureTable also sets a table aside and recreates it when a column it lists is
+// missing or an unknown required column is there (jit.go calls it through main.go's ensureTable). A
+// table this build or Go created never needs that, so it is not written here. Go logs a failed index
+// and goes on; this build refuses the start instead (the statements are fixed and cannot fail on a
+// database Go could open).
+
+// access_rules as Go's CREATE writes it (jit.go initJITSchema).
+priv const RULES_CREATE: str = "CREATE TABLE IF NOT EXISTS access_rules (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		scope_kind TEXT NOT NULL DEFAULT 'connection',
+		scope_value TEXT NOT NULL DEFAULT '',
+		owner_id INTEGER NOT NULL DEFAULT 0,
+		approvers TEXT NOT NULL DEFAULT '',
+		max_minutes INTEGER NOT NULL DEFAULT 480,
+		default_minutes INTEGER NOT NULL DEFAULT 60,
+		require_reason INTEGER NOT NULL DEFAULT 1,
+		applies_to_owner INTEGER NOT NULL DEFAULT 1,
+		created_by INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT NOT NULL DEFAULT '')"
+
+// access_requests as Go's CREATE writes it. The target column comes from the ALTER below (v14.54.0).
+priv const REQUESTS_CREATE: str = "CREATE TABLE IF NOT EXISTS access_requests (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id INTEGER NOT NULL,
+		conn_id INTEGER DEFAULT NULL,
+		scope_kind TEXT NOT NULL DEFAULT 'connection',
+		scope_value TEXT NOT NULL DEFAULT '',
+		reason TEXT NOT NULL DEFAULT '',
+		ticket TEXT NOT NULL DEFAULT '',
+		minutes INTEGER NOT NULL DEFAULT 60,
+		status TEXT NOT NULL DEFAULT 'pending',
+		requested_at TEXT NOT NULL DEFAULT '',
+		decided_by INTEGER DEFAULT NULL,
+		decided_at TEXT NOT NULL DEFAULT '',
+		decision_note TEXT NOT NULL DEFAULT '',
+		starts_at TEXT NOT NULL DEFAULT '',
+		expires_at TEXT NOT NULL DEFAULT '',
+		revoked_by INTEGER DEFAULT NULL,
+		revoked_at TEXT NOT NULL DEFAULT '',
+		rule_id INTEGER DEFAULT NULL,
+		approvers TEXT NOT NULL DEFAULT '',
+		max_minutes INTEGER NOT NULL DEFAULT 0,
+		used_at TEXT NOT NULL DEFAULT '',
+		expiring_notified INTEGER NOT NULL DEFAULT 0)"
+
+// jit.go: db.Exec(`ALTER TABLE access_requests ADD COLUMN target ...`) (v14.54.0).
+priv const REQUESTS_TARGET_ALTER: str = "ALTER TABLE access_requests ADD COLUMN target TEXT NOT NULL DEFAULT ''"
+
+// jit.go: the three indexes, in Go's order.
+priv const INDEX_REQUESTS_USER: str = "CREATE INDEX IF NOT EXISTS ix_access_req_user_status_exp ON access_requests(user_id, status, expires_at)"
+priv const INDEX_REQUESTS_CONN: str = "CREATE INDEX IF NOT EXISTS ix_access_req_conn ON access_requests(conn_id, status)"
+priv const INDEX_RULES_SCOPE: str = "CREATE INDEX IF NOT EXISTS ix_access_rules_scope ON access_rules(scope_kind, scope_value)"
+
+// Creates both tables, the target column and the indexes. Idempotent: a repeated call on a current
+// database changes nothing, and a table from Go's statements keeps its rows.
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(RULES_CREATE)?
+    sql.exec_script(REQUESTS_CREATE)?
+    alter(REQUESTS_TARGET_ALTER)?
+    sql.exec_script(INDEX_REQUESTS_USER)?
+    sql.exec_script(INDEX_REQUESTS_CONN)?
+    sql.exec_script(INDEX_RULES_SCOPE)?
+}
+
+// One additive ALTER. The statement is a fixed literal from this file. A column that already exists is
+// refused as Syntax ("duplicate column"), the no-op case; anything else propagates.
+priv fn alter(stmt: str) needs { sql.Db } fails { sql.Error } {
+    let _ = try { sql"${sql.frag(stmt)}".exec()? } catch {
+        sql.Error.Syntax { .. } => 0i64,
+        _ => ?
+    }
+}
