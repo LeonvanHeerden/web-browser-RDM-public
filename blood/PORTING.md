@@ -1246,9 +1246,8 @@ as of 2026-12-30.
   (live_access.go:321): every live terminal, desktop, tunnel, AI session, transfer or app whose
   share access no longer passes `shareRefuses` (live_access.go:206; it checks the share, the role and
   `shareHasConnection`, shares.go:571, which walks the folder subtree) ends with that refusal's text.
-  It writes no audit entry of its own. Blocked in this build by: (1) the folders module: the folder
-  update, reorder and delete routes are not ported (`CONN_FOLDER_NOT_PORTED` refuses a folder change
-  on a connection), so no Blood route can trigger it; (2) the live-access model (terminals, tunnels,
+  It writes no audit entry of its own. Blocked in this build by: (1) the folder routes, blocked (the
+  next item), so no Blood route can trigger it; (2) the live-access model (terminals, tunnels,
   AI, transfers, apps), which is not ported, so `endHere` has nothing to end; (3) the room model,
   which lands with P5. The share walk exists (`shared_folder_ids`, shares.blood), but it only
   counts. Port it with the folders routes, after (2) and (3), with a route test per trigger.
@@ -1259,6 +1258,37 @@ as of 2026-12-30.
   Closed when the port drops them as Go does (the owner decides on the change of the 400 answer). The
   refusals do not match Go's, so the item stays. Go-stored tag bookmarks are shown and matched
   case-insensitively.
+- **Folder routes (list, create, update, reorder, delete): not ported, blocked.** The folders
+  module does not exist. Blood's `folders` table is Go's base only (`id`, `name`, `user_id`:
+  `connections.blood`, FOLDERS_BASE), plus `parent_id` (`shares.blood`). Go's migrations
+  (main.go:1967-1972) also add `sort_order`, `jump_conn_id`, `proxy_id` and `auto_sort`, and
+  `initVisualLabels` (main.go:2032) creates `visual_labels`. Blood has no `visual_labels` and no
+  `proxies`, and no `/api/folders` route. Each route still needs something not ported:
+  - `GET /api/folders` (`loadFolders`, helpers.go:719): the five columns, the `visual_labels` join
+    (colour, icon), the proxy name (`proxies`), and the path walk.
+  - `POST /api/folders` (main.go:3022): the same columns; `validateVisualLabel`; the proxy checks of
+    `validateFolderDefaults` (helpers.go:751: "proxy not found", a WRM tunnel proxy with a jump host,
+    a password-shared proxy); `autoSortFolders` (folder_sort.go:110, the `auto_sort` levels); the
+    `visual_labels` write; the `folder.created` audit entry. Proxies and labels are not ported.
+  - `PUT /api/folders/{id}` (`updateFolder`, helpers.go:794): the proxy checks; `validateRoutesOf`
+    (helpers.go:188, which reads proxies); `jitGuarded` (JIT: not ported); the password step-up for a
+    moved saved secret (`movedPasswords`, `confirmSavedSecretMove`, secret_moves.go: not ported);
+    `restartTunnels` and `statusMon.poke` (tunnels and the status monitor: not ported);
+    `revalidateFolderShares` (blocked, above).
+  - `POST /api/folders/reorder` (folders.go:301): `jitGuarded`, `autoSortFolders`,
+    `revalidateFolderShares` (blocked, above), and the list it returns (`loadFolders`).
+  - `DELETE /api/folders/{id}` (main.go:3108): `jitGuarded`; `endConnections` (live terminals and
+    tunnels: not ported); `revalidateFolderShares` (blocked, above). Its storage part
+    (`deleteFolderTree`, folders.go:116) is a subtree walk with the connection cascade; the walk
+    and the cascade are not written yet.
+  - `folder_sort.go:27` (`/api/folders/sort`) is not ported either (it uses `auto_sort`).
+
+  Until these land, `CONN_FOLDER_NOT_PORTED` keeps refusing a folder change on a connection.
+  Revalidation of folder shares changes no stored share row: `revalidateShareHere`
+  (cluster_orders.go) re-checks the open room (`revalidateRoom`, collab.go:980, in memory) and ends
+  the live sessions that no longer pass (`endHere`, live_access.go:321). So once the folder routes
+  exist, the only missing effect is the live-session and room part, which is blocked by (2) and (3)
+  above.
 - **First-run choices refused until P5.** Allowlist and proxy access, the Business
   and Enterprise levels, and self-signed HTTPS (which needs TLS).
 - **TLS and HTTPS enforcement.** `require_https` and `hsts`. `pkg/tls` is unaudited.
