@@ -17,6 +17,7 @@ pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?
     wrm.known_hosts.ensure_schema()?
     wrm.snippets.ensure_schema()?
+    wrm.siem_jsonl.ensure_schema()?
 }
 
 // load_all mirrors the settingsStore warm-up: every stored key and value.

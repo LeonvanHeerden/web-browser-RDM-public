@@ -1,0 +1,781 @@
+namespace wrm.siem_jsonl
+
+// Blood port of the local SIEM file destination (remote-manager/siem.go, kind "jsonl"; slice S3 of
+// blood/PORTING.md, Alert and SIEM hooks).
+//
+// Every stored audit entry is written, as one JSON line, to each enabled jsonl destination after
+// its cursor (Go's siemDeliver and siemSendFile). A line is Go's siemEvent document as json.Marshal
+// writes it: keys sorted at every level, Go's string escapes, a float64 for each number. The file
+// is created 0600, a symbolic link is refused, and the file is rotated beyond FILE_MAX bytes,
+// keeping FILE_KEEP old files (Go: 100 MB, three files). A destination's cursor advances only after
+// its lines are written. A failed write leaves the cursor where it was, is recorded in the
+// destination's row (failed, last_error) and is tried again after the next stored entry. The audit
+// write itself never fails because of the export.
+//
+// Boundary, by the owner's decision (1) in blood/PORTING.md: only this kind is written. Every other
+// kind (syslog, splunk, elastic, sentinel, http) sends the entries off this machine. create refuses
+// them, and the export reads only rows of kind jsonl, so a row of another kind is never written to.
+//
+// Not the same as Go:
+//  - No backoff. Go waits 10 s to 5 min between the tries of a failing destination (in memory);
+//    here the next stored entry is the next try.
+//  - No lock around the pass. It runs on the request that stored the entry. Two requests that store
+//    at the same time could both export the same lines; this must be checked before requests run on
+//    worker threads (blood/PORTING.md). Go's siemRunMu is not ported.
+//  - The observer's version is this build's name, not Go's AppVersion. A path that ends in a slash is
+//    refused (Go cleans the path first and accepts it).
+//  - A failed write is logged to the program log as well as recorded (Go only records it).
+//  - Identity lookups are not cached (Go caches them for a minute).
+//
+// The decisions and the line are pure (line, details_json, number_text, outcome_of, wants). The file
+// writer and the pass take the host services as needs; the tests run them on std.sys.MemFs.
+
+// The numbers of siem.go: siemFileMax (100 MB) and siemFileKeep. The batch and the pass limits are
+// siemBatch and the 20 batches of one round; siemMaxDest is the most destinations.
+pub const FILE_MAX: u64 = 104857600
+pub const FILE_KEEP: u64 = 3
+pub const BATCH: i64 = 200
+pub const MAX_BATCHES: i64 = 20
+pub const MAX_DEST: i64 = 20
+pub const PRODUCT: str = "WRM PRO"
+pub const OBSERVER_VERSION: str = "wrm-blood 0.2.0 (Blood port of WRM PRO)"
+const KIND_JSONL: str = "jsonl"
+const REFUSED_KIND_NOTE: str = "sends the audit entries off this machine, and this build does not do that yet: only jsonl (a file on this host) is allowed. Off-machine kinds wait for the owner's decision on external channels (blood/PORTING.md, Alert and SIEM hooks)."
+
+// The table of siem.go's siem_destinations (main.go initDB: the same columns and defaults). The jsonl
+// kind uses id, name, kind, url (the file), config (the actions), enabled and the cursor columns; the
+// others are the columns Go keeps for every kind.
+const DDL: str = "CREATE TABLE IF NOT EXISTS siem_destinations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, kind TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', config TEXT NOT NULL DEFAULT '{}', secret TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, cursor INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, last_ok_at TEXT NOT NULL DEFAULT '', last_error TEXT NOT NULL DEFAULT '', last_error_at TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL DEFAULT '')"
+
+// Why a destination or a write is refused or fails. Refused carries the text the administrator
+// reads; Write names the file that could not be written.
+pub enum SiemError {
+    Refused { reason: str },
+    Write { path: str },
+}
+
+// The user an entry is about (siemEvent's user map). has_id is false for an entry with no user; then
+// the id, roles, email and directory are not in the line. directory is a JSON object, or "".
+pub struct SiemUser {
+    has_id: bool,
+    id: i64,
+    roles: str,
+    email: str,
+    directory: str,
+}
+
+// One destination as the pass reads it: id, name, the file, the config JSON and the cursor.
+@derive(sql.Row)
+pub struct Dest {
+    id: i64,
+    name: str,
+    url: str,
+    config: str,
+    cursor: i64,
+}
+
+@derive(sql.Row)
+pub struct OidcIdentity {
+    provider: str,
+    subject: str,
+    email: str,
+}
+
+@derive(sql.Row)
+pub struct LdapIdentity {
+    directory: str,
+    dn: str,
+    subject: str,
+}
+
+// ─── Pure decisions ──────────────────────────────────
+
+// siemOutcome: the failures are the actions that end in _failed, _refused or _denied, or .denied,
+// and access.deny; the rest are successes.
+pub fn outcome_of(action: str) -> str {
+    if action.ends_with("_failed") || action.ends_with("_refused") || action.ends_with("_denied") || action.ends_with(".denied") || action == "access.deny" {
+        "failure"
+    } else {
+        "success"
+    }
+}
+
+// The kind of the event: an alert for security.alert, an event for the rest.
+pub fn kind_of(action: str) -> str {
+    if action == "security.alert" { "alert" } else { "event" }
+}
+
+// The category: the part of the action before its first dot (strings.SplitN(action, ".", 2)[0]).
+pub fn category_of(action: str) -> str {
+    let n = action.len()
+    let i: u64 = 0
+    while i < n {
+        if action.byte(i) == 46u8 {
+            return action[0..i].clone()
+        }
+        i += 1
+    }
+    action.clone()
+}
+
+// wants (siemDestination.wants): every entry when there are no prefixes; otherwise the action must
+// start with one of them. An empty prefix matches nothing.
+pub fn wants(prefixes: Vec<str>, action: str) -> bool {
+    if prefixes.len() == 0 {
+        return true
+    }
+    for p in prefixes {
+        if p.len() > 0 && action.starts_with(p) {
+            return true
+        }
+    }
+    false
+}
+
+// A JSON string as json.Marshal writes it: the shared writer of the audit chain (wrm.audit).
+priv fn str_json(s: str) -> str {
+    wrm.audit.json_str(s)
+}
+
+// The members joined with commas.
+priv fn join(parts: [str]) -> str {
+    let out = ""
+    let first = true
+    for p in parts {
+        if first {
+            out.push(p)
+            first = false
+        } else {
+            out.push(",")
+            out.push(p)
+        }
+    }
+    out
+}
+
+// An object from its members, each already written as "key":value, in the order given.
+priv fn obj(members: [str]) -> str {
+    "{${join(members)}}"
+}
+
+// The bytes of a key, compared as Go compares strings (byte by byte).
+priv fn key_less(a: str, b: str) -> bool {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        if a.byte(i) != b.byte(i) {
+            return a.byte(i) < b.byte(i)
+        }
+    }
+    a.len() < b.len()
+}
+
+// A number that does not fit a float64: Go's decoder refuses the whole detail then, and the detail is
+// kept as {"text": ...} (details_json).
+@derive(Copy, Eq) pub enum NumberError {
+    Range,
+}
+
+// A JSON number as Go's json.Marshal writes the float64 it reads (encoding/json floatEncoder): the
+// shortest decimal that reads back the same value, in the 'f' form from 1e-6 up to 1e21, and in the
+// 'e' form beyond (1e+21, 1e-7). A number outside the float64 range fails with NumberError.Range.
+pub fn number_text(text: str) -> str fails { NumberError } {
+    let f = try { std.num.parse_f64(text)? } catch { _ => fail NumberError.Range }
+    let shortest = ""
+    std.text.push_f64_shortest(mut shortest, f)
+    if shortest.contains("inf") || shortest.contains("NaN") {
+        fail NumberError.Range
+    }
+    go_float(shortest)
+}
+
+// The exponent of a number text after its e: an optional sign and the digits.
+priv fn exponent_of(t: str) -> i64 {
+    let neg = t.starts_with("-")
+    let start: u64 = if neg || t.starts_with("+") { 1u64 } else { 0u64 }
+    let v: i64 = 0
+    for i in start..t.len() {
+        v = v * 10i64 + t.byte(i).to_i64() - 48i64
+    }
+    if neg { 0i64 - v } else { v }
+}
+
+priv fn zeros(k: i64) -> str {
+    let out = ""
+    let i: i64 = 0
+    while i < k {
+        out.push("0")
+        i += 1
+    }
+    out
+}
+
+// Go's float64 text for the shortest decimal s (as std.text.push_f64_shortest writes it, with a dot
+// or an exponent): the digits, the point, and Go's form. Zeros at either end are not digits: -0 is
+// "-0", 1000 is "1000".
+priv fn go_float(s: str) -> str {
+    let neg = s.starts_with("-")
+    let sign = if neg { "-" } else { "" }
+    let digits = Vec.new<u8>()
+    let point: i64 = -1
+    let exp: i64 = 0
+    let i: u64 = if neg { 1u64 } else { 0u64 }
+    let n = s.len()
+    while i < n {
+        let c = s.byte(i)
+        if c == 46u8 {
+            point = digits.len().to_i64()
+        } else if c == 101u8 || c == 69u8 {
+            exp = exponent_of(s[i + 1..n].clone())
+            i = n
+        } else {
+            digits.push(c)
+        }
+        i += 1
+    }
+    if point < 0i64 {
+        point = digits.len().to_i64()
+    }
+    let lo: u64 = 0
+    while lo < digits.len() && digits[lo] == 48u8 {
+        lo += 1
+    }
+    let hi: u64 = digits.len()
+    while hi > lo && digits[hi - 1] == 48u8 {
+        hi -= 1
+    }
+    if hi == lo {
+        return "${sign}0"
+    }
+    let m = Vec.new<u8>()
+    for k in lo..hi {
+        m.push(digits[k])
+    }
+    let ms = std.text.from_utf8_lossy(m.view_of())
+    // p: the digits before the point, counted from the first significant digit.
+    let p = point + exp - lo.to_i64()
+    let e10 = p - 1i64
+    if e10 < -6i64 || e10 >= 21i64 {
+        let mant = if ms.len() > 1 { "${ms[0..1]}.${ms[1..ms.len()]}" } else { ms.clone() }
+        let esign = if e10 < 0i64 { "-" } else { "+" }
+        let ea = if e10 < 0i64 { 0i64 - e10 } else { e10 }
+        "${sign}${mant}e${esign}${std.text.show(ea)}"
+    } else if p <= 0i64 {
+        "${sign}0.${zeros(0i64 - p)}${ms}"
+    } else if p >= ms.len().to_i64() {
+        "${sign}${ms}${zeros(p - ms.len().to_i64())}"
+    } else {
+        "${sign}${ms[0..p.to_u64()]}.${ms[p.to_u64()..ms.len()]}"
+    }
+}
+
+// encode_value: a parsed JSON value as Go's json.Marshal writes the interface{} it decodes to.
+priv fn encode_value(v: std.json.Value) -> str fails { NumberError } {
+    match v {
+        std.json.Value.Null => "null",
+        std.json.Value.Bool { value } => if value { "true" } else { "false" },
+        std.json.Value.Number { value } => number_text(value.text)?,
+        std.json.Value.Str { value } => str_json(value),
+        std.json.Value.List { items } => {
+            let parts = Vec.new<str>()
+            for i in 0..items.len() {
+                parts.push(encode_value(items[i].clone())?)
+            }
+            "[${join(parts.view_of())}]"
+        }
+        std.json.Value.Object { keys, values } => object_json(keys, values)?,
+    }
+}
+
+// An object with its keys sorted. A key that appears twice keeps its last value, as Go's map does.
+priv fn object_json(keys: buf<str>, values: buf<std.json.Value>) -> str fails { NumberError } {
+    let n = keys.len()
+    let order = Vec.new<u64>()
+    for i in 0..n {
+        let last = true
+        for j in (i + 1)..n {
+            if keys[j] == keys[i] {
+                last = false
+            }
+        }
+        if last {
+            order.push(i)
+        }
+    }
+    // Insertion sort by key bytes (an audit detail is at most 4000 bytes, so the objects are small).
+    let k = order.len()
+    for a in 1..k {
+        let b = a
+        while b > 0 && key_less(keys[order[b]], keys[order[b - 1]]) {
+            order.swap(b, b - 1)
+            b -= 1
+        }
+    }
+    let members = Vec.new<str>()
+    for idx in order {
+        let v = encode_value(values[idx].clone())?
+        members.push("${str_json(keys[idx].clone())}:${v}")
+    }
+    obj(members.view_of())
+}
+
+// The details of an entry as siemEvent reads them: the JSON value written back with sorted keys, or
+// {"text": ...} when the text is not JSON (Elasticsearch needs an object there, so it is never a string).
+pub fn details_json(details: str) -> str {
+    let parsed = try { std.json.Value.parse(details)? } catch {
+        std.json.Bad { .. } => return obj(["\"text\":${str_json(details)}"])
+    }
+    try { encode_value(parsed)? } catch {
+        NumberError.Range => obj(["\"text\":${str_json(details)}"])
+    }
+}
+
+// The actions a destination takes from its config (siemConfig.Actions): none is every entry. A config
+// that is not JSON takes every entry, as Go's zero config does, and the program log says so.
+priv fn actions_of(config: str) -> Vec<str> needs { std.sys.Stdio } {
+    let out = Vec.new<str>()
+    let root = try { std.json.Value.parse(config)? } catch {
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("SIEM export: a destination's config is not JSON; it takes every entry")
+            return out
+        }
+    }
+    match root {
+        std.json.Value.Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == "actions" {
+                    match values[i].clone() {
+                        std.json.Value.List { items } => {
+                            for j in 0..items.len() {
+                                match items[j].clone() {
+                                    std.json.Value.Str { value } => out.push(value.clone()),
+                                    _ => std.sys.Stdio.eprintln("SIEM export: an action prefix is not text; it is left out"),
+                                }
+                            }
+                        }
+                        _ => std.sys.Stdio.eprintln("SIEM export: the actions of a destination are not a list; it takes every entry"),
+                    }
+                }
+            }
+        }
+        _ => std.sys.Stdio.eprintln("SIEM export: a destination's config is not an object; it takes every entry"),
+    }
+    out
+}
+
+// line: one entry as Go's siemEvent document, as json.Marshal writes it, without the newline. The
+// members are built in Go's sorted key order at every level (the Go vectors in the tests check it).
+pub fn line(r: wrm.audit.AuditRow, u: SiemUser, version: str, hostname: str) -> str {
+    let m = Vec.new<str>()
+    m.push("\"@timestamp\":${str_json(r.ts)}")
+    let cid = r.conn_id ?? 0i64
+    if cid > 0i64 {
+        m.push("\"connection_id\":${std.text.show(cid)}")
+    }
+    if r.details.len() > 0 {
+        m.push("\"details\":${details_json(r.details)}")
+    }
+    let ev = Vec.new<str>()
+    ev.push("\"action\":${str_json(r.action)}")
+    ev.push("\"category\":${str_json(category_of(r.action))}")
+    ev.push("\"id\":${std.text.show(r.id)}")
+    ev.push("\"kind\":${str_json(kind_of(r.action))}")
+    ev.push("\"outcome\":${str_json(outcome_of(r.action))}")
+    m.push("\"event\":${obj(ev.view_of())}")
+    m.push("\"hash\":${obj(["\"prev\":${str_json(r.prev_hash)}", "\"this\":${str_json(r.hash)}"])}")
+    m.push("\"observer\":${obj(["\"hostname\":${str_json(hostname)}", "\"product\":${str_json(PRODUCT)}", "\"version\":${str_json(version)}"])}")
+    let sid = r.session_id ?? 0i64
+    if sid > 0i64 {
+        m.push("\"session_id\":${std.text.show(sid)}")
+    }
+    if r.ip.len() > 0 {
+        m.push("\"source\":${obj(["\"ip\":${str_json(r.ip)}"])}")
+    }
+    if r.target.len() > 0 {
+        m.push("\"target\":${str_json(r.target)}")
+    }
+    let um = Vec.new<str>()
+    if u.has_id {
+        if u.directory.len() > 0 {
+            um.push("\"directory\":${u.directory.clone()}")
+        }
+        if u.email.len() > 0 {
+            um.push("\"email\":${str_json(u.email)}")
+        }
+        um.push("\"id\":${std.text.show(u.id)}")
+    }
+    um.push("\"name\":${str_json(r.username)}")
+    if u.has_id {
+        um.push("\"roles\":[${str_json(u.roles)}]")
+    }
+    m.push("\"user\":${obj(um.view_of())}")
+    obj(m.view_of())
+}
+
+// ─── The file ────────────────────────────────────────
+
+// The folder of a path: everything before its last slash ("/" for a file in the root).
+priv fn dir_of(p: str) -> str {
+    let i = p.len()
+    while i > 0 {
+        i -= 1
+        if p.byte(i) == 47u8 {
+            if i == 0 {
+                return "/"
+            }
+            return p[0..i].clone()
+        }
+    }
+    "."
+}
+
+// siemCheckPath: an absolute path whose name ends in .jsonl, .json or .log, that is not a symbolic
+// link, in a folder that exists.
+pub fn check_path(p: str) -> () needs { std.sys.Fs } fails { SiemError } {
+    if !p.starts_with("/") {
+        fail .Refused { reason: "enter an absolute file path, for example /var/log/wrm/audit.jsonl" }
+    }
+    let low = std.text.lower(p)
+    if !(low.ends_with(".jsonl") || low.ends_with(".log") || low.ends_with(".json")) {
+        fail .Refused { reason: "the file name must end in .jsonl, .json or .log" }
+    }
+    let link = try { is_symlink(p)? } catch { std.sys.IoError => false }
+    if link {
+        fail .Refused { reason: "the file is a symbolic link; use the real path" }
+    }
+    let dir = dir_of(p)
+    let folder = try { is_dir(dir)? } catch { std.sys.IoError => false }
+    if !folder {
+        fail .Refused { reason: "the folder ${dir} does not exist" }
+    }
+}
+
+priv fn is_symlink(p: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    match std.sys.Fs.lstat(p)?.kind {
+        std.sys.FileKind.Symlink => true,
+        _ => false,
+    }
+}
+
+priv fn is_dir(p: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    match std.sys.Fs.stat(p)?.kind {
+        std.sys.FileKind.Dir => true,
+        _ => false,
+    }
+}
+
+// The rotation of siemSendFile: a file beyond limit bytes moves to .1, .1 to .2 and so on, and the
+// oldest old file is replaced. A rename that fails is logged and the append goes on, as Go ignores it.
+priv fn rotate(p: str, limit: u64, keep: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    let big = try { std.sys.Fs.stat(p)?.len > limit } catch { std.sys.IoError => false }
+    if !big {
+        return
+    }
+    let i = keep
+    while i >= 1 {
+        let from = if i > 1 { "${p}.${std.text.show(i - 1)}" } else { p }
+        let there = try { std.sys.Fs.exists(from)? } catch { std.sys.IoError => false }
+        if there {
+            let _ = try { std.sys.Fs.rename(from, "${p}.${std.text.show(i)}")? } catch {
+                std.sys.IoError => std.sys.Stdio.eprintln("SIEM export: the file ${from} could not be rotated; it goes on growing")
+            }
+        }
+        i -= 1
+    }
+}
+
+// append_lines: the text (lines, each ending with a newline) is added to the file at p, all of it or
+// nothing (siemAppend: a half line would stay behind and the next line would follow it). The file is
+// created 0600. A write that fails is cut back to the size it had.
+pub fn append_lines(p: str, text: str, limit: u64, keep: u64) -> () needs { std.sys.Fs, std.sys.Stdio } fails { SiemError } {
+    check_path(p)?
+    rotate(p, limit, keep)
+    let fd = try { std.sys.Fs.open_mode_os(std.path.OsPath.from_str(p), std.sys.OpenHow.Append, 384u32)? } catch {
+        std.sys.IoError => fail .Write { path: p.clone() }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let old = try { std.sys.Fs.size(fd)? } catch { std.sys.IoError => fail .Write { path: p.clone() } }
+    let bytes = std.bytes.of_str(text)
+    let wrote = try {
+        std.sys.Fs.write_all(fd, bytes.view_of())?
+        true
+    } catch { std.sys.IoError => false }
+    if !wrote {
+        let _ = try { std.sys.Fs.truncate(fd, old)? } catch {
+            std.sys.IoError => std.sys.Stdio.eprintln("SIEM export: ${p} could not be cut back after a failed write; check the file")
+        }
+        fail .Write { path: p.clone() }
+    }
+}
+
+// ─── The table and the destinations ──────────────────
+
+// ensure_schema: the table of siem.go, by CREATE TABLE IF NOT EXISTS (store.ensure_schema calls it).
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(DDL)?
+}
+
+// The enabled jsonl destinations in id order. A row of another kind is never read here.
+priv fn read_dests() -> Vec<Dest> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, url, config, cursor FROM siem_destinations WHERE kind = 'jsonl' AND enabled = 1 ORDER BY id".query_as<Dest>()?
+}
+
+// The rows of the audit log after the cursor, at most BATCH, in id order. NULL text reads as "".
+priv fn read_after(cursor: i64) -> Vec<wrm.audit.AuditRow> needs { sql.Db } fails { sql.Error } {
+    let limit = BATCH
+    sql"SELECT id, ts, user_id, COALESCE(username, '') AS username, COALESCE(ip, '') AS ip, action, COALESCE(target, '') AS target, COALESCE(details, '') AS details, conn_id, session_id, COALESCE(prev_hash, '') AS prev_hash, COALESCE(hash, '') AS hash FROM audit_log WHERE id > $cursor ORDER BY id LIMIT $limit".query_as<wrm.audit.AuditRow>()?
+}
+
+priv fn table_exists(name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = $name".scalar<i64>()? > 0
+}
+
+// siemIdentityOf: the role, the e-mail and the directory identity of the user an entry names. A user
+// that is gone reads as a plain user (Go's failed Scan leaves the zero values). The identity tables
+// are read only when they exist, since a missing one is an error in Go that leaves the fields empty.
+priv fn identity_of(user_id: Option<i64>) -> SiemUser needs { sql.Db } fails { sql.Error } {
+    let .Some(uid) = user_id else {
+        return SiemUser { has_id: false, id: 0i64, roles: "", email: "", directory: "" }
+    }
+    let role = match wrm.users.load_user_by_id(uid)? {
+        .Some(u) => wrm.users.role_of(u.is_admin == 1, u.role),
+        .None => wrm.users.role_of(false, ""),
+    }
+    let email = ""
+    let directory = ""
+    if table_exists("user_identities")? && table_exists("oidc_providers")? {
+        let rows = sql"SELECT p.name AS provider, i.subject AS subject, COALESCE(i.email, '') AS email FROM user_identities i JOIN oidc_providers p ON p.id = i.provider_id WHERE i.user_id = $uid ORDER BY i.id LIMIT 1".query_as<OidcIdentity>()?
+        for o in rows {
+            directory = obj(["\"kind\":\"oidc\"", "\"provider\":${str_json(o.provider)}", "\"subject\":${str_json(o.subject)}"])
+            email = o.email.clone()
+        }
+    }
+    if directory.len() == 0 && table_exists("ldap_identities")? && table_exists("ldap_directories")? {
+        let rows = sql"SELECT d.name AS directory, i.dn AS dn, i.object_key AS subject FROM ldap_identities i JOIN ldap_directories d ON d.id = i.directory_id WHERE i.user_id = $uid ORDER BY i.id LIMIT 1".query_as<LdapIdentity>()?
+        for l in rows {
+            directory = obj(["\"directory\":${str_json(l.directory)}", "\"dn\":${str_json(l.dn)}", "\"kind\":\"ldap\"", "\"subject\":${str_json(l.subject)}"])
+        }
+    }
+    SiemUser { has_id: true, id: uid, roles: role, email: email, directory: directory }
+}
+
+// The lines of the entries, each with its newline.
+priv fn lines_text(rows: Vec<wrm.audit.AuditRow>, host: str) -> str needs { sql.Db } fails { sql.Error } {
+    let out = ""
+    for r in rows {
+        let u = identity_of(r.user_id)?
+        out.push("${line(r, u, OBSERVER_VERSION, host)}\n")
+    }
+    out
+}
+
+// Records a failed write in the destination's row (Go's failed, last_error and last_error_at).
+priv fn record_failure(id: i64, name: str, msg: str) needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+    let text = wrm.users.truncate_str(msg, 400)
+    let now = wrm.audit.now_rfc()
+    try {
+        let _ = sql"UPDATE siem_destinations SET failed = failed + 1, last_error = $text, last_error_at = $now WHERE id = $id".exec()?
+    } catch {
+        _ => std.sys.Stdio.eprintln("SIEM export ${name}: the failure cannot be recorded: ${text}")
+    }
+    std.sys.Stdio.eprintln("SIEM export ${name}: ${text}")
+}
+
+// The cursor moves to last and the sent count grows by n, only while the row is behind last (Go's
+// UPDATE ... WHERE cursor < last).
+priv fn advance(id: i64, last: i64, n: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = wrm.audit.now_rfc()
+    let _ = sql"UPDATE siem_destinations SET cursor = $last, sent = sent + $n, last_ok_at = $now, last_error = '' WHERE id = $id AND cursor < $last".exec()?
+}
+
+// deliver: the entries after the destination's cursor, in batches, at most MAX_BATCHES in one pass.
+// Each entry is either written or passed over, and the cursor moves past it only then.
+priv fn deliver(d: Dest, host: str) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let prefixes = actions_of(d.config)
+    let cursor = d.cursor
+    let batches: i64 = 0
+    while batches < MAX_BATCHES {
+        let rows = try { read_after(cursor)? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("SIEM export ${d.name}: the audit entries after ${std.text.show(cursor)} cannot be read")
+                return
+            }
+        }
+        if rows.len() == 0 {
+            return
+        }
+        let last = rows[rows.len() - 1].id
+        let batch = Vec.new<wrm.audit.AuditRow>()
+        for r in rows {
+            if wants(prefixes, r.action) {
+                batch.push(r.clone())
+            }
+        }
+        let n = batch.len()
+        if n > 0 {
+            let written = try {
+                let text = lines_text(batch, host)?
+                append_lines(d.url, text, FILE_MAX, FILE_KEEP)?
+                true
+            } catch {
+                SiemError.Refused { reason } => {
+                    record_failure(d.id, d.name, reason)
+                    return
+                }
+                SiemError.Write { path } => {
+                    record_failure(d.id, d.name, "the lines could not be written to ${path}; the entries wait for the next try")
+                    return
+                }
+                _ => {
+                    std.sys.Stdio.eprintln("SIEM export ${d.name}: the audit entries cannot be read for the file; they wait for the next try")
+                    return
+                }
+            }
+            if !written {
+                return
+            }
+        }
+        try { advance(d.id, last, n.to_i64())? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("SIEM export ${d.name}: the cursor could not be moved; the same entries come again")
+                return
+            }
+        }
+        cursor = last
+        batches += 1
+    }
+}
+
+// export_all: the pass for every enabled jsonl destination, with the host name the lines carry.
+pub fn export_all(host: str) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let dests = try { read_dests()? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("SIEM export: the destinations cannot be read; the entries wait for the next try")
+            return
+        }
+    }
+    for d in dests {
+        deliver(d, host)
+    }
+}
+
+// after_store: the export pass after an audit entry is stored (Go's siemNotify, then siemRunOnce).
+// It never fails: the audit write is done, and a failed export is recorded and logged.
+pub fn after_store() needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let host = try { std.sys.Env.hostname()? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("SIEM export: the host name cannot be read; the lines say wrm")
+            "wrm"
+        }
+    }
+    let h = if host.len() == 0 { "wrm" } else { host.clone() }
+    export_all(h)
+}
+
+// The fields of a destination to create (create takes them as one value: the boolean flags and the
+// text fields are then never passed in a row).
+pub struct DestSpec {
+    name: str,
+    kind: str,
+    path: str,
+    config: str,
+    enabled: bool,
+    start_all: bool,
+}
+
+// create: a new destination (siem.go saveSIEM, for a new row). Only the jsonl kind is accepted: every
+// other kind is refused with the reason, and nothing is stored. The cursor starts at the newest entry
+// unless start_all is set (Go's start_from: now or all). config is a JSON object, "{}" for none.
+// It is private until the admin route is ported; the route calls it.
+priv fn create(spec: DestSpec) -> i64 needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, SiemError } {
+    let name = spec.name
+    let kind = spec.kind
+    let path = spec.path
+    let config = spec.config
+    let enabled = spec.enabled
+    let start_all = spec.start_all
+    if kind != KIND_JSONL {
+        fail .Refused { reason: "kind \"${kind}\" ${REFUSED_KIND_NOTE}" }
+    }
+    if name.len() == 0 {
+        fail .Refused { reason: "enter a name for the destination" }
+    }
+    let object = try {
+        match std.json.Value.parse(config)? {
+            std.json.Value.Object { .. } => true,
+            _ => false,
+        }
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    if !object {
+        fail .Refused { reason: "the config of a destination is a JSON object, for example {\"actions\":[\"auth.\"]}" }
+    }
+    let count = sql"SELECT COUNT(*) FROM siem_destinations".scalar<i64>()?
+    if count >= MAX_DEST {
+        fail .Refused { reason: "at most ${std.text.show(MAX_DEST)} destinations" }
+    }
+    if sql"SELECT COUNT(*) FROM siem_destinations WHERE name = $name COLLATE NOCASE".scalar<i64>()? > 0 {
+        fail .Refused { reason: "a destination with this name already exists" }
+    }
+    check_path(path)?
+    let cursor = if start_all { 0i64 } else { sql"SELECT COALESCE(MAX(id), 0) FROM audit_log".scalar<i64>()? }
+    let en: i64 = if enabled { 1i64 } else { 0i64 }
+    let now = wrm.audit.now_rfc()
+    let _ = sql"INSERT INTO siem_destinations (name, kind, url, config, secret, enabled, cursor, created_at) VALUES ($name, $kind, $path, $config, '', $en, $cursor, $now)".exec()?
+    sql"SELECT id FROM siem_destinations WHERE name = $name".scalar<i64>()?
+}
+
+// ─── Tests: the decisions (the file and the pass are tested in siem_jsonl_test.blood) ───
+
+test "outcome, kind and category of an action" {
+    assert outcome_of("auth.login") == "success"
+    assert outcome_of("auth.login_failed") == "failure"
+    assert outcome_of("admin.user_refused") == "failure"
+    assert outcome_of("access.deny") == "failure"
+    assert outcome_of("share.denied") == "failure"
+    assert kind_of("security.alert") == "alert"
+    assert kind_of("security.audit_lost") == "event"
+    assert category_of("auth.login") == "auth"
+    assert category_of("login") == "login"
+    assert category_of("a.b.c") == "a"
+}
+
+test "wants: no prefix takes every entry, prefixes select, an empty prefix matches nothing" {
+    assert wants(Vec.new<str>(), "auth.login")
+    let p = Vec.new<str>()
+    p.push("auth.")
+    assert wants(p, "auth.login")
+    assert !wants(p, "admin.setting_changed")
+    let e = Vec.new<str>()
+    e.push("")
+    assert !wants(e, "auth.login")
+}
+
+test "numbers: Go's float64 text, the 'f' form up to 1e21, the 'e' form beyond" {
+    assert number_text("1000")? == "1000"
+    assert number_text("1e3")? == "1000"
+    assert number_text("2.5")? == "2.5"
+    assert number_text("1.50")? == "1.5"
+    assert number_text("-0.0001")? == "-0.0001"
+    assert number_text("0.000001")? == "0.000001"
+    assert number_text("1000000")? == "1000000"
+    assert number_text("12345678901234567890")? == "12345678901234567000"
+    assert number_text("0")? == "0"
+    assert number_text("-0")? == "-0"
+    assert number_text("1e21")? == "1e+21"
+    assert number_text("1e-7")? == "1e-7"
+    assert number_text("1.5e-7")? == "1.5e-7"
+}
+
+test "a number outside the float64 range makes the whole detail text, as Go does" {
+    assert details_json("{\"a\":1e400,\"b\":1}") == "{\"text\":\"{\\\"a\\\":1e400,\\\"b\\\":1}\"}"
+    assert details_json("{\"a\":1e300}") == "{\"a\":1e+300}"
+}
+
+
+test "details: sorted keys, Go's escapes, the text form for a non-JSON detail" {
+    assert details_json("{\"b\":1,\"a\":{\"d\":true,\"c\":null}}") == "{\"a\":{\"c\":null,\"d\":true},\"b\":1}"
+    assert details_json("{\"k\":\"<x>&\"}") == "{\"k\":\"\\u003cx\\u003e\\u0026\"}"
+    assert details_json("not json <tag>") == "{\"text\":\"not json \\u003ctag\\u003e\"}"
+    assert details_json("{}") == "{}"
+}

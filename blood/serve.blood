@@ -396,6 +396,9 @@ priv fn audit_write_ref(stored: Map<str, str>, env: Map<str, str>, ip: str, user
     let now_ns = std.sys.Clock.wall().ns
     let raised = wrm.audit_queue.AuditQueue.keep(move e, key, key_ok, sets, now_ns)
     write_alerts(stored, env, raised, now_ns)
+    // The SIEM export of the stored entries (siem.go siemNotify): the jsonl destinations get what
+    // their cursors do not have yet. It never fails the audit write (siem_jsonl.after_store).
+    wrm.siem_jsonl.after_store()
 }
 
 // The alerts an entry raised (alerts.go raiseAlert): a security.alert row for each, from the
