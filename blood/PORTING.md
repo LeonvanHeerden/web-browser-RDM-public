@@ -853,7 +853,18 @@ in Go.
 
 Not sent, by the owner's decision (1) below: no channel of `notifyUser` (the notification subscriptions
 and their dispatcher), no mail, no SIEM copy, no webhook. Not ported: the leader forwarding of a
-failed sign-in (no cluster in Blood). The CLI reset alert (`alert_cli_reset`) is ported with the CLI path; see the CLI reset item. Deviations:
+failed sign-in (no cluster in Blood). The CLI reset alert (`alert_cli_reset`) is ported with the CLI path; see the CLI reset item.
+**Leader forwarding, single server and decision (`cluster_leader.blood`, `alerts.blood` `observe_standing`).** Go's
+standing with no cluster (`cluster == nil`, no `WRM_NODE`) is the leader: `forward_to` returns nothing, and the failed
+sign-in is counted here (`alertFailedSignIn`). Ported exactly so, as `Standing.Alone`, which is the only standing Blood
+builds. The clustered rule of `alertCheck` (`cluster != nil && !leads() && leaderName() != ""` hands the failed sign-in
+to the leader and counts nothing here; a node with no known leader counts it itself) is ported as the decision with its
+inputs (`Standing.Clustered { leads, leader }`) and tested; nothing builds a clustered standing, because the cluster
+(nodes, the leader lock, the node rows, `cluster_leader`) is not ported, and the call to the leader is an outbound send
+that owner decision 1 keeps out. Not ported: that call (`tellNodes`), the receiving side (`msgFailedSignIn`, which counts
+on the leader), and the leader state of the cluster (`clusterState.leads`, its heartbeat lock). Go comparison (single
+server, 2 sign-in sequences, 13 and 11 audit rows): the audit rows of Go and Blood are identical, and both write no
+cluster rows (Go's cluster tables exist, empty; Blood does not create them on a fresh database). Deviations:
 (1) the rows are written by the request that stored the entry, not by a background worker, so the
 timing differs from Go; the order in the log is the same in the comparison below; (2) an in-app notice
 that the database refuses is passed over, as Go ignores the errors of `notifyUser`; the row itself is
@@ -1592,8 +1603,9 @@ as of 2026-12-30.
   leftovers paragraph gives the evidence). The jsonl kind is complete at the admin route: the list, the create,
   the update, the delete and the test event are ported (`admin_siem_routes.blood`), and the paths and methods
   no route takes are answered as Go answers them. The other kinds are refused with 400, so their create,
-  update and test wait for owner decision (1); (d) the leader forwarding of a failed
-  sign-in (cluster state). Also open, not one of the four: the CLI reset alert (`alert_cli_reset`) is ported with the reset path
+  update and test wait for owner decision (1); (d) the outbound call that hands a failed sign-in to the
+  cluster's leader (`tellNodes`, the decision is ported in `cluster_leader.blood`) and the cluster itself
+  (nodes, leader lock, node heartbeats; not ported). Also open, not one of the four: the CLI reset alert (`alert_cli_reset`) is ported with the reset path
   (`cli_reset.blood`, `admin_cli_reset_routes.blood`); the alert is a call inside it, in Go's order.
   Blockers, from the scoping: (1) owner decision on which external channels are allowed (mail, SIEM
   destinations, webhooks); (2) SMTP password crypto: the mail password is a stored secret, and its
@@ -1612,14 +1624,24 @@ as of 2026-12-30.
   local password the way to sign in (`sso_only` off, LDAP identities removed), turns the 2FA off with
   `-reset-2fa`, and writes `admin.user_password_reset` and the `cli_reset` `security.alert` through the audit
   path (`alert_cli_reset` decides the alert). The `stopped` mode refuses while WRM runs. Go's rule is a
-  `server_heartbeat` row younger than 60 s; a Blood server writes no heartbeat, so the command also probes the
-  database lock that `serve` holds (`wrm.keyrotate.lock_database`). The `confirm` mode files a row in
+  `server_heartbeat` row younger than 60 s. A Blood server writes that row too (`heartbeat.blood`, below), so the
+  command finds it; the command also probes the database lock that `serve` holds (`wrm.keyrotate.lock_database`),
+  which is the answer when the row is missing. The `confirm` mode files a row in
   `cli_reset_requests` (additive table, `cli_reset_ensure_schema`). An administrator approves or rejects it in
   Admin → Security (`/api/admin/cli-resets`, `admin_cli_reset_routes.blood`). A filed request takes effect
   when another administrator approves it, when the user's own 2FA code is given with `-reset-code`, or when
   the command is run again after one hour (Go's `cliResetDelay`).
-  Missing, exactly: (a) a Blood server writes no `server_heartbeat`, so a Go CLI pointed at a Blood database
-  does not see a running server; the Blood CLI refuses in the same case. (b) The mail notice to the user
+  Heartbeat, ported (`heartbeat.blood`, `serve.blood` in `main.blood`): the Blood server writes the row `server_heartbeat`
+  (id 1, the process id, the host name, the time as RFC 3339 in UTC with whole seconds; the same four columns as Go's
+  CREATE) at start and every 20 seconds, on the periodic turn of `http.serve_with` (`tick_ms` 20000), with no thread.
+  Go's 60-second rule reads it. Go comparison (one server each on its own copy of one Go-made database, both still
+  running): both write one row with the same column types and shape, and the later row was written 40 seconds
+  after the start row in both (two beats of 20 seconds). The CLI reset with `WRM_CLI_PASSWORD_RESET=stopped` is refused with Go's
+  text and exit 1 by both commands against both writers' rows (4 of 4 cells; the password is unchanged); with the
+  rows made more than a minute old and the servers stopped, all 4 cells reset (exit 0). Missing, exactly: (a) the feed
+  of each write's result to the disk-full state (Go's `databaseHeartbeat`, `disk_full.go`: Blood has no disk-full
+  module yet); the row is not deleted at a graceful stop, because Blood's serve has no stop hook (it ages out after a
+  minute, as after a crash). (b) The mail notice to the user
   (`mailSecurityNotice`, `mailDeliverDue`): mail is not ported. (c) From Go's `changeSignIn`, the parts that end
   `storeAccessEnd` (access grants to stores), `dropStarted` (unfinished browser sessions on the cluster nodes)
   and `mcpRevoked` (AI connection tokens) have no Blood counterpart yet; only the sign-in sessions end.

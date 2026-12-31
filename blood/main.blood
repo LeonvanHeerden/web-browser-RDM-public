@@ -275,8 +275,22 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
             // printed and written beside the database, retired once accounts exist.
             wrm.users.ensure_schema()?
             wrm.setup_code.prepare(db_path)?
+            // The heartbeat row (Go's runServerHeartbeat): written now and then on every periodic turn of
+            // the serve loop, so `wrm -reset-password` sees a running server. See heartbeat.blood.
+            wrm.heartbeat.ensure_schema()?
+            let pid = std.os.current_pid().to_i64()
+            let host = try { std.sys.Env.hostname()? } catch {
+                _ => {
+                    std.sys.Stdio.eprintln("the host name cannot be read; the heartbeat names no host")
+                    ""
+                },
+            }
+            wrm.heartbeat.beat_now(pid, host)
             std.sys.Stdio.write_out("WRM Blood port: serving http://127.0.0.1:${port16}/ (Ctrl-C stops)\n")?
-            http.serve(port16)?
+            http.serve_with(port16, http.ServeOptions { tick_ms: .Some(wrm.heartbeat.HEARTBEAT_EVERY_MS) }, |_ms: u64| -> http.TickAction {
+                wrm.heartbeat.beat_now(pid, host)
+                http.TickAction.Continue
+            })?
         }
         return 0
     }

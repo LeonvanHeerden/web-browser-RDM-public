@@ -530,17 +530,27 @@ priv fn failed_sign_in(mut mem: AlertMemory, e: AlertEntry, s: AlertSettings, no
     out
 }
 
-// observe: alertObserve and alertCheck for one entry that was stored. The alert's own entries are
-// not checked; a failed sign-in is counted; any other entry is matched by the rules, and a
-// deduplicated alert claims its key at once, as alertOnceIn does. mem is the history the caller
-// keeps, updated in place. The alerts come back in Go's order.
+// observe: alertObserve and alertCheck for one entry that was stored, on a single server (Go with no
+// cluster: this server is the leader and counts its own failed sign-ins). See observe_standing.
 pub fn observe(mut mem: AlertMemory, e: wrm.audit.AuditEntry, s: AlertSettings, now_ns: i64) -> Vec<Raised> {
+    observe_standing(mut mem, e, s, now_ns, wrm.cluster_leader.Standing.Alone)
+}
+
+// observe_standing: alertObserve and alertCheck for one entry that was stored. The alert's own entries are
+// not checked; a failed sign-in is counted, unless the standing hands it to the leader (forward_to; Go
+// tells the leader then, and this server counts nothing; that call is not ported, see cluster_leader.blood);
+// any other entry is matched by the rules, and a deduplicated alert claims its key at once, as alertOnceIn
+// does. mem is the history the caller keeps, updated in place. The alerts come back in Go's order.
+pub fn observe_standing(mut mem: AlertMemory, e: wrm.audit.AuditEntry, s: AlertSettings, now_ns: i64, move standing: wrm.cluster_leader.Standing) -> Vec<Raised> {
     let out: Vec<Raised> = []
     if !is_checked(e.action) {
         return out
     }
     let ae = AlertEntry { action: e.action.clone(), username: e.username.clone(), ip: e.ip.clone(), target: e.target.clone(), details: details_of(e.details) }
     if is_failed_signin(e.action) {
+        if wrm.cluster_leader.forward_to(move standing).is_some() {
+            return out
+        }
         return failed_sign_in(mut mem, ae, s, now_ns)
     }
     match decide(ae, s, now_ns, mem.fired) {
@@ -924,6 +934,41 @@ test "detail numbers: whole numbers print as Go's fmt.Sprint of a float64, fract
     assert number_text("12000000") == "1.2e+07"
     assert number_text("-2000000") == "-2e+06"
     assert number_text("2.5") == "2.5"
+}
+
+test "observe_standing: a node that does not lead hands its failed sign-ins over and counts none of them" {
+    let s = default_settings()
+    let mem = new_memory()
+    let base = t0()
+    let minute = 60000000000i64
+    // ten failed sign-ins on a node that does not lead: none is counted here, so none raises
+    for i in 0..10i64 {
+        let away = wrm.cluster_leader.Standing.Clustered { leads: false, leader: "demo-node-b" }
+        let none = observe_standing(mut mem, stored_entry("auth.login_failed", ("demo-user", "192.0.2.10"), "", "{\"reason\":\"wrong password\"}"), s, base + i * minute, away)
+        assert none.len() == 0u64
+    }
+    // the same attempts on the leader count: nine raise nothing, the tenth raises the two alerts
+    for i in 0..9i64 {
+        let none = observe_standing(mut mem, stored_entry("auth.login_failed", ("demo-user", "192.0.2.10"), "", "{\"reason\":\"wrong password\"}"), s, base + i * minute, wrm.cluster_leader.Standing.Alone)
+        assert none.len() == 0u64
+    }
+    let out = observe_standing(mut mem, stored_entry("auth.login_failed", ("demo-user", "192.0.2.10"), "", "{\"reason\":\"wrong password\"}"), s, base + 9i64 * minute, wrm.cluster_leader.Standing.Alone)
+    assert out.len() == 2u64
+    assert out[0].summary == "10 failed sign-ins within 10 minutes for the address 192.0.2.10"
+}
+
+test "observe_standing: with no leader known, this node counts its own failed sign-ins" {
+    let s = default_settings()
+    let mem = new_memory()
+    let base = t0()
+    let minute = 60000000000i64
+    for i in 0..9i64 {
+        let unknown = wrm.cluster_leader.Standing.Clustered { leads: false, leader: "" }
+        let none = observe_standing(mut mem, stored_entry("auth.login_failed", ("demo-user", "192.0.2.10"), "", "{\"reason\":\"wrong password\"}"), s, base + i * minute, unknown)
+        assert none.len() == 0u64
+    }
+    let out = observe_standing(mut mem, stored_entry("auth.login_failed", ("demo-user", "192.0.2.10"), "", "{\"reason\":\"wrong password\"}"), s, base + 9i64 * minute, wrm.cluster_leader.Standing.Alone)
+    assert out.len() == 2u64
 }
 
 test "settings_of: the defaults are Go's, and a stored value or a 0 turns a rule off" {
