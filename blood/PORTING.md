@@ -1190,7 +1190,15 @@ as of 2026-12-30.
   (a) channel delivery: the notification subscriptions and their dispatcher (`notify_subscriptions`,
   `notify_pending`) and the Slack, Discord and webhook channels; (b) mail (`mailObserve`); (c) the SIEM
   export of the entries and of `siem.entries_skipped`; (d) the leader forwarding of a failed sign-in
-  (cluster state). Also open, not one of the four: the CLI reset alert (`alert_cli_reset`).
+  (cluster state). Also open, not one of the four: the CLI reset alert (`alert_cli_reset`). It is
+  blocked on the CLI reset path, which Blood does not have: Go's `-reset-password` flag (`main.go`),
+  `resetPasswordCLIWith` and the stopped-server check (`cli_reset.go`, `serverRunning`), the
+  reset itself (`cliDoReset`: the temporary password, the optional 2FA turn-off with `-reset-2fa`,
+  the lock cleared), the `cli_reset_requests` table with its Admin → Security API
+  (`/api/admin/cli-resets`), and the `cli_reset` alert in `cliResetAlertText`. `main.blood` has no
+  such command, and no Blood file has these names; only the settings `alert_cli_reset` and
+  `cli_password_reset` exist (`settings.blood`, `security_level.blood`) with no reader. The alert is
+  a call inside that path, so it is ported with the path, in the same order as Go.
   Blockers, from the scoping: (1) owner decision on which external channels are allowed (mail, SIEM
   destinations, webhooks); (2) SMTP password crypto: the mail password is a stored secret, and its
   encryption waits for the crypto decision (the crypto review standing rule applies); (3) nothing in
