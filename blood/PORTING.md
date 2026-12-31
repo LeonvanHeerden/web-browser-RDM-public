@@ -456,36 +456,31 @@ administrators, `system.https_self_signed_failed`, and the alert and SIEM hooks.
 a log that Blood wrote and extended (10 rows checked, 0 unsigned). Eleven tests cover
 the entries, the chain and the refusals.
 
-**P4, first-run entries in the account's transaction (`first_run.blood`,
-`audit_append.blood`, `serve.blood`).** The first account's audit entries are written in
-the same write transaction as the account, its choices and the retirement of the setup
-code (`first_run.create_first_admin`): `auth.register` (`{"admin":true}`), then
-`access.install_profile_set` and `security.level_changed` when those choices are stored,
-in Go's order and with Go's details. Each entry is chained by `append_in`, the transaction
-body of `append_entry`, so the signed mark moves in that transaction; the remembered mark
-is moved after the commit. The gates (`audit_enabled`) and the data key are read before
-the transaction. An entry the database refuses fails the whole creation (503, no account,
-no choice stored, the setup code still valid). This is the stricter option. The owner has not
-ruled on it: it was the implementer's choice, kept until the owner decides (open item 0e). Go keeps
-the account and queues the entry instead. The
-program-log line is printed before the write, as Go's auditWrite logs before it appends,
-so a refused write still shows its line. An ordinary registration keeps its `auth.register`
-after the insert, as before. The writes do not go through the queue, so nothing is queued
-for the first account.
+**P4, first-run entries after the account's transaction (`first_run.blood`, `serve.blood`).**
+The first account is made in one write transaction with its choices and the retirement of the
+setup code (`first_run.create_first_admin`), the owner's decision 0e. Its audit entries are then
+written by the route, in Go's order and with Go's details, through the audit queue
+(`audit_write`), as Go writes them after the insert: `auth.register` (`{"admin":true}`), then
+`access.install_profile_set` and `security.level_changed` when those choices are stored. Each is
+the same chained write as an ordinary registration, and the audit gates apply per entry. An
+entry the database cannot take waits in the queue and is written when it takes it again (after
+the queue's wait); the account stays. The program-log line is printed before each write, as in
+Go. Checked against the Go binary on the same first registration: the same status, account,
+settings and audit rows, in the same order (timestamps differ). Tests: the transaction writes no
+audit row; with a mark that cannot be read the account is made and the entries wait; once the
+mark is readable and the wait has run out, the next audit write writes them in order and the
+chain verifies.
 
 Crypto review (standing rule): the review has not started and no reviewer is named. This
 change touches the audit chain's write path, not the cipher, and keeps the chain rules.
 
-Tests: a refused write (a NUL byte in the level's entry, after the register and profile rows
-were written) rolls back all three rows, the account, the choices and the setup code
-(`first_run.blood`); the route refuses an unreadable mark with 503 and writes nothing, then
-makes the account and its three entries once the mark is removed, and the chain verifies
-(`audit_route_test.blood`); the three entries' chain verifies with the mark remembered.
-Cross-checked with the Go binary on empty databases with the same request (setup code,
-profile, access mode, level): the audit rows (id, user id, name, address, action, target,
-details, connection and session ids, signed) are identical, and both verifiers report ok.
-Deviations: a failed audit write refuses the account (Go keeps it); the three entries share
-one time (Go stamps each write).
+Go comparison (2026-12-31, the first account with its choices, on empty databases): the same
+status, account, settings and audit rows, in the same order, as the Go binary (timestamps differ).
+Deviations: the three entries share no transaction with the account (decision 0e); each is
+stamped when it is written, as in Go. A refused write waits in the queue instead of refusing the
+account. Tests: `first_run.blood` (the transaction writes no audit row) and `audit_route_test.blood`
+(the account is kept while a mark cannot be read; the entries wait; the next audit write, after
+the wait, writes them in order and the chain verifies).
 
 **P4, seventh increment — the audit write queue (`audit_queue.blood`).** Ported
 `pending_writes.go`. An audit entry the database does not take waits in memory and is
@@ -1044,19 +1039,15 @@ as of 2026-12-30.
    does the same (settings.go). The first-run screen is not affected: it stores the
    level through its own path (`first_run.plan`, Go's applyFirstRunLevel), and
    `WRM_SECURITY_LEVEL` still locks the level there.
-0e. ~~**First-account write order.**~~ **Decided (2026-12-30): one transaction.** The
-   account, its first-run choices and the retirement of the setup code are one write
-   transaction (`first_run.create_first_admin`). The data key is not in it: it is a
-   file (`<db>.key`), written at start-up before any account exists, and a SQL
-   transaction cannot include a file write. Go writes these steps one after another
-   (users.go: the insert, then `clearSetupCode`, then the choices). The single
-   transaction is a deviation from Go, recorded here. The first account's audit entries
-   (`auth.register` and the choices' entries) are in that transaction too: an entry the
-   database refuses fails the creation (Go keeps the account and queues the entry). **Open:**
-   the owner has not ruled on this refusal. It was the implementer's choice, not the owner's
-   decision (the owner approved the single transaction only). The code keeps the stricter
-   refusal until the owner chooses: keep it, or match Go and queue the entry. See the P4
-   first-run entry.
+0e. ~~**First-account write order.**~~ **Decided (2026-12-30): one transaction** for the
+   account, its first-run choices and the retirement of the setup code
+   (`first_run.create_first_admin`). The data key is not in it: it is a file, written at start-up
+   before any account exists. **Decided (2026-12-31, owner request): the first account's audit
+   entries follow Go.** They are written after the transaction through the audit queue, as Go
+   writes them after the insert: an entry the database cannot take waits, and the account stays.
+   This replaces the stricter refusal (a failed audit write refused the account with 503), which
+   was the implementer's choice and is no longer in the code. An unreadable data key no longer
+   refuses the first account either; the audit write handles it as it does for any registration.
 1. ~~**Crypto gate:**~~ **Decided (2026-12-28): use Blood's crypto**, in the
    Go-compatible format (see blocker 1 above and `blood/crypto.blood`). The
    caveat stands: Blood's crypto is unaudited, so the Go binary stays the
