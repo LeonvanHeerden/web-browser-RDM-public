@@ -43,7 +43,7 @@ priv struct IdRow {
 // without the notify_prefs table (Usage: the notifications addon is not ported, so
 // its table may be absent) reads as English too, as Go's loadNotifyPrefs does
 // when its scan fails. Any other failure is reported and read as English.
-priv fn recipient_lang(user_id: i64) -> str needs { sql.Db, std.sys.Stdio } {
+pub fn recipient_lang(user_id: i64) -> str needs { sql.Db, std.sys.Stdio } {
     let rows: Vec<LangRow> = try {
         sql"SELECT lang FROM notify_prefs WHERE user_id = $user_id".query_as<LangRow>()?
     } catch {

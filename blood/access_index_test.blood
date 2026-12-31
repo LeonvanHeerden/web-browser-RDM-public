@@ -1,0 +1,53 @@
+namespace wrm.access_index
+
+// The tests of the matching index (access_index.blood): the server names (normalizeHostKeyHost, ensurePort, hostOnly,
+// isLoopbackHost) for the spellings this build reads exactly, the spellings it refuses, the route through a jump host,
+// and the needs of a connection. Invented names only (demo-*, 192.0.2.x).
+
+priv fn ai_conn(id: i64, user: i64, move host: str, move protocol: str, jump: i64) -> IdxConn {
+    IdxConn { id: id, name: "demo-connection", host: host, protocol: protocol, user_id: user, owner_admin: false, folder_id: .None, tags: Vec.new<str>(), jump_id: jump, unported: false }
+}
+
+// The text of a refusal, or "ok" for a value (for the tests of the refused spellings).
+priv fn ai_name(hp: str) -> str {
+    try {
+        normalize_hostport(hp)?
+    } catch {
+        Refusal { code, msg } => "refused ${code}",
+    }
+}
+
+test "the host:port of a server is Go's normal form, and a spelling this build cannot read is refused" {
+    assert ai_name("Example.COM.:022") == "example.com:22"
+    assert ai_name("192.0.2.10:2222") == "192.0.2.10:2222"
+    assert ai_name("bastion:ssh") == "refused 403"
+    assert ai_name("10.1:22") == "refused 403"
+    assert ai_name("0x0a000001:22") == "refused 403"
+    assert ai_name("[2001:db8::1]:22") == "refused 403"
+    assert ai_name("host:70000") == "refused 403"
+}
+
+test "the port a protocol implies is added, and a port already named is kept" {
+    assert ensure_port("192.0.2.5", "https")? == "192.0.2.5:443"
+    assert ensure_port("192.0.2.5", "")? == "192.0.2.5:22"
+    assert ensure_port("192.0.2.5:8443", "https")? == "192.0.2.5:8443"
+    assert ensure_port("192.0.2.5", "serial")? == "192.0.2.5"
+}
+
+test "a loopback address behind a jump host is a port of that host, and a route follows the jump hosts" {
+    let jump = ai_conn(2, 1, "192.0.2.20", "SSH", 0)
+    let hop = ai_conn(1, 1, "localhost:2200", "SSH", 2)
+    let ix = Index { rules: Vec.new<wrm.access_policy.AccessRule>(), conns: [hop.clone(), jump.clone()], folders: Vec.new<wrm.access_policy.FolderNode>(), host_keys: Vec.new<HostKey>(), bmc_any: false }
+    assert server_of(ix, hop)? == "192.0.2.20:2200"
+    assert server_of(ix, jump)? == "192.0.2.20:22"
+    assert route_of(ix, hop)?.len() == 2
+}
+
+test "a connection with a proxy, a vault login or a BMC is refused under JIT, and so is a rule set naming one" {
+    let vault = IdxConn { id: 3, name: "demo-connection", host: "192.0.2.30", protocol: "SSH", user_id: 1, owner_admin: false, folder_id: .None, tags: Vec.new<str>(), jump_id: 0, unported: true }
+    let ix = Index { rules: Vec.new<wrm.access_policy.AccessRule>(), conns: [vault.clone()], folders: Vec.new<wrm.access_policy.FolderNode>(), host_keys: Vec.new<HostKey>(), bmc_any: false }
+    let refused = try { route_of(ix, vault)?.len().to_i64() } catch {
+        Refusal { code, msg } => code.to_i64(),
+    }
+    assert refused == 403i64
+}

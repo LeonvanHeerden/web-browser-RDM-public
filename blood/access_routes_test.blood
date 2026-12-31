@@ -1,0 +1,185 @@
+namespace wrm.serve
+
+// The route tests of the just-in-time access requests (access_routes.blood): a request for a connection and for a
+// scope, its refusals, the list, the pending list and the grants, the approval (with its duration), the denial, the
+// cancel, the revoke, and the approval counts of /api/auth/me. Invented names only: demo-user, demo-admin,
+// demo-connection. Each test is a fresh in-memory database.
+
+priv fn jr_get(token: str, path: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(http.TestReq.get(path), token))
+}
+
+priv fn jr_post(token: str, path: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(csrf_req(with_cookie(http.TestReq.post(path), token)).body_json(body))
+}
+
+priv fn jr_audit(action: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM audit_log WHERE action = $action".scalar<i64>()?
+}
+
+// A connection of the user, and a rule that covers it (no owner restriction).
+priv fn jr_conn(user: i64, name: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    wrm.connections.ensure_schema()?
+    sql"INSERT INTO connections (name, protocol, host, username, auth_method, user_id, tags) VALUES ($name, 'SSH', '192.0.2.10', 'demo', 'PASSWORD', $user, '')".exec()?
+    sql"SELECT id FROM connections WHERE name = $name".scalar<i64>()?
+}
+
+priv fn jr_rule(scope_kind: str, scope_value: str, owner: i64, approvers: str, max_minutes: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO access_rules (scope_kind, scope_value, owner_id, approvers, max_minutes, default_minutes, require_reason, applies_to_owner, created_by, created_at) VALUES ($scope_kind, $scope_value, $owner, $approvers, $max_minutes, 60, 1, 1, 0, '2026-01-01T00:00:00Z')".exec()?
+    sql"SELECT id FROM access_rules ORDER BY id DESC LIMIT 1".scalar<i64>()?
+}
+
+priv fn jr_setup() needs { sql.Db } fails { sql.Error } {
+    wrm.store.ensure_schema()?
+    wrm.store.save("jit_enabled", "1")?
+    wrm.store.save("audit_enabled", "1")?
+    wrm.access_store.ensure_schema()?
+}
+
+test "a request for a connection is kept pending, audited, and the rule's terms are checked" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        jr_setup()?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let conn = jr_conn(user, "demo-connection")?
+        jr_rule("connection", "${conn}", 0, "", 480)?
+        let ok = jr_post("tok-demo-user", "/api/access/requests", "{\"conn_id\":${conn},\"reason\":\"  ticket work  \",\"minutes\":30}")
+        assert ok.status == 200
+        let body = ok.body_text()?
+        assert body.contains("\"status\":\"pending\"")
+        assert body.contains("\"minutes\":30")
+        assert body.contains("\"reason\":\"ticket work\"")
+        assert body.contains("\"approvers\":\"operators\"")
+        assert jr_audit("access.request")? == 1i64
+        let bare = jr_post("tok-demo-user", "/api/access/requests", "{\"conn_id\":${conn},\"minutes\":30}")
+        assert bare.status == 400
+        assert bare.body_text()? == "{\"error\":\"Write why you need access (a reason is required)\"}"
+        let long = jr_post("tok-demo-user", "/api/access/requests", "{\"conn_id\":${conn},\"reason\":\"x\",\"minutes\":481}")
+        assert long.status == 400
+        assert long.body_text()? == "{\"error\":\"This request allows between 1 and 480 minutes\"}"
+        let missing = jr_post("tok-demo-user", "/api/access/requests", "{\"conn_id\":999,\"reason\":\"x\"}")
+        assert missing.status == 404
+        assert missing.body_text()? == "{\"error\":\"Connection not found\"}"
+        let broken = jr_post("tok-demo-user", "/api/access/requests", "{not json")
+        assert broken.status == 400
+        assert broken.body_text()? == "{\"error\":\"Bad JSON\"}"
+    }
+}
+
+test "a connection with no rule is refused, a scope needs a rule, and jit_enabled off is 409" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        jr_setup()?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let conn = jr_conn(user, "demo-connection")?
+        let free = jr_post("tok-demo-user", "/api/access/requests", "{\"conn_id\":${conn},\"reason\":\"x\"}")
+        assert free.status == 400
+        assert free.body_text()? == "{\"error\":\"This connection does not require a just-in-time request\"}"
+        let none = jr_post("tok-demo-user", "/api/access/requests", "{\"scope_kind\":\"tag\",\"scope_value\":\"env:prod\",\"reason\":\"x\"}")
+        assert none.status == 400
+        assert none.body_text()? == "{\"error\":\"No access rule covers that scope\"}"
+        let needs = jr_post("tok-demo-user", "/api/access/requests", "{\"scope_kind\":\"tag\",\"reason\":\"x\"}")
+        assert needs.status == 400
+        assert needs.body_text()? == "{\"error\":\"conn_id or scope_kind and scope_value are required\"}"
+        jr_rule("tag", "env:prod", 0, "", 480)?
+        let scoped = jr_post("tok-demo-user", "/api/access/requests", "{\"scope_kind\":\"Tag\",\"scope_value\":\"Env:Prod\",\"reason\":\"x\",\"minutes\":5}")
+        assert scoped.status == 200
+        assert (scoped.body_text()?).contains("\"scope_kind\":\"tag\"")
+        wrm.store.save("jit_enabled", "0")?
+        let off = jr_post("tok-demo-user", "/api/access/requests", "{\"conn_id\":${conn},\"reason\":\"x\"}")
+        assert off.status == 409
+        assert off.body_text()? == "{\"error\":\"Just-in-time access is turned off by the administrator\"}"
+    }
+}
+
+test "the approver decides, the requester cannot, the duration is checked, and a decided request is 409" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        jr_setup()?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        let admin = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        seed_session(admin, "tok-demo-admin", 30 * 86400)?
+        let conn = jr_conn(user, "demo-connection")?
+        jr_rule("connection", "${conn}", 0, "", 480)?
+        let made = jr_post("tok-demo-user", "/api/access/requests", "{\"conn_id\":${conn},\"reason\":\"x\"}")
+        assert made.status == 200
+        let own = jr_post("tok-demo-user", "/api/access/requests/1/approve", "{\"minutes\":20}")
+        assert own.status == 403
+        assert own.body_text()? == "{\"error\":\"You cannot decide your own access request\"}"
+        let long = jr_post("tok-demo-admin", "/api/access/requests/1/approve", "{\"minutes\":481}")
+        assert long.status == 400
+        assert long.body_text()? == "{\"error\":\"Duration must be between 1 and 480 minutes\"}"
+        let ok = jr_post("tok-demo-admin", "/api/access/requests/1/approve", "{\"minutes\":20,\"note\":\"approved for the ticket\"}")
+        assert ok.status == 200
+        assert (ok.body_text()?).contains("\"status\":\"approved\"")
+        assert (ok.body_text()?).contains("\"decided_by_username\":\"demo-admin\"")
+        assert jr_audit("access.approve")? == 1i64
+        let target = sql"SELECT target FROM audit_log WHERE action = 'access.approve'".scalar<str>()?
+        assert target == "demo-connection"
+        let again = jr_post("tok-demo-admin", "/api/access/requests/1/deny", "{}")
+        assert again.status == 409
+        assert again.body_text()? == "{\"error\":\"This request was already decided\"}"
+        let grants = jr_get("tok-demo-user", "/api/access/grants")
+        assert grants.status == 200
+        assert (grants.body_text()?).contains("\"remaining_seconds\":")
+    }
+}
+
+test "a denial and a cancel end a pending request, each with its audit entry, and only the right person may" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        jr_setup()?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        let admin = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        seed_session(admin, "tok-demo-admin", 30 * 86400)?
+        let conn = jr_conn(user, "demo-connection")?
+        jr_rule("connection", "${conn}", 0, "", 480)?
+        jr_post("tok-demo-user", "/api/access/requests", "{\"conn_id\":${conn},\"reason\":\"x\"}")
+        jr_post("tok-demo-user", "/api/access/requests", "{\"conn_id\":${conn},\"reason\":\"y\"}")
+        let denied = jr_post("tok-demo-admin", "/api/access/requests/1/deny", "{\"note\":\"not today\"}")
+        assert denied.status == 200
+        assert (denied.body_text()?).contains("\"status\":\"denied\"")
+        assert jr_audit("access.deny")? == 1i64
+        let stranger = jr_post("tok-demo-admin", "/api/access/requests/2/cancel", "{}")
+        assert stranger.status == 403
+        let cancelled = jr_post("tok-demo-user", "/api/access/requests/2/cancel", "{}")
+        assert cancelled.status == 200
+        assert (cancelled.body_text()?).contains("\"status\":\"cancelled\"")
+        assert jr_audit("access.cancel")? == 1i64
+        let late = jr_post("tok-demo-user", "/api/access/requests/2/cancel", "{}")
+        assert late.status == 409
+        let missing = jr_post("tok-demo-user", "/api/access/requests/77/cancel", "{}")
+        assert missing.status == 404
+        let bad = jr_post("tok-demo-user", "/api/access/requests/0/cancel", "{}")
+        assert bad.status == 400
+        assert bad.body_text()? == "{\"error\":\"Bad ID\"}"
+    }
+}
+
+test "the pending list and the approval count show only what the approver may decide, and the revoke ends a grant" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        jr_setup()?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        let admin = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        seed_session(admin, "tok-demo-admin", 30 * 86400)?
+        let conn = jr_conn(user, "demo-connection")?
+        jr_rule("connection", "${conn}", 0, "", 480)?
+        jr_post("tok-demo-user", "/api/access/requests", "{\"conn_id\":${conn},\"reason\":\"x\"}")
+        let mine = jr_get("tok-demo-user", "/api/access/pending")
+        assert (mine.body_text()?).contains("\"pending\":[]")
+        let theirs = jr_get("tok-demo-admin", "/api/access/pending")
+        assert (theirs.body_text()?).contains("\"username\":\"demo-user\"")
+        assert (theirs.body_text()?).contains("\"recent_grants\":")
+        jr_post("tok-demo-admin", "/api/access/requests/1/approve", "{\"minutes\":20}")
+        let other = jr_get("tok-demo-admin", "/api/access/grants?all=1")
+        assert (other.body_text()?).contains("\"username\":\"demo-user\"")
+        let revoked = jr_post("tok-demo-admin", "/api/access/requests/1/revoke", "{}")
+        assert revoked.status == 200
+        assert (revoked.body_text()?).contains("\"status\":\"revoked\"")
+        assert jr_audit("access.revoke")? == 1i64
+        let again = jr_post("tok-demo-admin", "/api/access/requests/1/revoke", "{}")
+        assert again.status == 409
+        assert again.body_text()? == "{\"error\":\"Only an approved grant can be revoked\"}"
+    }
+}

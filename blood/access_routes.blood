@@ -1,0 +1,902 @@
+namespace wrm.serve
+
+// The just-in-time access routes of the Blood port, the requester's and the approver's side (remote-manager/jit.go
+// apiAccessHandler, apiAccessListRequests, apiAccessGrantsHandler, apiAccessPendingHandler, apiAccessCreateRequest,
+// apiAccessDecision, revoke included; jit_manage.go apiAccessOthersGrants):
+//   GET  /api/access/requests                  the newest 200 requests of the signed-in person
+//   POST /api/access/requests                  a request for a connection, or for a scope (a tag or a folder)
+//   GET  /api/access/pending                   the requests this person may decide, with the recent grants of each requester
+//   GET  /api/access/grants                    the person's own approved, unexpired grants
+//   GET  /api/access/grants?all=1              the grants of other people that this person may revoke
+//   POST /api/access/requests/{id}/cancel      the requester cancels a pending request
+//   POST /api/access/requests/{id}/approve     an approver grants it: a fresh confirmation (step-up) and a duration
+//   POST /api/access/requests/{id}/deny        an approver refuses it
+//   POST /api/access/requests/{id}/revoke      an approver or the requester ends an approved grant, with a step-up
+// Go's order of checks, kept: the CSRF rule for the posts, the sign-in (session_user), then the handler's checks
+// in Go's order. The matching is access_index.blood, the terms are access_policy.blood, the rows are
+// access_requests.blood, and the step-up is adm_step_up (admin_settings_routes.blood), the same check the
+// administrator routes use.
+//
+// Not here, and why (blood/PORTING.md, the JIT section): a revoke does not end the live sessions of the grant (the
+// live-session model is not ported); the live "access_changed" push to open browsers (there is no hub); and the
+// notice channels of notifyUser (the in-app list only, owner decision (f)). A team that approves is refused at
+// rule validation, and a team membership is not read, so only an administrator passes a team who-value.
+//
+// Deviations: an approve or deny body that does not decode is read as empty (Go keeps the fields it read before
+// the error); a database read that fails answers 500 where Go answers 404 for a request it cannot read; the
+// answers have no trailing newline.
+
+pub const JIT_BAD_JSON: str = "Bad JSON"
+pub const JIT_SERVER_ERROR: str = "Server error"
+pub const JIT_REQUEST_NOT_FOUND: str = "Request not found"
+pub const JIT_ALREADY_DECIDED: str = "This request was already decided"
+pub const JIT_OFF: str = "Just-in-time access is turned off by the administrator"
+pub const JIT_AUDITOR: str = "Security auditors cannot open connections"
+pub const JIT_NO_CONN: str = "Connection not found"
+pub const JIT_NOT_REQUIRED: str = "This connection does not require a just-in-time request"
+pub const JIT_SCOPE_REQUIRED: str = "conn_id or scope_kind and scope_value are required"
+pub const JIT_NO_RULE: str = "No access rule covers that scope"
+pub const JIT_OWN_CANCEL: str = "You can only cancel your own request"
+pub const JIT_CANCEL_STATE: str = "Only a pending request can be cancelled"
+pub const JIT_OWN_DECIDE: str = "You cannot decide your own access request"
+pub const JIT_NOT_APPROVER: str = "Only an approver of this rule can decide this request"
+pub const JIT_REVOKE_WHO: str = "Only an approver or the requester can revoke this grant"
+pub const JIT_REVOKE_STATE: str = "Only an approved grant can be revoked"
+pub const JIT_REVOKE_GONE: str = "This grant is no longer active"
+pub const JIT_CHANGED: str = "The access rules changed after this request. It now needs an approver allowed by: "
+pub const JIT_GONE_CONN: str = "The connection of this request no longer exists"
+pub const JIT_BAD_ID: str = "Bad ID"
+pub const JIT_NOT_FOUND: str = "Not found"
+
+// The body of a request (jit.go apiAccessCreateRequest). A field may be absent or null.
+@derive(std.Json)
+pub struct AccessCreateBody {
+    conn_id: Option<i64>,
+    scope_kind: Option<str>,
+    scope_value: Option<str>,
+    reason: Option<str>,
+    ticket: Option<str>,
+    minutes: Option<i64>,
+}
+
+// The body of an approval or a denial (jit.go apiAccessDecision). Read leniently, as Go reads it.
+@derive(std.Json)
+pub struct AccessDecideBody {
+    minutes: Option<i64>,
+    note: Option<str>,
+}
+
+@derive(sql.Row, Copy)
+priv struct IdOnly {
+    id: i64,
+}
+
+// ─── Who may see or decide ───────────────────────────
+
+// The role of an account as the policy reads it (roles.go userRole): "" for a missing or a disabled account.
+priv fn jit_role(user_id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    match wrm.users.load_user_by_id(user_id)? {
+        .Some(u) => {
+            if u.disabled == 1 {
+                ""
+            } else {
+                wrm.users.role_of(u.is_admin == 1, u.role)
+            }
+        }
+        .None => "",
+    }
+}
+
+// isAdminUser: an enabled account with the administrator flag.
+priv fn jit_is_admin(user_id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    match wrm.users.load_user_by_id(user_id)? {
+        .Some(u) => u.is_admin == 1 && u.disabled == 0,
+        .None => false,
+    }
+}
+
+// jitApproverAllowed: the approver is not the requester, and the policy of the request (its own approvers, or those
+// of its rule, or the administrators when there are none) allows the approver. Teams are not read in this build.
+priv fn approver_ok(actor: i64, req: wrm.access_requests.RequestRow) -> bool needs { sql.Db } fails { sql.Error } {
+    let role = jit_role(actor)?
+    let who = req.approvers.clone()
+    if who == "" && req.rule_id > 0 {
+        match wrm.access_index.load_rule(req.rule_id)? {
+            .Some(r) => who = r.approvers.clone(),
+            .None => {}
+        }
+    }
+    wrm.access_policy.approver_allowed(actor, req.user_id, role, Vec.new<str>(), who)
+}
+
+// ─── JSON text (Go's map marshal: the keys in sorted order) ───
+
+priv fn kv_s(k: str, v: str) -> str {
+    "${jstr(k)}:${jstr(v)}"
+}
+
+priv fn kv_i(k: str, v: i64) -> str {
+    "${jstr(k)}:${std.text.show(v)}"
+}
+
+priv fn kv_b(k: str, v: bool) -> str {
+    let t = if v { "true" } else { "false" }
+    "${jstr(k)}:${t}"
+}
+
+// An object from its "key":value entries, sorted by key.
+priv fn obj_of(mut pairs: Vec<str>) -> str {
+    pairs.sort()
+    "{${join_csv(pairs)}}"
+}
+
+priv fn arr_of(items: Vec<str>) -> str {
+    "[${join_csv(items)}]"
+}
+
+priv fn join_csv(items: Vec<str>) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push(items[i].clone())
+    }
+    out
+}
+
+priv fn json_text(move body: str) -> http.Response {
+    http.Response.text(200, body).with_content_type("application/json")
+}
+
+// ─── Names and times ─────────────────────────────────
+
+// The target of a request as Go names it (jitRequestTarget): the connection's name, else the scope's name, else the
+// scope itself.
+priv fn request_target(kind: str, value: str, conn_id: i64, conn_name: str) -> str needs { sql.Db } fails { sql.Error } {
+    if conn_id > 0 {
+        if conn_name != "" {
+            return conn_name.clone()
+        }
+        return "connection #${std.text.show(conn_id)}"
+    }
+    let name = wrm.access_requests.scope_name(kind, value)?
+    if name != "" {
+        return name
+    }
+    if kind == "folder" {
+        return "folder #${value}"
+    }
+    if kind == "tag" {
+        return "tag ${value}"
+    }
+    if kind == "connection" {
+        return "connection #${value}"
+    }
+    "connection"
+}
+
+// The seconds from now until an RFC 3339 moment, when that moment is later than now (Go's parseTS and After).
+priv fn seconds_left(text: str, now: std.time.Timestamp) -> Option<i64> {
+    let t = try { std.time.parse_rfc3339(text)? } catch { std.Malformed => return .None }
+    if t.ns <= now.ns {
+        return .None
+    }
+    .Some((t.ns - now.ns) / 1000000000i64)
+}
+
+// The in-app notice of an event (notifyUser): the recipient's list, in the recipient's language. A notice that cannot
+// be kept is logged and the request goes on, since Go ignores that write's error.
+priv fn notify_user(user_id: i64, event: str, en: (str, str), hr: (str, str), now: std.time.Timestamp) needs { sql.Db, std.sys.Stdio } {
+    if user_id <= 0 {
+        return
+    }
+    let lang = wrm.break_glass.recipient_lang(user_id)
+    let text = if lang == "hr" { hr } else { en }
+    let _ = try { wrm.user_state.event_record(user_id, event, text.0, text.1, now)? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("jit: the notice ${event} of user ${std.text.show(user_id)} was not kept")
+            false
+        }
+    }
+}
+
+// jitNotifyRequester: the requester hears the decision, with the decision note added when there is one.
+priv fn notify_requester(req: wrm.access_requests.RequestRow, en: (str, str), hr: (str, str), now: std.time.Timestamp) needs { sql.Db, std.sys.Stdio } {
+    let body = en.1.clone()
+    let body_hr = hr.1.clone()
+    if req.decision_note != "" && (req.status == "approved" || req.status == "denied") {
+        body = "${body} Note: ${req.decision_note}"
+        body_hr = "${body_hr} Napomena: ${req.decision_note}"
+    }
+    notify_user(req.user_id, "access.decided", (en.0.clone(), body), (hr.0.clone(), body_hr), now)
+}
+
+// jitNotifyApprovers: every enabled account that may decide the request hears of it; the requester does not.
+priv fn notify_approvers(approvers: str, requester: i64, req: wrm.access_requests.RequestRow, target: str, now: std.time.Timestamp) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let ids = sql"SELECT id AS id FROM users WHERE disabled = 0 ORDER BY id".query_as<IdOnly>()?
+    let who = username_of(requester)
+    let mins = std.text.show(req.minutes)
+    for row in ids {
+        if row.id == requester {
+            continue
+        }
+        let role = jit_role(row.id)?
+        if role == "" || role == "auditor" {
+            continue
+        }
+        let allowed = if approvers == "" { jit_is_admin(row.id)? } else { wrm.access_policy.who_allows(role, Vec.new<str>(), approvers) }
+        if allowed {
+            notify_user(row.id, "access.requested", ("New access request", "${who} requested just-in-time access to ${target} (${mins} min)."), ("Novi zahtjev za pristup", "${who} traži just-in-time pristup za ${target} (${mins} min)."), now)
+        }
+    }
+}
+
+// ─── The matching and the terms, with the refusals as answers ───
+
+priv fn refusal(code: u16, msg: str) -> http.Answered {
+    http.Answered { answer: json_error(code, msg) }
+}
+
+// The index of the rules and the connections (loadJITIndex). An unreadable rule set is 503.
+priv fn ix_load() -> wrm.access_index.Index needs { sql.Db, std.sys.Stdio } fails { http.Answered } {
+    try { wrm.access_index.load()? } catch {
+        e => fail refusal(e.code, e.msg.clone()),
+    }
+}
+
+// The rules that hold when the user opens the connection (jitIndex.needs), as a refusal answer.
+priv fn ix_needs(ix: wrm.access_index.Index, user: i64, c: wrm.access_index.IdxConn) -> Vec<wrm.access_index.Need> fails { http.Answered } {
+    try { wrm.access_index.needs_of(ix, user, c)? } catch {
+        e => fail refusal(e.code, e.msg.clone()),
+    }
+}
+
+// The servers of a connection's route, as a refusal answer.
+priv fn ix_route_servers(ix: wrm.access_index.Index, c: wrm.access_index.IdxConn) -> str fails { http.Answered } {
+    try { wrm.access_index.route_servers(ix, c)? } catch {
+        e => fail refusal(e.code, e.msg.clone()),
+    }
+}
+
+// The settings of the terms (jitEffectiveFor's reads).
+priv fn rule_settings(stored: Map<str, str>, env: Map<str, str>) -> wrm.access_policy.RuleSettings {
+    wrm.access_policy.RuleSettings { max_minutes: wrm.settings.setting_int("jit_max_minutes", stored, env), default_minutes: wrm.settings.setting_int("jit_default_minutes", stored, env), require_reason: wrm.settings.setting_bool("jit_require_reason", stored, env) }
+}
+
+// The minutes and the reason of a request (check_request), a refusal with 400 and Go's text.
+priv fn checked_minutes(eff: wrm.access_policy.Effective, minutes: Option<i64>, reason: str) -> i64 fails { http.Answered } {
+    try { wrm.access_policy.check_request(eff, minutes, reason)? } catch {
+        e => fail refusal(400, e.msg.clone()),
+    }
+}
+
+// Whether the user reaches the connection: its owner, or a share of the owner that the user holds and that names it
+// (userReachesConn with public shares; team shares are not read in this build).
+priv fn reaches(user: i64, c: wrm.access_index.IdxConn) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if c.user_id == user {
+        return true
+    }
+    let now = std.sys.Clock.wall()
+    let owner = c.user_id
+    let shares = sql"SELECT id AS id, COALESCE(expires_at, '') AS expires FROM share_links WHERE owner_id = $owner AND active = 1 AND (id IN (SELECT share_id FROM share_members WHERE user_id = $user) OR (public = 1 AND access_mode IN ('users', 'link')))".query_as<ShareHold>()?
+    for s in shares {
+        if wrm.shares.is_expired(s.expires, now) {
+            continue
+        }
+        if share_names(s.id, c)? {
+            return true
+        }
+    }
+    false
+}
+
+@derive(sql.Row)
+priv struct ShareHold {
+    id: i64,
+    expires: str,
+}
+
+// shareHasConnection: the connection is one of the share's items, or in one of its folders.
+priv fn share_names(share_id: i64, c: wrm.access_index.IdxConn) -> bool needs { sql.Db } fails { sql.Error } {
+    let cid = c.id
+    let owner = c.user_id
+    let items = sql"SELECT COUNT(1) AS n FROM share_items WHERE share_id = $share_id AND connection_id = $cid".query_as<CountOne>()?
+    if items[0].n > 0 {
+        return true
+    }
+    match c.folder_id {
+        .Some(f) => wrm.shares.shared_folder_ids(share_id, owner)?.contains(f),
+        .None => false,
+    }
+}
+
+@derive(sql.Row, Copy)
+priv struct CountOne {
+    n: i64,
+}
+
+// ─── The views ───────────────────────────────────────
+
+// accessRequestView (jit.go): the request as the page reads it. remaining > 0 adds remaining_seconds; a non-empty
+// recent list adds recent_grants (the pending list). The names of the connection and the people are read here.
+priv fn request_view(r: wrm.access_requests.RequestRow, remaining: i64, recent: Vec<str>) -> str needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let (conn_name, conn_host) = if r.conn_id > 0 { wrm.access_requests.conn_name_host(r.conn_id)? } else { ("", "") }
+    let p = Vec.new<str>()
+    p.push(kv_s("approvers", r.approvers))
+    p.push(kv_i("conn_id", r.conn_id))
+    p.push(kv_s("connection", conn_name))
+    p.push(kv_s("decided_at", r.decided_at))
+    p.push(kv_s("decision_note", r.decision_note))
+    p.push(kv_s("expires_at", r.expires_at))
+    p.push(kv_s("host", conn_host))
+    p.push(kv_i("id", r.id))
+    p.push(kv_i("max_minutes", r.max_minutes))
+    p.push(kv_i("minutes", r.minutes))
+    p.push(kv_s("reason", r.reason))
+    p.push(kv_s("requested_at", r.requested_at))
+    p.push(kv_i("rule_id", r.rule_id))
+    p.push(kv_s("revoked_at", r.revoked_at))
+    p.push(kv_s("scope_kind", r.scope_kind))
+    p.push(kv_s("scope_value", r.scope_value))
+    p.push(kv_s("starts_at", r.starts_at))
+    p.push(kv_s("status", r.status))
+    p.push(kv_s("ticket", r.ticket))
+    p.push(kv_s("used_at", r.used_at))
+    p.push(kv_i("user_id", r.user_id))
+    p.push(kv_s("username", username_of(r.user_id)))
+    if r.conn_id == 0 {
+        p.push(kv_s("scope_name", wrm.access_requests.scope_name(r.scope_kind, r.scope_value)?))
+    }
+    if r.decided_by > 0 {
+        p.push(kv_i("decided_by", r.decided_by))
+        p.push(kv_s("decided_by_username", username_of(r.decided_by)))
+    }
+    if r.revoked_by > 0 {
+        p.push(kv_i("revoked_by", r.revoked_by))
+    }
+    if remaining > 0 {
+        p.push(kv_i("remaining_seconds", remaining))
+    }
+    if recent.len() > 0 {
+        p.push("\"recent_grants\":${arr_of(recent)}")
+    }
+    obj_of(mut p)
+}
+
+// jitRecentGrantsFor: the five newest requests of a person, in the shape the pending list shows.
+priv fn recent_grants_of(user_id: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = wrm.access_requests.recent_of_user(user_id)?
+    let out = Vec.new<str>()
+    for r in rows {
+        let (name, _) = wrm.access_requests.conn_name_host(r.conn_id)?
+        let p = Vec.new<str>()
+        p.push(kv_i("id", r.id))
+        p.push(kv_s("connection", name))
+        p.push(kv_s("status", r.status))
+        p.push(kv_i("minutes", r.minutes))
+        p.push(kv_s("requested_at", r.requested_at))
+        p.push(kv_s("expires_at", r.expires_at))
+        p.push(kv_s("reason", r.reason))
+        p.push(kv_s("decision_note", r.decision_note))
+        out.push(obj_of(mut p))
+    }
+    out
+}
+
+// The pending requests this person may decide, in the order of the store (jitPendingForUser).
+priv fn pending_for(user: i64) -> Vec<wrm.access_requests.RequestRow> needs { sql.Db } fails { sql.Error } {
+    let out = Vec.new<wrm.access_requests.RequestRow>()
+    for r in wrm.access_requests.pending()? {
+        if approver_ok(user, r)? {
+            out.push(r.clone())
+        }
+    }
+    out
+}
+
+// jitRevocable: the approved, unexpired grants of other people that this person may revoke, the one that ends first first.
+priv fn revocable_for(user: i64, now_text: str) -> Vec<wrm.access_requests.RequestRow> needs { sql.Db } fails { sql.Error } {
+    let out = Vec.new<wrm.access_requests.RequestRow>()
+    for r in wrm.access_requests.active_of_others(user, now_text)? {
+        if approver_ok(user, r)? {
+            out.push(r.clone())
+        }
+    }
+    out
+}
+
+// The grants and the counts of mePayload (users.go pending_approvals and active_grants): a read that fails counts as
+// zero, as Go's jitPendingCount and jitActiveGrantCount do, and is logged here.
+pub fn approval_counts(user_id: i64) -> (i64, i64) needs { sql.Db, std.sys.Stdio, std.sys.Clock } {
+    let now_text = std.time.format_rfc3339(std.sys.Clock.wall())
+    let pending = try { pending_for(user_id)?.len().to_i64() } catch {
+        _ => {
+            std.sys.Stdio.eprintln("jit: the pending requests cannot be read; the approvals count is 0")
+            0i64
+        }
+    }
+    let grants = try { wrm.access_requests.active_count(user_id, now_text)? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("jit: the grants cannot be read; the grants count is 0")
+            0i64
+        }
+    }
+    (pending, grants)
+}
+
+// ─── The schema and the sign-in ──────────────────────
+
+// The tables the access routes read: the folders base, the JIT tables and the folder columns.
+priv fn jit_schema() needs { sql.Db } fails { sql.Error } {
+    wrm.connections.ensure_schema()?
+    wrm.access_store.ensure_schema()?
+    wrm.shares.ensure_schema()?
+}
+
+// The answer of an unreadable store (a failed read or write) is Go's 500 "Server error".
+priv fn server_error() -> http.Answered {
+    refusal(500, JIT_SERVER_ERROR)
+}
+
+// ─── GET /api/access/requests, GET /api/access/grants, GET /api/access/pending ───
+
+// apiAccessListRequests: the newest 200 requests of the person, with the remaining time of an approved grant.
+pub fn access_list_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let user = session_user(req)?
+    let out = try {
+        jit_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let now = std.sys.Clock.wall()
+        let list = Vec.new<str>()
+        for r in wrm.access_requests.of_user(user)? {
+            let left: Option<i64> = if r.status == "approved" { seconds_left(r.expires_at, now) } else { Option.None }
+            let remaining = match left {
+                .Some(s) => s,
+                .None => 0i64,
+            }
+            list.push(request_view(r, remaining, Vec.new<str>())?)
+        }
+        let on = wrm.settings.setting_bool("jit_enabled", stored, env)
+        json_text("{${kv_b("jit_enabled", on)},${jstr("requests")}:${arr_of(list)}}")
+    } catch {
+        _ => fail server_error(),
+    }
+    out
+}
+
+// apiAccessGrantsHandler: the person's own grants that are approved and not yet expired.
+pub fn access_grants_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let user = session_user(req)?
+    let out = try {
+        jit_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let now = std.sys.Clock.wall()
+        let list = Vec.new<str>()
+        for r in wrm.access_requests.active_of_user(user, std.time.format_rfc3339(now))? {
+            match seconds_left(r.expires_at, now) {
+                .Some(s) => list.push(request_view(r, s, Vec.new<str>())?),
+                .None => {}
+            }
+        }
+        let on = wrm.settings.setting_bool("jit_enabled", stored, env)
+        json_text("{${jstr("grants")}:${arr_of(list)},${kv_b("jit_enabled", on)}}")
+    } catch {
+        _ => fail server_error(),
+    }
+    out
+}
+
+// GET /api/access/grants?all=1 (apiAccessOthersGrants): the grants of other people that this person may revoke.
+pub fn access_other_grants_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let user = session_user(req)?
+    let out = try {
+        jit_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let now = std.sys.Clock.wall()
+        let list = Vec.new<str>()
+        for r in revocable_for(user, std.time.format_rfc3339(now))? {
+            let left = match seconds_left(r.expires_at, now) {
+                .Some(s) => s,
+                .None => 0i64,
+            }
+            list.push(request_view(r, left, Vec.new<str>())?)
+        }
+        let on = wrm.settings.setting_bool("jit_enabled", stored, env)
+        json_text("{${jstr("grants")}:${arr_of(list)},${kv_b("jit_enabled", on)}}")
+    } catch {
+        _ => fail server_error(),
+    }
+    out
+}
+
+// apiAccessPendingHandler: the requests this person may decide, with the recent grants of each requester, and how
+// many grants this person may revoke (the number the page shows).
+pub fn access_pending_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let user = session_user(req)?
+    let out = try {
+        jit_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let now_text = std.time.format_rfc3339(std.sys.Clock.wall())
+        let list = Vec.new<str>()
+        for r in pending_for(user)? {
+            let recent = recent_grants_of(r.user_id)?
+            list.push(request_view(r, 0i64, recent)?)
+        }
+        let active = revocable_for(user, now_text)?.len().to_i64()
+        let on = wrm.settings.setting_bool("jit_enabled", stored, env)
+        json_text("{${jstr("active_grants")}:${std.text.show(active)},${kv_b("jit_enabled", on)},${jstr("pending")}:${arr_of(list)}}")
+    } catch {
+        _ => fail server_error(),
+    }
+    out
+}
+
+// ─── POST /api/access/requests (apiAccessCreateRequest) ───
+
+// A request for a connection the person reaches (the connection branch of apiAccessCreateRequest).
+priv fn conn_request(req: http.Request, user: i64, ix: wrm.access_index.Index, cid: i64, body: AccessCreateBody, reason: str, ticket: str, stored: Map<str, str>, env: Map<str, str>) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered, sql.Error } {
+    let c = match wrm.access_index.conn_of(ix, cid) {
+        .Some(x) => x,
+        .None => return json_error(404, JIT_NO_CONN),
+    }
+    if !reaches(user, c)? {
+        return json_error(404, JIT_NO_CONN)
+    }
+    let rules = wrm.access_index.need_rules(ix_needs(ix, user, c)?)
+    if rules.len() == 0 {
+        return json_error(400, JIT_NOT_REQUIRED)
+    }
+    let eff = wrm.access_policy.effective_terms(rules, rule_settings(stored, env))
+    let m = checked_minutes(eff, body.minutes, reason)?
+    let target = ix_route_servers(ix, c)?
+    let now = std.sys.Clock.wall()
+    let requested_at = std.time.format_rfc3339(now)
+    let id = wrm.access_requests.insert_request(wrm.access_requests.NewRequest { user_id: user, conn_id: c.id, scope_kind: wrm.access_policy.SCOPE_CONNECTION, scope_value: std.text.show(c.id), reason: reason.clone(), ticket: ticket.clone(), minutes: m, requested_at: requested_at, rule_id: eff.rule_id, approvers: eff.approvers.clone(), max_minutes: eff.max_minutes, target: target })?
+    let row = match wrm.access_requests.get(id)? {
+        .Some(r) => r,
+        .None => fail server_error(),
+    }
+    let details = obj_of(mut request_details(id, m, reason, ticket, c.id, wrm.access_policy.SCOPE_CONNECTION, std.text.show(c.id), eff.approvers))
+    audit_write_ref(stored, env, ip_of(req, stored, env), username_of(user), user, "access.request", c.name, details, c.id)
+    notify_approvers(eff.approvers, user, row, c.name, now)?
+    json_text(request_view(row, 0i64, Vec.new<str>())?)
+}
+
+// The details of access.request (the keys of apiAccessCreateRequest).
+priv fn request_details(id: i64, minutes: i64, reason: str, ticket: str, conn_id: i64, scope_kind: str, scope_value: str, approvers: str) -> Vec<str> {
+    let p = Vec.new<str>()
+    p.push(kv_i("request_id", id))
+    if conn_id > 0 {
+        p.push(kv_i("conn_id", conn_id))
+    }
+    p.push(kv_i("minutes", minutes))
+    p.push(kv_s("reason", reason))
+    p.push(kv_s("ticket", ticket))
+    p.push(kv_s("scope_kind", scope_kind))
+    p.push(kv_s("scope_value", scope_value))
+    p.push(kv_s("approvers", approvers))
+    p
+}
+
+// A request for a scope (a tag or a folder) that a rule with no owner restriction names (the scope branch).
+priv fn scope_request(req: http.Request, user: i64, ix: wrm.access_index.Index, body: AccessCreateBody, reason: str, ticket: str, stored: Map<str, str>, env: Map<str, str>) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered, sql.Error } {
+    let kind = std.text.lower(std.text.trim(text_or_empty(body.scope_kind)))
+    let value = std.text.trim(text_or_empty(body.scope_value))
+    if kind == "tag" {
+        let tag = wrm.tags.normalize_tag(value)
+        if tag != "" {
+            value = tag
+        }
+    }
+    if (kind != "connection" && kind != "folder" && kind != "tag") || value == "" {
+        return json_error(400, JIT_SCOPE_REQUIRED)
+    }
+    let matched = wrm.access_index.scope_rules_of(ix, kind, value)
+    if matched.len() == 0 {
+        return json_error(400, JIT_NO_RULE)
+    }
+    let eff = wrm.access_policy.effective_terms(matched, rule_settings(stored, env))
+    let m = checked_minutes(eff, body.minutes, reason)?
+    let now = std.sys.Clock.wall()
+    let requested_at = std.time.format_rfc3339(now)
+    let id = wrm.access_requests.insert_request(wrm.access_requests.NewRequest { user_id: user, conn_id: 0i64, scope_kind: kind.clone(), scope_value: value.clone(), reason: reason.clone(), ticket: ticket.clone(), minutes: m, requested_at: requested_at, rule_id: eff.rule_id, approvers: eff.approvers.clone(), max_minutes: eff.max_minutes, target: "" })?
+    let row = match wrm.access_requests.get(id)? {
+        .Some(r) => r,
+        .None => fail server_error(),
+    }
+    let target = request_target(kind, value, 0i64, "")?
+    let details = obj_of(mut request_details(id, m, reason, ticket, 0i64, kind, value, eff.approvers))
+    audit_write(stored, env, ip_of(req, stored, env), user, username_of(user), "access.request", "${kind}:${value}", details)
+    notify_approvers(eff.approvers, user, row, target, now)?
+    json_text(request_view(row, 0i64, Vec.new<str>())?)
+}
+
+// POST /api/access/requests: the body is read first, then the rule set; a connection id above 0 chooses the connection
+// branch, anything else the scope branch.
+pub fn access_create_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let user = session_user(req)?
+    let out = try {
+        jit_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let (lock_on, _, _, _) = wrm.users.effective_lockdown(stored, env)
+        if lock_on {
+            return json_error(403, wrm.users.LOCKDOWN_MESSAGE)
+        }
+        if !wrm.settings.setting_bool("jit_enabled", stored, env) {
+            return json_error(409, JIT_OFF)
+        }
+        if jit_role(user)? == "auditor" {
+            return json_error(403, JIT_AUDITOR)
+        }
+        let body = try { std.json.decode_bytes<AccessCreateBody>(req.body_bytes())? } catch {
+            std.json.Bad { .. } => return json_error(400, JIT_BAD_JSON),
+        }
+        let ix = ix_load()?
+        let reason = wrm.users.truncate_str(std.text.trim(text_or_empty(body.reason)), 500)
+        let ticket = wrm.users.truncate_str(std.text.trim(text_or_empty(body.ticket)), 200)
+        let cid = match body.conn_id {
+            .Some(v) => v,
+            .None => 0i64,
+        }
+        if cid > 0 {
+            conn_request(req, user, ix, cid, body, reason, ticket, stored, env)?
+        } else {
+            scope_request(req, user, ix, body, reason, ticket, stored, env)?
+        }
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail server_error(),
+    }
+    out
+}
+
+// ─── POST /api/access/requests/{id}/{action} (apiAccessDecision) ───
+
+// The id of a decision route (Go's strconv.Atoi and "> 0"; a bad one is Bad ID).
+priv fn decision_row(id_text: str) -> i64 fails { http.Answered } {
+    match parse_id(id_text) {
+        .Some(n) => {
+            if n <= 0 {
+                fail refusal(400, JIT_BAD_ID)
+            }
+            n
+        }
+        .None => fail refusal(400, JIT_BAD_ID),
+    }
+}
+
+// The routes of the decisions: cancel, approve, deny and revoke. Any other action is Not found.
+pub fn access_decide_route(id_text: str, action: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let user = session_user(req)?
+    let id = decision_row(id_text)?
+    let out = try {
+        jit_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let row = match wrm.access_requests.get(id)? {
+            .Some(r) => r,
+            .None => return json_error(404, JIT_REQUEST_NOT_FOUND),
+        }
+        let (cname, _) = if row.conn_id > 0 { wrm.access_requests.conn_name_host(row.conn_id)? } else { ("", "") }
+        let target = request_target(row.scope_kind, row.scope_value, row.conn_id, cname)?
+        if action == "cancel" {
+            cancel_request(req, user, row, target, id, stored, env)?
+        } else if action == "approve" {
+            approve_request(req, user, row, target, id, stored, env)?
+        } else if action == "deny" {
+            deny_request(req, user, row, target, id, stored, env)?
+        } else if action == "revoke" {
+            revoke_grant(req, user, row, target, id, stored, env)?
+        } else {
+            return json_error(404, JIT_NOT_FOUND)
+        }
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail server_error(),
+    }
+    out
+}
+
+// The requester cancels a pending request (apiAccessDecision, cancel).
+priv fn cancel_request(req: http.Request, user: i64, move row: wrm.access_requests.RequestRow, target: str, id: i64, stored: Map<str, str>, env: Map<str, str>) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { sql.Error } {
+    if row.user_id != user {
+        return json_error(403, JIT_OWN_CANCEL)
+    }
+    if row.status != "pending" {
+        return json_error(409, JIT_CANCEL_STATE)
+    }
+    if wrm.access_requests.cancel(id)? != 1 {
+        return json_error(409, JIT_ALREADY_DECIDED)
+    }
+    let p = Vec.new<str>()
+    p.push(kv_i("request_id", id))
+    p.push(kv_i("conn_id", row.conn_id))
+    p.push(kv_s("scope_kind", row.scope_kind))
+    p.push(kv_s("scope_value", row.scope_value))
+    audit_write_ref(stored, env, ip_of(req, stored, env), username_of(user), user, "access.cancel", target, obj_of(mut p), row.conn_id)
+    let shown = wrm.access_requests.RequestRow { status: "cancelled", ..row }
+    json_text(request_view(shown, 0i64, Vec.new<str>())?)
+}
+
+// The connection a decision reads its rules from (jitDecisionTerms): the connection of the request, or, when it is
+// gone and no rule is set, an empty connection, as Go's zero meta.
+priv fn decision_conn(ix: wrm.access_index.Index, row: wrm.access_requests.RequestRow) -> wrm.access_index.IdxConn fails { http.Answered } {
+    match wrm.access_index.conn_of(ix, row.conn_id) {
+        .Some(m) => m,
+        .None => {
+            if ix.rules.len() > 0 {
+                fail refusal(409, JIT_GONE_CONN)
+            }
+            wrm.access_index.IdxConn { id: 0i64, name: "", host: "", protocol: "", user_id: 0i64, owner_admin: false, folder_id: .None, tags: Vec.new<str>(), jump_id: 0i64, unported: false }
+        }
+    }
+}
+
+// jitDecisionTerms: the terms of the rules that hold for the request now, and the servers its grant is for. The
+// rules are read for the requester; a scope request reads the rules of its scope.
+priv fn decision_terms(ix: wrm.access_index.Index, row: wrm.access_requests.RequestRow, stored: Map<str, str>, env: Map<str, str>) -> (wrm.access_policy.Effective, str) fails { http.Answered } {
+    if row.conn_id > 0 {
+        let m = decision_conn(ix, row)?
+        let rules = wrm.access_index.need_rules(ix_needs(ix, row.user_id, m)?)
+        let target = if row.target != "" { row.target.clone() } else { ix_route_servers(ix, m)? }
+        let eff = wrm.access_policy.effective_terms(rules, rule_settings(stored, env))
+        if rules.len() == 0 && row.approvers != "" {
+            eff.approvers = row.approvers.clone()
+        }
+        return (eff, target)
+    }
+    let rules = wrm.access_index.scope_rules_of(ix, row.scope_kind, row.scope_value)
+    let eff = wrm.access_policy.effective_terms(rules, rule_settings(stored, env))
+    if rules.len() == 0 && row.approvers != "" {
+        eff.approvers = row.approvers.clone()
+    }
+    (eff, row.target.clone())
+}
+
+// The text of an optional body field ("" when it is absent).
+priv fn text_or_empty(v: Option<str>) -> str {
+    match v {
+        .Some(s) => s.clone(),
+        .None => "",
+    }
+}
+
+// The body of an approval or a denial, read leniently (a body that does not decode is empty).
+priv fn decide_body(req: http.Request) -> AccessDecideBody {
+    match try { std.json.decode_bytes<AccessDecideBody>(req.body_bytes())? } catch {
+        std.json.Bad { .. } => AccessDecideBody { minutes: .None, note: .None },
+    } {
+        b => b,
+    }
+}
+
+// The note of a decision as the store keeps it (truncated to 300 bytes, trimmed).
+priv fn note_of(body: AccessDecideBody) -> str {
+    wrm.users.truncate_str(std.text.trim(text_or_empty(body.note)), 300)
+}
+
+// An approver grants a pending request for a duration (apiAccessDecision, approve).
+priv fn approve_request(req: http.Request, user: i64, move row: wrm.access_requests.RequestRow, target: str, id: i64, stored: Map<str, str>, env: Map<str, str>) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered, sql.Error } {
+    if row.status != "pending" {
+        return json_error(409, JIT_ALREADY_DECIDED)
+    }
+    if row.user_id == user {
+        return json_error(403, JIT_OWN_DECIDE)
+    }
+    if !approver_ok(user, row)? {
+        return json_error(403, JIT_NOT_APPROVER)
+    }
+    let (lock_on, _, _, _) = wrm.users.effective_lockdown(stored, env)
+    if lock_on {
+        return json_error(403, wrm.users.LOCKDOWN_MESSAGE)
+    }
+    let body = decide_body(req)
+    adm_step_up(req, user, stored, env, false, "access.approve")?
+    let ix = ix_load()?
+    let (eff, servers) = decision_terms(ix, row, stored, env)?
+    let role = jit_role(user)?
+    if !wrm.access_policy.who_allows(role, Vec.new<str>(), eff.approvers) {
+        return json_error(403, "${JIT_CHANGED}${eff.approvers}")
+    }
+    let max_min = if row.max_minutes > 0 && row.max_minutes < eff.max_minutes { row.max_minutes } else { eff.max_minutes }
+    let minutes = match body.minutes {
+        .Some(v) => if v > 0 { v } else { row.minutes },
+        .None => row.minutes,
+    }
+    if minutes < 1 || minutes > max_min {
+        return json_error(400, "Duration must be between 1 and ${std.text.show(max_min)} minutes")
+    }
+    let now = std.sys.Clock.wall()
+    let starts = std.time.format_rfc3339(now)
+    let expires = std.time.format_rfc3339(std.time.add(now, std.time.seconds(minutes * 60i64)) ?? now)
+    let note = note_of(body)
+    if wrm.access_requests.approve(id, user, starts, note, expires, minutes, eff.approvers, servers)? != 1 {
+        return json_error(409, JIT_ALREADY_DECIDED)
+    }
+    let p = Vec.new<str>()
+    p.push(kv_i("request_id", id))
+    p.push(kv_i("grant_id", id))
+    p.push(kv_i("conn_id", row.conn_id))
+    p.push(kv_s("requester", username_of(row.user_id)))
+    p.push(kv_i("requester_id", row.user_id))
+    p.push(kv_i("minutes", minutes))
+    p.push(kv_s("expires_at", expires))
+    p.push(kv_s("note", note))
+    p.push(kv_s("scope_kind", row.scope_kind))
+    p.push(kv_s("scope_value", row.scope_value))
+    audit_write_ref(stored, env, ip_of(req, stored, env), username_of(user), user, "access.approve", target, obj_of(mut p), row.conn_id)
+    let shown = wrm.access_requests.RequestRow { status: "approved", decided_by: user, decided_at: starts.clone(), decision_note: note, starts_at: starts, expires_at: expires, minutes: minutes, ..row }
+    notify_requester(shown.clone(), ("Access approved", "Your just-in-time access to ${target} is active for ${std.text.show(minutes)} minutes."), ("Pristup odobren", "Tvoj just-in-time pristup za ${target} je aktivan ${std.text.show(minutes)} minuta."), now)
+    json_text(request_view(shown, 0i64, Vec.new<str>())?)
+}
+
+// An approver refuses a pending request (apiAccessDecision, deny).
+priv fn deny_request(req: http.Request, user: i64, move row: wrm.access_requests.RequestRow, target: str, id: i64, stored: Map<str, str>, env: Map<str, str>) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { sql.Error } {
+    if row.status != "pending" {
+        return json_error(409, JIT_ALREADY_DECIDED)
+    }
+    if row.user_id == user {
+        return json_error(403, JIT_OWN_DECIDE)
+    }
+    if !approver_ok(user, row)? {
+        return json_error(403, JIT_NOT_APPROVER)
+    }
+    let note = note_of(decide_body(req))
+    let now = std.sys.Clock.wall()
+    let decided_at = std.time.format_rfc3339(now)
+    if wrm.access_requests.deny(id, user, decided_at, note)? != 1 {
+        return json_error(409, JIT_ALREADY_DECIDED)
+    }
+    let p = Vec.new<str>()
+    p.push(kv_i("request_id", id))
+    p.push(kv_i("conn_id", row.conn_id))
+    p.push(kv_s("requester", username_of(row.user_id)))
+    p.push(kv_i("requester_id", row.user_id))
+    p.push(kv_s("note", note))
+    p.push(kv_s("scope_kind", row.scope_kind))
+    p.push(kv_s("scope_value", row.scope_value))
+    audit_write_ref(stored, env, ip_of(req, stored, env), username_of(user), user, "access.deny", target, obj_of(mut p), row.conn_id)
+    let shown = wrm.access_requests.RequestRow { status: "denied", decided_by: user, decided_at: decided_at, decision_note: note, ..row }
+    notify_requester(shown.clone(), ("Access denied", "Your request for just-in-time access to ${target} was denied."), ("Pristup odbijen", "Tvoj zahtjev za just-in-time pristup za ${target} je odbijen."), now)
+    json_text(request_view(shown, 0i64, Vec.new<str>())?)
+}
+
+// An approver or the requester ends an approved grant (apiAccessDecision, revoke). The live sessions of the grant are
+// not ended in this build (the live-session model is not ported).
+priv fn revoke_grant(req: http.Request, user: i64, move row: wrm.access_requests.RequestRow, target: str, id: i64, stored: Map<str, str>, env: Map<str, str>) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered, sql.Error } {
+    if row.user_id != user && !approver_ok(user, row)? {
+        return json_error(403, JIT_REVOKE_WHO)
+    }
+    if row.status != "approved" {
+        return json_error(409, JIT_REVOKE_STATE)
+    }
+    adm_step_up(req, user, stored, env, false, "access.revoke")?
+    let now = std.sys.Clock.wall()
+    let revoked_at = std.time.format_rfc3339(now)
+    if wrm.access_requests.revoke(id, user, revoked_at)? != 1 {
+        return json_error(409, JIT_REVOKE_GONE)
+    }
+    let p = Vec.new<str>()
+    p.push(kv_i("request_id", id))
+    p.push(kv_i("grant_id", id))
+    p.push(kv_i("conn_id", row.conn_id))
+    p.push(kv_i("revoked_for", row.user_id))
+    p.push(kv_s("scope_kind", row.scope_kind))
+    p.push(kv_s("scope_value", row.scope_value))
+    audit_write_ref(stored, env, ip_of(req, stored, env), username_of(user), user, "access.revoke", target, obj_of(mut p), row.conn_id)
+    let shown = wrm.access_requests.RequestRow { status: "revoked", revoked_by: user, revoked_at: revoked_at, ..row }
+    notify_requester(shown.clone(), ("Access revoked", "Your just-in-time access to ${target} was revoked."), ("Pristup opozvan", "Tvoj just-in-time pristup za ${target} je opozvan."), now)
+    json_text(request_view(shown, 0i64, Vec.new<str>())?)
+}

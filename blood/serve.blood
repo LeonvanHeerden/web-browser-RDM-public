@@ -355,6 +355,40 @@ service WrmApi {
     @http.delete(path: "/api/admin/teams/{id}")
     @http.request(req)
     fn admin_teams_delete(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    // The just-in-time access routes (access_routes.blood; jit.go apiAccessHandler and jit_manage.go): the requests,
+    // the pending list, the grants, and the decisions on one request.
+    @http.get(path: "/api/access/requests")
+    @http.request(req)
+    fn access_requests_list(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/access/requests")
+    @http.request(req)
+    fn access_requests_create(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.get(path: "/api/access/pending")
+    @http.request(req)
+    fn access_pending(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.get(path: "/api/access/grants")
+    @http.request(req)
+    fn access_grants(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/access/requests/{id}/cancel")
+    @http.request(req)
+    fn access_cancel(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/access/requests/{id}/approve")
+    @http.request(req)
+    fn access_approve(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/access/requests/{id}/deny")
+    @http.request(req)
+    fn access_deny(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/access/requests/{id}/revoke")
+    @http.request(req)
+    fn access_revoke(id: str, req: http.Request) -> http.Response fails { http.Answered }
 }
 
 // The layer reads and writes the real database, the same resolution the
@@ -541,7 +575,7 @@ priv fn finish_sign_in(req: http.Request, user: wrm.users.UserRow, stored: Map<s
         audit_write(stored, env, ip, user.id, user.username, "auth.break_glass_login", user.username, "{\"ip\":${ip_q}}")
         wrm.break_glass.notify_other_admins(user.id, user.username, ip, now)
     }
-    let me = me_payload(user, restricted, stored, env, .None)
+    let me = me_payload(user, restricted, stored, env, .None, approval_counts(user.id))
     (json_ok(me).with_added_header("Set-Cookie", made.1), true)
 }
 
@@ -1096,7 +1130,7 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
             // lock is not the browser kind. Screen lock itself is not ported
             // yet, so locked_at stays empty and this reads false.
             let locked = s.locked_at.len() > 0 && wrm.settings.get_setting("screen_lock_mode", stored, env) != "browser"
-            json_ok(me_payload(u, s.restricted, stored, env, .Some(locked)))
+            json_ok(me_payload(u, s.restricted, stored, env, .Some(locked), approval_counts(s.user_id)))
         } catch {
             _ => fail http.Answered { answer: json_error(503, wrm.users.DB_DOWN_MESSAGE) }
         }
@@ -1483,6 +1517,42 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
 
     fn admin_cli_reset_reject(id: str, req: http.Request) -> http.Response fails { http.Answered } {
         admin_cli_reset_decide_route(id, false, req)?
+    }
+
+    fn access_requests_list(req: http.Request) -> http.Response fails { http.Answered } {
+        access_list_route(req)?
+    }
+
+    fn access_requests_create(req: http.Request) -> http.Response fails { http.Answered } {
+        access_create_route(req)?
+    }
+
+    fn access_pending(req: http.Request) -> http.Response fails { http.Answered } {
+        access_pending_route(req)?
+    }
+
+    fn access_grants(req: http.Request) -> http.Response fails { http.Answered } {
+        if us_query(req, "all")? == "1" {
+            access_other_grants_route(req)?
+        } else {
+            access_grants_route(req)?
+        }
+    }
+
+    fn access_cancel(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        access_decide_route(id, "cancel", req)?
+    }
+
+    fn access_approve(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        access_decide_route(id, "approve", req)?
+    }
+
+    fn access_deny(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        access_decide_route(id, "deny", req)?
+    }
+
+    fn access_revoke(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        access_decide_route(id, "revoke", req)?
     }
 }
 
