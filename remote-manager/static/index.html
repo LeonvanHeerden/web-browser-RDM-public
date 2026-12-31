@@ -8190,8 +8190,8 @@ Object.assign(LANGS.hr, {
   cm_on: 'Prati ovaj poslužitelj', cm_interval: 'Provjeri svakih', cm_more: 'Granice, provjere i log upozorenja…',
   cm_save_failed: 'Veza je spremljena, ali njezine postavke monitoringa nisu', cm_skipped: 'Monitoring radi samo za vaše vlastite SSH i SFTP veze',
 });
-Object.assign(LANGS.en, { share_fold:'Open or close {name}' });
-Object.assign(LANGS.hr, { share_fold:'Otvori ili zatvori {name}' });
+Object.assign(LANGS.en, { share_fold:'Open or close {name}', term_stalled:'No answer from the server' });
+Object.assign(LANGS.hr, { share_fold:'Otvori ili zatvori {name}', term_stalled:'Server ne odgovara' });
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 // textOr returns the text of a key that not everything has, or something else.
 function textOr(k, other) { const v = t(k); return v === k ? other : v; }
@@ -18486,7 +18486,8 @@ function setTermState(wo, state) {
 function setupSSH(wo) {
   if (!wo.term) return;
   if (!wo.connId) { wo.term.write('\r\n\x1b[33m' + t('no_conn_selected') + '\x1b[0m\r\n'); return; }
-  clearTimeout(wo._reconnectT); clearInterval(wo._countdownT);
+  clearTimeout(wo._reconnectT); clearInterval(wo._countdownT); clearTimeout(wo._stableT);
+  stopTermHeartbeat(wo);
   if (wo.socket) { try { wo.socket.close(); } catch(_) {} }
   hideTermOverlay(wo);
   fitTerm(wo);
@@ -18508,6 +18509,7 @@ function setupSSH(wo) {
   ws.onopen = () => { if (wo.socket === ws) sendTermResize(wo, wo.term.cols, wo.term.rows, true); };
   ws.onmessage = e => {
     if (wo.socket !== ws) return;
+    wo._lastSeen = Date.now(); // any frame, a pong included, shows that the socket is alive
     if (typeof e.data === 'string') {
       let m = null;
       if (e.data.charAt(0) === '{') { try { m = JSON.parse(e.data); } catch(_) {} }
@@ -18532,7 +18534,11 @@ function handleTermControl(wo, m) {
   if (m.type === 'status' && m.state === 'connected') {
     showRecBadge(wo, !!m.recording);
     wo.everConnected = true;
-    wo.reconnectAttempts = 0;
+    // The retry ladder restarts only after the connection has stayed up for a while: a session
+    // that connects and drops at once must not reset it on every cycle.
+    clearTimeout(wo._stableT);
+    wo._stableT = setTimeout(() => { wo.reconnectAttempts = 0; }, TERM_STABLE_MS);
+    startTermHeartbeat(wo, wo.socket);
     setTermState(wo, 'connected');
     // PTY might have been created before the last fit — make sure the server knows.
     fitTerm(wo);
@@ -18568,11 +18574,15 @@ function showRecBadge(wo, on) {
 function handleTermClose(wo, ws, ev) {
   if (wo.socket !== ws) return; // an old socket we replaced on purpose
   wo.socket = null;
+  stopTermHeartbeat(wo);
+  clearTimeout(wo._stableT);
   showRecBadge(wo, false);
   if (!wo.term || wo._disposed) return;
   wo.flowPaused = false;
   let reason, auto = false;
-  if (ev.code === 1000) {
+  if (ev.stalled) { // no answer from the server (see handleTermStall)
+    reason = t('term_stalled'); auto = true;
+  } else if (ev.code === 1000) {
     reason = t('session_ended');
   } else if (ev.code === 4001) {
     reason = wo.lastError || ev.reason || t('connect_failed');
@@ -18590,14 +18600,77 @@ function handleTermClose(wo, ws, ev) {
   setTermState(wo, 'disconnected');
   wo.canReconnect = true;
   if (!wo.reconnectAttempts) wo.term.write('\r\n\x1b[33m● ' + reason + ' — ' + t('press_enter_reconnect') + '\x1b[0m\r\n');
-  if (auto && settings.autoReconnect && (wo.reconnectAttempts || 0) < 10 && navigator.onLine !== false) {
-    const delay = Math.min(30000, 1000 * Math.pow(2, wo.reconnectAttempts || 0));
+  if (auto && settings.autoReconnect && (wo.reconnectAttempts || 0) < TERM_MAX_RETRIES && navigator.onLine !== false) {
+    const delay = termBackoffMs(wo.reconnectAttempts || 0);
     wo.reconnectAttempts = (wo.reconnectAttempts || 0) + 1;
     showTermOverlay(wo, reason, delay);
     wo._reconnectT = setTimeout(() => reconnectTerm(wo, true), delay);
   } else {
     showTermOverlay(wo, reason, 0);
   }
+}
+
+// ── Health of an open terminal socket ──
+// The server answers every "ping" with a "pong" (ssh_ws.go). A socket counts as stalled only
+// after no frame has arrived for TERM_STALL_MS, which is three unanswered pings, so one lost
+// packet on a mobile link does not drop a working session. Pings are sent only while the line
+// is silent: output itself proves that the link works.
+const TERM_PING_MS = 15000;   // ping after this much silence
+const TERM_STALL_MS = 45000;  // no frame for this long: the socket is stalled
+const TERM_PROBE_MS = 3000;   // time a probe (after a resume or an "online" event) has to get an answer
+const TERM_STABLE_MS = 30000; // a connection must stay up this long before the retry ladder restarts
+const TERM_MAX_RETRIES = 10;  // automatic attempts; after that the user presses Enter
+
+// Delay before automatic attempt n: a random point in the upper half of an exponential ceiling
+// (1 s, 2 s, 4 s … at most 5 min). The jitter keeps the tabs of one server from retrying in the
+// same instant after a restart.
+function termBackoffMs(n) {
+  const ceil = Math.min(300000, 1000 * Math.pow(2, Math.max(0, n)));
+  return Math.round(ceil / 2 + Math.random() * ceil / 2);
+}
+
+function startTermHeartbeat(wo, ws) {
+  stopTermHeartbeat(wo);
+  wo._lastSeen = Date.now();
+  wo._lastPing = 0;
+  wo._hbT = setInterval(() => {
+    if (wo.socket !== ws) { stopTermHeartbeat(wo); return; }
+    const now = Date.now();
+    if (now - wo._lastSeen >= TERM_STALL_MS) { handleTermStall(wo, ws); return; }
+    if (now - wo._lastSeen >= TERM_PING_MS && now - wo._lastPing >= TERM_PING_MS) {
+      wo._lastPing = now;
+      sendTermCtl(wo, {type: 'ping'});
+    }
+  }, 5000);
+}
+
+function stopTermHeartbeat(wo) {
+  clearInterval(wo._hbT);
+  wo._hbT = null;
+}
+
+// The socket is open but nothing comes back: close it and take the normal reconnect path. The
+// browser does not report a dead link on its own, so this is the only signal that there is one.
+function handleTermStall(wo, ws) {
+  if (wo.socket !== ws) return;
+  stopTermHeartbeat(wo);
+  ws.onmessage = null; ws.onclose = null; // late frames or the close event must not run again
+  try { ws.close(); } catch(_) {}
+  handleTermClose(wo, ws, {code: 1006, reason: '', stalled: true});
+}
+
+// After a resume or an "online" event, check a connected terminal once. A live session keeps
+// its shell; only a probe without an answer reconnects.
+function probeTerm(wo) {
+  const ws = wo.socket;
+  if (!ws || ws.readyState !== 1 || wo.connState !== 'connected' || wo._probing) return;
+  const sent = Date.now();
+  wo._probing = true;
+  sendTermCtl(wo, {type: 'ping'});
+  setTimeout(() => {
+    wo._probing = false;
+    if (wo.socket === ws && (wo._lastSeen || 0) < sent) handleTermStall(wo, ws);
+  }, TERM_PROBE_MS);
 }
 
 // The server presented an unknown or changed SSH host key: explain and let the owner decide.
@@ -18776,10 +18849,21 @@ function openFilesForWin(winId, path) {
 }
 
 // Reconnect dropped terminals as soon as the network comes back.
+// A connection that is still open is only probed: a network report is often wrong (a loopback
+// server, a VPN switch), and a new connection would start a new shell.
 window.addEventListener('online', () => {
   winObjects.forEach(wo => {
-    if (wo.mode === 'ssh' && wo.term && wo.canReconnect && wo.everConnected && settings.autoReconnect) reconnectTerm(wo, true);
+    if (wo.mode !== 'ssh' || !wo.term) return;
+    if (wo.canReconnect && wo.everConnected && settings.autoReconnect) reconnectTerm(wo, true);
+    else probeTerm(wo);
   });
+});
+
+// Returning to the page (a phone unlocked, a tab shown again): the browser may have frozen the
+// socket while the page was hidden, so probe every connected terminal.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  winObjects.forEach(wo => { if (wo.mode === 'ssh') probeTerm(wo); });
 });
 
 // ══ PERMISSIONS OF A WINDOW (shared connections) ══════
