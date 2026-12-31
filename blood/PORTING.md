@@ -465,8 +465,9 @@ in Go's order and with Go's details. Each entry is chained by `append_in`, the t
 body of `append_entry`, so the signed mark moves in that transaction; the remembered mark
 is moved after the commit. The gates (`audit_enabled`) and the data key are read before
 the transaction. An entry the database refuses fails the whole creation (503, no account,
-no choice stored, the setup code still valid). This is the stricter option, chosen on the
-recommendation (decision 0e); Go keeps the account and queues the entry instead. The
+no choice stored, the setup code still valid). This is the stricter option. The owner has not
+ruled on it: it was the implementer's choice, kept until the owner decides (open item 0e). Go keeps
+the account and queues the entry instead. The
 program-log line is printed before the write, as Go's auditWrite logs before it appends,
 so a refused write still shows its line. An ordinary registration keeps its `auth.register`
 after the insert, as before. The writes do not go through the queue, so nothing is queued
@@ -1051,8 +1052,11 @@ as of 2026-12-30.
    (users.go: the insert, then `clearSetupCode`, then the choices). The single
    transaction is a deviation from Go, recorded here. The first account's audit entries
    (`auth.register` and the choices' entries) are in that transaction too: an entry the
-   database refuses fails the creation (Go keeps the account and queues the entry). Decided
-   on the recommendation, the stricter option (see the P4 first-run entry).
+   database refuses fails the creation (Go keeps the account and queues the entry). **Open:**
+   the owner has not ruled on this refusal. It was the implementer's choice, not the owner's
+   decision (the owner approved the single transaction only). The code keeps the stricter
+   refusal until the owner chooses: keep it, or match Go and queue the entry. See the P4
+   first-run entry.
 1. ~~**Crypto gate:**~~ **Decided (2026-12-28): use Blood's crypto**, in the
    Go-compatible format (see blocker 1 above and `blood/crypto.blood`). The
    caveat stands: Blood's crypto is unaudited, so the Go binary stays the
