@@ -288,6 +288,24 @@ service WrmApi {
     @http.get(path: "/api/admin/audit")
     @http.request(req)
     fn admin_audit_list(req: http.Request) -> http.Response fails { http.Answered }
+
+    // The SIEM destinations, the jsonl kind only (admin_siem_routes.blood; siem.go apiAdminSIEMHandler):
+    // the list and the create on the collection, the update and the delete on one destination.
+    @http.get(path: "/api/admin/siem")
+    @http.request(req)
+    fn admin_siem_list(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/admin/siem")
+    @http.request(req)
+    fn admin_siem_create(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/api/admin/siem/{id}")
+    @http.request(req)
+    fn admin_siem_update(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/api/admin/siem/{id}")
+    @http.request(req)
+    fn admin_siem_delete(id: str, req: http.Request) -> http.Response fails { http.Answered }
 }
 
 // The layer reads and writes the real database, the same resolution the
@@ -1358,6 +1376,22 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
     // The audit list (admin_audit_routes.blood).
     fn admin_audit_list(req: http.Request) -> http.Response fails { http.Answered } {
         admin_audit_list_route(req)?
+    }
+
+    fn admin_siem_list(req: http.Request) -> http.Response fails { http.Answered } {
+        admin_siem_list_route(req)?
+    }
+
+    fn admin_siem_create(req: http.Request) -> http.Response fails { http.Answered } {
+        admin_siem_create_route(req)?
+    }
+
+    fn admin_siem_update(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        admin_siem_update_route(id, req)?
+    }
+
+    fn admin_siem_delete(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        admin_siem_delete_route(id, req)?
     }
 }
 

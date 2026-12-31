@@ -19,9 +19,10 @@ namespace wrm.siem_jsonl
 // Not the same as Go:
 //  - No backoff. Go waits 10 s to 5 min between the tries of a failing destination (in memory);
 //    here the next stored entry is the next try.
-//  - No lock around the pass. It runs on the request that stored the entry. Two requests that store
-//    at the same time could both export the same lines; this must be checked before requests run on
-//    worker threads (blood/PORTING.md). Go's siemRunMu is not ported.
+//  - No lock around the pass. It runs on the request that stored the entry, and every request of
+//    http.serve runs on one reactor thread, so two passes do not overlap (the check and its evidence:
+//    blood/PORTING.md, S3). Go's siemRunMu is not ported; a lock is needed before requests run on
+//    worker threads.
 //  - The observer's version is this build's name, not Go's AppVersion. A path that ends in a slash is
 //    refused (Go cleans the path first and accepts it).
 //  - A failed write is logged to the program log as well as recorded (Go only records it).
@@ -40,6 +41,9 @@ pub const MAX_DEST: i64 = 20
 pub const PRODUCT: str = "WRM PRO"
 pub const OBSERVER_VERSION: str = "wrm-blood 0.2.0 (Blood port of WRM PRO)"
 const KIND_JSONL: str = "jsonl"
+// The texts of siem.go's apply and saveSIEM (the administrator reads them).
+pub const NAME_MESSAGE: str = "enter a name, for example Splunk"
+pub const DUP_MESSAGE: str = "a destination with this name already exists"
 const REFUSED_KIND_NOTE: str = "sends the audit entries off this machine, and this build does not do that yet: only jsonl (a file on this host) is allowed. Off-machine kinds wait for the owner's decision on external channels (blood/PORTING.md, Alert and SIEM hooks)."
 
 // The table of siem.go's siem_destinations (main.go initDB: the same columns and defaults). The jsonl
@@ -680,13 +684,20 @@ pub struct DestSpec {
     config: str,
     enabled: bool,
     start_all: bool,
+    by: i64,
 }
 
-// create: a new destination (siem.go saveSIEM, for a new row). Only the jsonl kind is accepted: every
-// other kind is refused with the reason, and nothing is stored. The cursor starts at the newest entry
-// unless start_all is set (Go's start_from: now or all). config is a JSON object, "{}" for none.
-// It is private until the admin route is ported; the route calls it.
-priv fn create(spec: DestSpec) -> i64 needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, SiemError } {
+// The refusal of a kind other than jsonl, as the administrator reads it (create and update).
+pub fn refused_kind(kind: str) -> str {
+    "kind \"${kind}\" ${REFUSED_KIND_NOTE}"
+}
+
+// create: a new destination (siem.go saveSIEM, for a new row, after apply's checks in Go's order: the
+// name, the kind, the path, then the count and the name's uniqueness). Only the jsonl kind is accepted:
+// every other kind is refused with the reason, and nothing is stored. The cursor starts at the newest
+// entry unless start_all is set (Go's start_from: now or all). config is a JSON object, "{}" for none.
+// The admin route (admin_siem_routes.blood) calls it, after its own check of an unknown kind.
+pub fn create(spec: DestSpec) -> i64 needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, SiemError } {
     let name = spec.name
     let kind = spec.kind
     let path = spec.path
@@ -694,10 +705,10 @@ priv fn create(spec: DestSpec) -> i64 needs { sql.Db, std.sys.Clock, std.sys.Fs 
     let enabled = spec.enabled
     let start_all = spec.start_all
     if kind != KIND_JSONL {
-        fail .Refused { reason: "kind \"${kind}\" ${REFUSED_KIND_NOTE}" }
+        fail .Refused { reason: refused_kind(kind) }
     }
     if name.len() == 0 {
-        fail .Refused { reason: "enter a name for the destination" }
+        fail .Refused { reason: NAME_MESSAGE }
     }
     let object = try {
         match std.json.Value.parse(config)? {
@@ -710,19 +721,103 @@ priv fn create(spec: DestSpec) -> i64 needs { sql.Db, std.sys.Clock, std.sys.Fs 
     if !object {
         fail .Refused { reason: "the config of a destination is a JSON object, for example {\"actions\":[\"auth.\"]}" }
     }
+    check_path(path)?
     let count = sql"SELECT COUNT(*) FROM siem_destinations".scalar<i64>()?
     if count >= MAX_DEST {
         fail .Refused { reason: "at most ${std.text.show(MAX_DEST)} destinations" }
     }
     if sql"SELECT COUNT(*) FROM siem_destinations WHERE name = $name COLLATE NOCASE".scalar<i64>()? > 0 {
-        fail .Refused { reason: "a destination with this name already exists" }
+        fail .Refused { reason: DUP_MESSAGE }
     }
-    check_path(path)?
     let cursor = if start_all { 0i64 } else { sql"SELECT COALESCE(MAX(id), 0) FROM audit_log".scalar<i64>()? }
     let en: i64 = if enabled { 1i64 } else { 0i64 }
     let now = wrm.audit.now_rfc()
-    let _ = sql"INSERT INTO siem_destinations (name, kind, url, config, secret, enabled, cursor, created_at) VALUES ($name, $kind, $path, $config, '', $en, $cursor, $now)".exec()?
+    let by = spec.by
+    let _ = sql"INSERT INTO siem_destinations (name, kind, url, config, secret, enabled, cursor, created_by, created_at) VALUES ($name, $kind, $path, $config, '', $en, $cursor, $by, $now)".exec()?
     sql"SELECT id FROM siem_destinations WHERE name = $name".scalar<i64>()?
+}
+
+// One destination row as the admin route reads it: the columns of siem.go's siemCols that the jsonl kind
+// uses, and the kind, so that a row of another kind can be refused by id.
+@derive(sql.Row)
+pub struct DestRow {
+    id: i64,
+    name: str,
+    kind: str,
+    url: str,
+    config: str,
+    enabled: i64,
+    cursor: i64,
+    sent: i64,
+    failed: i64,
+    last_ok_at: str,
+    last_error: str,
+    last_error_at: str,
+    created_at: str,
+}
+
+// The jsonl destinations in id order (siemDestinations; the other kinds are not listed in this build).
+pub fn list_jsonl() -> Vec<DestRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, kind, url, config, enabled, cursor, sent, failed, last_ok_at, last_error, last_error_at, created_at FROM siem_destinations WHERE kind = 'jsonl' ORDER BY id".query_as<DestRow>()?
+}
+
+// The row of a destination by id, of any kind (loadSIEM). None when there is no such row.
+pub fn find(id: i64) -> Option<DestRow> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, name, kind, url, config, enabled, cursor, sent, failed, last_ok_at, last_error, last_error_at, created_at FROM siem_destinations WHERE id = $id".query_as<DestRow>()?
+    if rows.len() == 0 { .None } else { .Some(rows[0].clone()) }
+}
+
+// The newest id of the audit log, 0 for an empty log (siemJSON's count of the entries waiting).
+pub fn newest_entry() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COALESCE(MAX(id), 0) FROM audit_log".scalar<i64>()?
+}
+
+// siemJSON's state: off when the destination is disabled, failing when its last write failed, behind
+// when more than five batches wait, else ok.
+pub fn state_of(enabled: bool, last_error: str, waiting: i64) -> str {
+    if !enabled {
+        "off"
+    } else if last_error.len() > 0 {
+        "failing"
+    } else if waiting > BATCH * 5 {
+        "behind"
+    } else {
+        "ok"
+    }
+}
+
+// The stored config of a jsonl destination as Go's siemConfig marshals it when only the actions are
+// set: {"actions":[...]}, or "{}" for none. The route has cut the actions already.
+pub fn config_json(actions: Vec<str>) -> str {
+    if actions.len() == 0 {
+        return "{}"
+    }
+    let parts = Vec.new<str>()
+    for a in actions {
+        parts.push(str_json(a))
+    }
+    "{\"actions\":[${join(parts.view_of())}]}"
+}
+
+// update: the name, the path, the config and the enabled flag of an existing jsonl destination (siem.go
+// saveSIEM, for a row that exists). Checked as Go's apply and saveSIEM do: the name, the path, then the
+// name's uniqueness among the other rows. The cursor and the counts stay; the last error is cleared, as
+// Go's UPDATE clears it.
+pub fn update(id: i64, name: str, path: str, config: str, enabled: bool) -> () needs { sql.Db, std.sys.Fs } fails { sql.Error, SiemError } {
+    if name.len() == 0 {
+        fail .Refused { reason: NAME_MESSAGE }
+    }
+    check_path(path)?
+    if sql"SELECT COUNT(*) FROM siem_destinations WHERE name = $name COLLATE NOCASE AND id != $id".scalar<i64>()? > 0 {
+        fail .Refused { reason: DUP_MESSAGE }
+    }
+    let en: i64 = if enabled { 1i64 } else { 0i64 }
+    let _ = sql"UPDATE siem_destinations SET name = $name, url = $path, config = $config, enabled = $en, last_error = '' WHERE id = $id AND kind = 'jsonl'".exec()?
+}
+
+// delete: the row of a jsonl destination (siem.go's DELETE). Returns the number of rows removed.
+pub fn delete(id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM siem_destinations WHERE id = $id AND kind = 'jsonl'".exec()?
 }
 
 // ─── Tests: the decisions (the file and the pass are tested in siem_jsonl_test.blood) ───
@@ -778,4 +873,16 @@ test "details: sorted keys, Go's escapes, the text form for a non-JSON detail" {
     assert details_json("{\"k\":\"<x>&\"}") == "{\"k\":\"\\u003cx\\u003e\\u0026\"}"
     assert details_json("not json <tag>") == "{\"text\":\"not json \\u003ctag\\u003e\"}"
     assert details_json("{}") == "{}"
+}
+
+test "the state of a destination, and its stored config" {
+    assert state_of(false, "demo failure", 5000) == "off"
+    assert state_of(true, "demo failure", 0) == "failing"
+    assert state_of(true, "", 1001) == "behind"
+    assert state_of(true, "", 1000) == "ok"
+    assert config_json(Vec.new<str>()) == "{}"
+    let a = Vec.new<str>()
+    a.push("auth.")
+    a.push("admin.\"x\"")
+    assert config_json(a) == "{\"actions\":[\"auth.\",\"admin.\\\"x\\\"\"]}"
 }

@@ -1,0 +1,489 @@
+namespace wrm.serve
+
+// The SIEM destinations of the admin (remote-manager/siem.go apiAdminSIEMHandler), the jsonl kind only:
+// GET /api/admin/siem (the list), POST /api/admin/siem (create), PUT and DELETE /api/admin/siem/{id}.
+// The routes are declared in serve.blood; the table and the file are siem_jsonl.blood's.
+//
+// Go's order of the checks, kept: the CSRF rule (securityMiddleware, the writes), the administrator
+// (requireAdmin), the row (404 "Not found" for an id that is not there), the body (Bad JSON, for create and
+// update), the step-up (requireStepUp, under the policy require_step_up), the fields (apply: the name, then
+// the kind, then the path), the store (saveSIEM: the count and the name's uniqueness), the audit entry, and
+// the answer. The answers are Go's: {"id":N} for a create, {"ok":true} for an update and a delete.
+//
+// Not ported, and refused where the request asks for it (blood/PORTING.md, Alert and SIEM hooks): every kind
+// but jsonl. A kind Go does not know gets Go's own text (400); an off-machine kind (syslog, splunk, elastic,
+// sentinel, http) gets the reason of siem_jsonl.refused_kind (400), since Go has no refusal for those. A row of
+// another kind, found by id in a shared database, is refused by PUT and DELETE (400) and is left out of the
+// list. The test of a destination (/api/admin/siem/{id}/test) is not declared: the router answers it.
+//
+// Deviations: a secret in the body is read and not stored (no jsonl write takes one); the config keeps only
+// the actions (Go keeps the other fields of siemConfig, which a jsonl write never reads); the list has no
+// retry_at (no backoff is kept in memory); created_by is not set; a failed read of the destinations or the
+// alerts is logged and listed as empty (Go is silent about it); a failed write answers 503 where Go's delete
+// answers ok after its error is ignored; the body's keys are matched exactly (Go matches them without case),
+// and a body longer than 128 KiB is Bad JSON, as Go's LimitReader cuts it; a detail that is a number or a
+// boolean is not read as text (Go's detStr reads it); the answers have no trailing newline.
+
+// The text of an unknown kind (siem.go apply), and the kinds the list names (siemKinds).
+pub const SIEM_UNKNOWN_KIND: str = "unknown kind: use syslog, jsonl, splunk, elastic, sentinel or http"
+const SIEM_KINDS_JSON: str = "[\"syslog\",\"jsonl\",\"splunk\",\"elastic\",\"sentinel\",\"http\"]"
+// The most bytes a create or update body is read to (siemInput's LimitReader of 128 KiB).
+const SIEM_BODY_CAP: u64 = 131072u64
+
+// One alert row of the list (siem.go recentAlerts reads the newest security.alert entries).
+@derive(sql.Row)
+pub struct RecentAlert {
+    id: i64,
+    ts: str,
+    target: str,
+    details: str,
+}
+
+// The fields of a create or update body (siemInput). An absent or null field is None, so an update keeps
+// the stored value; start_from is "" when absent.
+pub struct SiemBody {
+    name: Option<str>,
+    kind: Option<str>,
+    url: Option<str>,
+    enabled: Option<bool>,
+    start_from: str,
+    actions: Option<Vec<str>>,
+}
+
+// ─── Pure helpers ────────────────────────────────────
+
+// siemKinds: the kinds the list names and the create knows of (an unknown one gets Go's text).
+priv fn siem_kind_known(kind: str) -> bool {
+    for k in ["syslog", "jsonl", "splunk", "elastic", "sentinel", "http"] {
+        if k == kind {
+            return true
+        }
+    }
+    false
+}
+
+// The body as siemInput decodes it. An empty body is an empty object (Go's io.EOF is no error). A body
+// that is not an object, a field of the wrong type, or a body longer than the cap is None (Bad JSON).
+priv fn siem_body(bytes: [u8]) -> Option<SiemBody> {
+    if bytes.len() == 0 {
+        return .Some(SiemBody { name: .None, kind: .None, url: .None, enabled: .None, start_from: "", actions: .None })
+    }
+    if bytes.len() > SIEM_BODY_CAP {
+        return .None
+    }
+    let root = try { std.json.Value.parse_bytes(bytes)? } catch { std.json.Bad { .. } => return .None }
+    let name: Option<str> = .None
+    let kind: Option<str> = .None
+    let url: Option<str> = .None
+    let enabled: Option<bool> = .None
+    let start_from = ""
+    let actions: Option<Vec<str>> = .None
+    let bad = false
+    match root {
+        std.json.Value.Null => {},
+        std.json.Value.Object { keys, values } => {
+            for i in 0..keys.len() {
+                let k = keys[i].clone()
+                let v = values[i].clone()
+                if k == "name" || k == "kind" || k == "url" || k == "start_from" || k == "secret" {
+                    match v {
+                        std.json.Value.Str { value } => {
+                            if k == "name" {
+                                name = .Some(value.clone())
+                            } else if k == "kind" {
+                                kind = .Some(value.clone())
+                            } else if k == "url" {
+                                url = .Some(value.clone())
+                            } else if k == "start_from" {
+                                start_from = value.clone()
+                            }
+                        },
+                        std.json.Value.Null => {},
+                        _ => { bad = true },
+                    }
+                } else if k == "enabled" {
+                    match v {
+                        std.json.Value.Bool { value } => { enabled = .Some(value) },
+                        std.json.Value.Null => {},
+                        _ => { bad = true },
+                    }
+                } else if k == "clear_secret" {
+                    match v {
+                        std.json.Value.Bool { .. } => {},
+                        std.json.Value.Null => {},
+                        _ => { bad = true },
+                    }
+                } else if k == "config" {
+                    match v {
+                        std.json.Value.Object { keys: ck, values: cv } => {
+                            let list = Vec.new<str>()
+                            for j in 0..ck.len() {
+                                if ck[j] == "actions" {
+                                    match cv[j].clone() {
+                                        std.json.Value.List { items } => {
+                                            for x in 0..items.len() {
+                                                match items[x].clone() {
+                                                    std.json.Value.Str { value } => { list.push(value.clone()) },
+                                                    _ => { bad = true },
+                                                }
+                                            }
+                                        },
+                                        std.json.Value.Null => {},
+                                        _ => { bad = true },
+                                    }
+                                }
+                            }
+                            actions = .Some(list)
+                        },
+                        std.json.Value.Null => {},
+                        _ => { bad = true },
+                    }
+                }
+            }
+        },
+        _ => return .None,
+    }
+    if bad {
+        return .None
+    }
+    .Some(SiemBody { name: name, kind: kind, url: url, enabled: enabled, start_from: start_from, actions: actions })
+}
+
+// Go's apply on the name and the address: trimmed, then cut to 60 and 500 bytes.
+priv fn siem_name(raw: str) -> str {
+    wrm.users.truncate_str(std.text.trim(raw), 60u64)
+}
+
+priv fn siem_path(raw: str) -> str {
+    wrm.users.truncate_str(std.text.trim(raw), 500u64)
+}
+
+// Go's apply on the actions: each one trimmed, an empty one left out, at most 50 kept, each cut to 60 bytes.
+priv fn siem_actions(list: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for a in list {
+        let t = std.text.trim(a)
+        if t.len() > 0 && out.len() < 50u64 {
+            out.push(wrm.users.truncate_str(t, 60u64))
+        }
+    }
+    out
+}
+
+// The members of a list, joined with commas.
+priv fn siem_join(parts: Vec<str>) -> str {
+    let out = ""
+    let first = true
+    for p in parts {
+        if first {
+            out.push(p)
+            first = false
+        } else {
+            out.push(",")
+            out.push(p)
+        }
+    }
+    out
+}
+
+// Go's detStr: the text of a key of an entry's details, "" when the key is absent or not text.
+priv fn detail_text(details: str, key: str) -> str {
+    let root = try { std.json.Value.parse(details)? } catch { std.json.Bad { .. } => return "" }
+    match root {
+        std.json.Value.Object { keys, values } => {
+            let out = ""
+            for i in 0..keys.len() {
+                if keys[i] == key {
+                    match values[i].clone() {
+                        std.json.Value.Str { value } => { out = value.clone() },
+                        _ => { out = "" },
+                    }
+                }
+            }
+            out
+        },
+        _ => "",
+    }
+}
+
+// One destination as siemJSON writes it, with Go's keys in sorted order. The config is the stored text,
+// which is the marshal of the same struct. waiting is the entries after the cursor (newest is the newest
+// id of the audit log).
+priv fn dest_json(r: wrm.siem_jsonl.DestRow, newest: i64) -> str {
+    let waiting: i64 = if newest > r.cursor { newest - r.cursor } else { 0i64 }
+    let en = r.enabled == 1i64
+    let state = wrm.siem_jsonl.state_of(en, r.last_error, waiting)
+    let en_text = if en { "true" } else { "false" }
+    let id = std.text.show(r.id)
+    let failed = std.text.show(r.failed)
+    let sent = std.text.show(r.sent)
+    let wait_text = std.text.show(waiting)
+    let config = r.config.clone()
+    let created = jstr(r.created_at)
+    let last_error = jstr(r.last_error)
+    let last_error_at = jstr(r.last_error_at)
+    let last_ok_at = jstr(r.last_ok_at)
+    let kind = jstr(r.kind)
+    let name = jstr(r.name)
+    let url = jstr(r.url)
+    let state_q = jstr(state)
+    "{\"config\":${config},\"created_at\":${created},\"enabled\":${en_text},\"failed\":${failed},\"has_secret\":false,\"id\":${id},\"kind\":${kind},\"last_error\":${last_error},\"last_error_at\":${last_error_at},\"last_ok_at\":${last_ok_at},\"name\":${name},\"sent\":${sent},\"state\":${state_q},\"url\":${url},\"waiting\":${wait_text}}"
+}
+
+// One alert as recentAlerts writes it, with Go's keys in sorted order.
+priv fn alert_json(a: RecentAlert) -> str {
+    let ip = jstr(detail_text(a.details, "ip"))
+    let summary = jstr(detail_text(a.details, "summary"))
+    let summary_hr = jstr(detail_text(a.details, "summary_hr"))
+    let user = jstr(detail_text(a.details, "user"))
+    let id = std.text.show(a.id)
+    let rule = jstr(a.target)
+    let ts = jstr(a.ts)
+    "{\"id\":${id},\"ip\":${ip},\"rule\":${rule},\"summary\":${summary},\"summary_hr\":${summary_hr},\"ts\":${ts},\"user\":${user}}"
+}
+
+// The answers of a write: {"ok":true}, and {"id":N} for a create.
+priv fn ok_answer() -> http.Response {
+    let o = std.json.object()
+    o.push("ok", std.json.Value.Bool { value: true })
+    json_ok(o.finish())
+}
+
+priv fn id_answer(id: i64) -> http.Response {
+    let o = std.json.object()
+    o.push("id", std.json.Value.from_i64(id))
+    json_ok(o.finish())
+}
+
+// The newest security.alert entries, newest first (recentAlerts with the limit).
+priv fn recent_alerts(limit: i64) -> Vec<RecentAlert> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, ts, COALESCE(target, '') AS target, COALESCE(details, '') AS details FROM audit_log WHERE action = 'security.alert' ORDER BY id DESC LIMIT $limit".query_as<RecentAlert>()?
+}
+
+// ─── The routes ──────────────────────────────────────
+
+// GET /api/admin/siem (apiAdminSIEMHandler, the list): the jsonl destinations, the kinds, the newest alerts
+// and the host name. The administrator comes first (requireAdmin).
+pub fn admin_siem_list_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let _admin = admin_user(req)?
+    let out = try {
+        wrm.store.ensure_schema()?
+        let rows = try { wrm.siem_jsonl.list_jsonl()? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("SIEM admin: the destinations cannot be read; the list is empty")
+                Vec.new<wrm.siem_jsonl.DestRow>()
+            },
+        }
+        let newest = try { wrm.siem_jsonl.newest_entry()? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("SIEM admin: the newest audit entry cannot be read; the waiting counts are 0")
+                0i64
+            },
+        }
+        let alerts = try { recent_alerts(20i64)? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("SIEM admin: the alerts cannot be read; the list shows none")
+                Vec.new<RecentAlert>()
+            },
+        }
+        let items = Vec.new<str>()
+        for r in rows {
+            items.push(dest_json(r, newest))
+        }
+        let alert_items = Vec.new<str>()
+        for a in alerts {
+            alert_items.push(alert_json(a))
+        }
+        let host = try { std.sys.Env.hostname()? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("SIEM admin: the host name cannot be read; the list says wrm")
+                "wrm"
+            },
+        }
+        let host_name = if host.len() == 0 { "wrm" } else { host.clone() }
+        let host_q = jstr(host_name)
+        let alerts_text = siem_join(alert_items)
+        let dests_text = siem_join(items)
+        let kinds = SIEM_KINDS_JSON
+        let body = "{\"alerts\":[${alerts_text}],\"destinations\":[${dests_text}],\"hostname\":${host_q},\"kinds\":${kinds}}"
+        http.Response.text(200, body).with_content_type("application/json")
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+    }
+    out
+}
+
+// POST /api/admin/siem (apiAdminSIEMHandler, the create; saveSIEM for a new row). The answer is {"id":N}.
+// The audit entry siem.destination_created is written after the row, so the export pass sends it too.
+pub fn admin_siem_create_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let user = admin_user(req)?
+    let body = match siem_body(req.body_bytes()) {
+        .Some(b) => b,
+        .None => return json_error(400, ADM_BAD_JSON),
+    }
+    let out = try {
+        wrm.store.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        adm_step_up(req, user, stored, env, false, "siem.destination")?
+        let name = siem_name(body.name.clone() ?? "")
+        let kind = std.text.trim(body.kind.clone() ?? "")
+        let path = siem_path(body.url.clone() ?? "")
+        if name.len() == 0 {
+            return json_error(400, wrm.siem_jsonl.NAME_MESSAGE)
+        }
+        if !siem_kind_known(kind) {
+            return json_error(400, SIEM_UNKNOWN_KIND)
+        }
+        let enabled = body.enabled ?? true
+        let start_from = body.start_from.clone()
+        let actions = siem_actions(body.actions.clone() ?? Vec.new<str>())
+        let spec = wrm.siem_jsonl.DestSpec { name: name.clone(), kind: kind.clone(), path: path.clone(), config: wrm.siem_jsonl.config_json(actions), enabled: enabled, start_all: start_from == "all", by: user }
+        let id = try { wrm.siem_jsonl.create(spec)? } catch {
+            wrm.siem_jsonl.SiemError.Refused { reason } => fail http.Answered { answer: json_error(400, reason.clone()) },
+            wrm.siem_jsonl.SiemError.Write { path: p } => fail http.Answered { answer: json_error(400, "the file ${p} cannot be used") },
+            _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+        }
+        let ip = ip_of(req, stored, env)
+        let username = username_of(user)
+        let en_text = if enabled { "true" } else { "false" }
+        let sid = std.text.show(id)
+        let started = if std.text.trim(start_from).len() == 0 { "now" } else { start_from.clone() }
+        let started_q = jstr(started)
+        let details = "{\"enabled\":${en_text},\"kind\":\"jsonl\",\"siem_id\":${sid},\"start_from\":${started_q}}"
+        audit_write(stored, env, ip, user, username, "siem.destination_created", name, details)
+        id_answer(id)
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+    }
+    out
+}
+
+// PUT /api/admin/siem/{id} (apiAdminSIEMHandler, the update; saveSIEM for a row that exists). A field the
+// body does not send keeps its stored value. The answer is {"ok":true}.
+pub fn admin_siem_update_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let user = admin_user(req)?
+    let out = try {
+        wrm.store.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let row = match wrm.siem_jsonl.find(int_param(id))? {
+            .Some(r) => r,
+            .None => return json_error(404, "Not found"),
+        }
+        if row.kind != "jsonl" {
+            return json_error(400, wrm.siem_jsonl.refused_kind(row.kind))
+        }
+        adm_step_up(req, user, stored, env, false, "siem.destination")?
+        let body = match siem_body(req.body_bytes()) {
+            .Some(b) => b,
+            .None => return json_error(400, ADM_BAD_JSON),
+        }
+        let name = siem_name(body.name.clone() ?? row.name.clone())
+        if name.len() == 0 {
+            return json_error(400, wrm.siem_jsonl.NAME_MESSAGE)
+        }
+        let kind = std.text.trim(body.kind.clone() ?? row.kind)
+        if !siem_kind_known(kind) {
+            return json_error(400, SIEM_UNKNOWN_KIND)
+        }
+        if kind != "jsonl" {
+            return json_error(400, wrm.siem_jsonl.refused_kind(kind))
+        }
+        let path = siem_path(body.url.clone() ?? row.url.clone())
+        let config = match body.actions.clone() {
+            .Some(list) => wrm.siem_jsonl.config_json(siem_actions(list)),
+            .None => row.config.clone(),
+        }
+        let enabled = body.enabled ?? (row.enabled == 1i64)
+        let _ = try { wrm.siem_jsonl.update(row.id, name, path, config, enabled)? } catch {
+            wrm.siem_jsonl.SiemError.Refused { reason } => fail http.Answered { answer: json_error(400, reason.clone()) },
+            wrm.siem_jsonl.SiemError.Write { path: p } => fail http.Answered { answer: json_error(400, "the file ${p} cannot be used") },
+            _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+        }
+        let ip = ip_of(req, stored, env)
+        let username = username_of(user)
+        let en_text = if enabled { "true" } else { "false" }
+        let sid = std.text.show(row.id)
+        let details = "{\"enabled\":${en_text},\"kind\":\"jsonl\",\"siem_id\":${sid}}"
+        audit_write(stored, env, ip, user, username, "siem.destination_updated", name, details)
+        ok_answer()
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+    }
+    out
+}
+
+// DELETE /api/admin/siem/{id} (apiAdminSIEMHandler, the delete). The answer is {"ok":true}.
+pub fn admin_siem_delete_route(id: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let user = admin_user(req)?
+    let out = try {
+        wrm.store.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let row = match wrm.siem_jsonl.find(int_param(id))? {
+            .Some(r) => r,
+            .None => return json_error(404, "Not found"),
+        }
+        if row.kind != "jsonl" {
+            return json_error(400, wrm.siem_jsonl.refused_kind(row.kind))
+        }
+        adm_step_up(req, user, stored, env, false, "siem.destination")?
+        let _ = wrm.siem_jsonl.delete(row.id)?
+        let ip = ip_of(req, stored, env)
+        let username = username_of(user)
+        let sid = std.text.show(row.id)
+        let details = "{\"kind\":\"jsonl\",\"siem_id\":${sid}}"
+        audit_write(stored, env, ip, user, username, "siem.destination_deleted", row.name, details)
+        ok_answer()
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+    }
+    out
+}
+
+// ─── Tests of the pure parts ─────────────────────────
+
+test "the body: an empty body is an empty object, a wrong type is Bad JSON" {
+    assert siem_body(std.bytes.of_str("").view_of()).is_some()
+    assert siem_body(std.bytes.of_str("{\"name\":\" demo \",\"enabled\":false,\"config\":{\"actions\":[\"auth.\"]}}").view_of()).is_some()
+    assert siem_body(std.bytes.of_str("{\"name\":1}").view_of()).is_none()
+    assert siem_body(std.bytes.of_str("[1]").view_of()).is_none()
+    assert siem_body(std.bytes.of_str("{\"config\":{\"actions\":[1]}}").view_of()).is_none()
+}
+
+test "the kinds: Go's six are known, anything else is unknown" {
+    assert siem_kind_known("jsonl")
+    assert siem_kind_known("syslog")
+    assert !siem_kind_known("ftp")
+    assert !siem_kind_known("")
+}
+
+test "the actions: trimmed, the empty ones left out, cut to 60 bytes" {
+    let raw = Vec.new<str>()
+    raw.push("  auth.  ")
+    raw.push("   ")
+    raw.push("0123456789012345678901234567890123456789012345678901234567890123456789")
+    let out = siem_actions(raw)
+    assert out.len() == 2
+    assert out[0] == "auth."
+    assert out[1].len() == 60
+}
+
+test "the detail text: a string key is read, anything else is empty" {
+    assert detail_text("{\"summary\":\"demo <x>\",\"n\":1}", "summary") == "demo <x>"
+    assert detail_text("{\"n\":1}", "n") == ""
+    assert detail_text("not json", "summary") == ""
+}
