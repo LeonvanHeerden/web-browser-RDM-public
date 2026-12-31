@@ -4,7 +4,7 @@ title: SSH terminal, snippets and broadcast
 section: Basics
 order: 30
 summary: Work in terminals; search, reconnect, snippets, run on connect, bookmarks and typing into many servers.
-keywords: terminal, ssh, console, shell, snippet, command, broadcast, multi, cssh, run on connect, bookmark, search, copy, paste, font, reconnect, recording
+keywords: terminal, ssh, console, shell, snippet, command, broadcast, multi, cssh, run on connect, bookmark, search, copy, paste, font, reconnect, recording, stalled, slow link, no answer
 ui: .term-wrap, .xterm, #modal-snippet, #modal-broadcast, #modal-bookmark, #snip-list
 open: snippets
 ---
@@ -14,6 +14,9 @@ Double-click an SSH connection to open a terminal. It is a full xterm (256 colou
 - **Ctrl+Shift+F** search in the terminal output; **Ctrl+Shift+C / V** copy and paste (selecting text copies it to the Clipboard panel).
 - **Enter** in a closed terminal reconnects; **↻** in the title bar does it any time.
 - **Ctrl+Shift+Space** (or ⚡ in the title bar) opens the snippet picker.
+
+## Slow or lost connections
+The terminal sends a short ping while the line is quiet. If nothing comes back from the server for 45 seconds, the terminal shows *No answer from the server* and reconnects by itself, up to ten times with a longer wait each time. When you come back to the page, or the network returns, WRM checks each open terminal at once: a session that still answers keeps its shell. After the tenth attempt press **Enter** or **↻**.
 
 ## Snippets
 Saved commands with variables such as `{{host}}`, `{{user}}` or `{{?Service=nginx}}` (asked when used).

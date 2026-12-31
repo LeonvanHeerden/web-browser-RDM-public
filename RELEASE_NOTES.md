@@ -1,14 +1,32 @@
-## Web Remote Manager PRO v14.63.4 - the Share dialog as a tree
+## Web Remote Manager PRO v14.64.0 - terminals on slow and unreliable links
 
 ### Changed
 
-- **Share dialog:** folders and connections are one tree, sorted by name. Open the folder you need and choose all of it, a subfolder or single connections (#209).
+- **Stalled terminals:** a terminal that gets no answer from the server for 45 seconds is closed and reconnects by itself, and the overlay says *No answer from the server*. Coming back to the page or the network, WRM checks each connected terminal first and reconnects only one that does not answer, so a working session keeps its shell.
+- **Automatic reconnect:** the wait between attempts is random (at most five minutes), so the tabs of one server do not retry together.
 
 ### Fixed
 
-- Notices that a recording passed its size limit once more reach the audit log in their order.
+- A terminal that connects and drops at once no longer restarts its retry count on every cycle.
+- The stop that runs over its time limit is always written to the log.
 
 ### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.64.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.64.0) download. No database change and no new settings.
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.63.4 - the Share dialog as a tree
+
+#### Changed
+
+- **Share dialog:** folders and connections are one tree, sorted by name. Open the folder you need and choose all of it, a subfolder or single connections (#209).
+
+#### Fixed
+
+- Notices that a recording passed its size limit once more reach the audit log in their order.
+
+#### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.63.4](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.4) download. No database change and no new settings. **With LDAP and a version before v14.63.3, read [UPGRADING](docs/UPGRADING.md) first:** groups outside the group base no longer count.
 

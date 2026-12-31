@@ -2,6 +2,11 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.63.4
+
+- **Database and settings:** no change.
+- **Terminals:** a terminal that gets no answer from the server for 45 seconds is closed and reconnects by itself (up to ten automatic attempts, as before). A terminal whose server still answers is not touched. Coming back to the page or the network probes each open terminal first, and reconnects only one that does not answer.
+
 ## Upgrading from v14.63.3
 
 - **Database and settings:** no change. Existing shares stay as they are.

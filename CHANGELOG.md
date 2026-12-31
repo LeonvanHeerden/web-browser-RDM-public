@@ -1,8 +1,24 @@
 ## [Unreleased]
 
+## [14.64.0] - 2026-12-31
+
+Terminals on slow and unreliable links.
+
+### Changed
+
+- **Stalled terminals:** a terminal that gets no answer from the server for 45 seconds is closed and reconnects by itself; the overlay says *No answer from the server*. A ping goes out after 15 seconds of silence, and any frame from the server counts as an answer. Before, such a terminal could look connected while keys went nowhere.
+- **Coming back:** returning to the page, or an "online" event, checks each connected terminal first. A probe with no answer within 3 seconds reconnects it; a session that still answers keeps its shell. Before, "online" reconnected only terminals that were already down.
+- **Automatic reconnect:** the wait between attempts is a random point in the upper half of an exponential ceiling (at most five minutes), so the tabs of one server do not all retry together. Ten automatic attempts, as before.
+
 ### Fixed
 
+- A terminal that connects and drops at once no longer restarts its retry count on every cycle; the count restarts only after the connection has stayed up for 30 seconds.
 - A stop that runs over its time limit is always written to the log. When the last steps ended at once while the first ones were stuck, the line was sometimes missing.
+
+### Database
+
+- No schema change and no new settings.
+- Tests: `tools/test-term-resilience.js`.
 
 ## [14.63.4] - 2026-12-25
 
