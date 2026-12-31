@@ -1,0 +1,480 @@
+namespace wrm.egress
+
+// Blood port of the decision layer of the egress guard: which addresses an outbound request may
+// reach. The Go source is remote-manager/security.go (guardEgressHost, guardEgressIP,
+// egressPrivateAllowed, isPrivateHost) and remote-manager/netguard.go (embeddedIPv4, addressForms,
+// nonPublicIP, isMetadataIP, nonPublicNets).
+//
+// Pure: no network I/O and no name lookup. The caller splits the host (port and brackets off),
+// normalises it with host_key and, for a name, resolves it and checks each address it gets with
+// address_refusal before dialling it (Go's dialEgressContext loop). The dialer, the HTTP transport
+// that pins each connection to a checked address and drops the proxy, the redirect rules and the
+// desktop and tool targets are not here (blood/PORTING.md, the egress guard).
+//
+// Go's net.IP is 16 bytes, and an IPv4 address is its IPv4-mapped form. Addr keeps that: an IPv4
+// address is ::ffff:a.b.c.d. Go's rules that depend on the form are kept: To4 (only the mapped form
+// is IPv4, a plain ::a.b.c.d is not), the text that egress_allow_hosts is compared with (an entry
+// matches an address only as Go's String prints it), and the IPv6 networks that never hold an IPv4
+// address.
+
+// An address as Go's 16 bytes, big-endian: hi holds bytes 0..7, lo bytes 8..15.
+@derive(Copy, std.Eq)
+pub struct Addr {
+    hi: u64,
+    lo: u64,
+}
+
+// egress_policy. Go compares the text with "public_only" and reads any other text as allow_private.
+@derive(Copy, std.Eq, std.Show)
+pub enum EgressPolicy {
+    AllowPrivate,
+    PublicOnly,
+}
+
+// Why a target is refused. Each variant is one of Go's refusals; the host name is not kept.
+@derive(Copy, std.Eq, std.Show)
+pub enum EgressRefusal {
+    MetadataName,     // guardEgressHost: a cloud metadata host name
+    MetadataAddress,  // guardEgressIP: a cloud metadata address, in any of its forms
+    LinkLocal,        // guardEgressIP: a link-local address, in any of its forms; no allowlist helps
+    PrivateName,      // public_only: localhost or *.localhost, not allowlisted
+    PrivateAddress,   // public_only: a private, loopback, reserved or multicast address, not allowlisted
+}
+
+// A network as Go's ParseCIDR leaves it. v4 networks hold IPv4 addresses only; an IPv6 network holds
+// the addresses that are not IPv4 (see net_contains).
+@derive(Copy)
+priv struct Net {
+    v4: bool,
+    base: Addr,
+    prefix: u64,
+}
+
+// The policy value the setting holds (Go: getSetting("egress_policy") == "public_only").
+priv fn policy_of(setting: str) -> EgressPolicy {
+    if setting == "public_only" {
+        EgressPolicy.PublicOnly
+    } else {
+        EgressPolicy.AllowPrivate
+    }
+}
+
+// The host text as the guard compares it: lower case, one trailing dot removed (Go's
+// strings.TrimSuffix(strings.ToLower(host), ".")). Port and brackets are the caller's to remove.
+priv fn host_key(raw: str) -> str {
+    let low = std.text.lower(raw)
+    if low.ends_with(".") {
+        low[0..low.len() - 1].clone()
+    } else {
+        low
+    }
+}
+
+// The address a parsed http.Ip stands for, in Go's 16-byte form (an IPv4 address is mapped).
+priv fn addr_of(ip: http.Ip) -> Addr {
+    match ip {
+        http.Ip.V4 { addr } => v4_of_bits(addr.to_u64()),
+        http.Ip.V6 { hi, lo } => Addr { hi: hi, lo: lo },
+    }
+}
+
+// net.ParseIP of a host text after the zone ("%...") is dropped, as guardEgressHost parses it.
+priv fn parse_host_ip(host: str) -> Option<Addr> {
+    let parts = host.split("%")
+    match http.parse_ip(parts[0]) {
+        .Some(ip) => .Some(addr_of(ip)),
+        .None => .None,
+    }
+}
+
+// net.ParseIP of a host text with no zone handling (Go's egressPrivateAllowed parses it so).
+priv fn parse_plain_ip(text: str) -> Option<Addr> {
+    match http.parse_ip(text) {
+        .Some(ip) => .Some(addr_of(ip)),
+        .None => .None,
+    }
+}
+
+// The address of an IPv4 value of 32 bits, in the mapped form.
+priv fn v4_of_bits(v: u64) -> Addr {
+    Addr { hi: 0u64, lo: 0x0000_FFFF_0000_0000u64 | v }
+}
+
+priv fn v4_of(b0: u64, b1: u64, b2: u64, b3: u64) -> Addr {
+    v4_of_bits((b0 << 24u64) | (b1 << 16u64) | (b2 << 8u64) | b3)
+}
+
+// Go's To4 != nil: an IPv4 address, or its IPv4-mapped form.
+priv fn is_v4(a: Addr) -> bool {
+    a.hi == 0u64 && (a.lo >> 32u64) == 0xFFFFu64
+}
+
+// The 32 bits of an IPv4 address (valid for is_v4 addresses only).
+priv fn v4_bits(a: Addr) -> u64 {
+    a.lo & 0xFFFF_FFFFu64
+}
+
+// Go's ip[i], for i from 0 to 15.
+priv fn byte_at(a: Addr, i: u64) -> u64 {
+    if i < 8u64 {
+        (a.hi >> (56u64 - 8u64 * i)) & 0xFFu64
+    } else {
+        (a.lo >> (56u64 - 8u64 * (i - 8u64))) & 0xFFu64
+    }
+}
+
+// Go's IsLoopback: 127/8, or exactly ::1.
+priv fn is_loopback(a: Addr) -> bool {
+    if is_v4(a) {
+        (v4_bits(a) >> 24u64) == 127u64
+    } else {
+        a.hi == 0u64 && a.lo == 1u64
+    }
+}
+
+// Go's IsUnspecified: 0.0.0.0 (mapped or not) or ::.
+priv fn is_unspecified(a: Addr) -> bool {
+    a.hi == 0u64 && (a.lo == 0u64 || a.lo == 0x0000_FFFF_0000_0000u64)
+}
+
+// Go's IsPrivate: 10/8, 172.16/12, 192.168/16, or fc00::/7.
+priv fn is_private(a: Addr) -> bool {
+    if is_v4(a) {
+        let v = v4_bits(a)
+        let o0 = v >> 24u64
+        let o1 = (v >> 16u64) & 0xFFu64
+        o0 == 10u64 || (o0 == 172u64 && (o1 & 0xF0u64) == 16u64) || (o0 == 192u64 && o1 == 168u64)
+    } else {
+        (a.hi >> 57u64) == 0x7Eu64
+    }
+}
+
+// Go's IsMulticast: 224/4, or ff00::/8.
+priv fn is_multicast(a: Addr) -> bool {
+    if is_v4(a) {
+        (v4_bits(a) >> 28u64) == 0xEu64
+    } else {
+        (a.hi >> 56u64) == 0xFFu64
+    }
+}
+
+// Go's IsLinkLocalUnicast: 169.254/16, or fe80::/10.
+priv fn is_link_local_unicast(a: Addr) -> bool {
+    if is_v4(a) {
+        (v4_bits(a) >> 16u64) == 0xA9FEu64
+    } else {
+        (a.hi >> 54u64) == 0x3FAu64
+    }
+}
+
+// Go's IsLinkLocalMulticast: 224.0.0/24, or ff?2:: (scope 2).
+priv fn is_link_local_multicast(a: Addr) -> bool {
+    if is_v4(a) {
+        (v4_bits(a) >> 8u64) == 0xE0_0000u64
+    } else {
+        byte_at(a, 0u64) == 0xFFu64 && (byte_at(a, 1u64) & 0x0Fu64) == 2u64
+    }
+}
+
+// Go's embeddedIPv4: the IPv4 address an IPv6 address carries. NAT64 64:ff9b::/96 (zeros in bytes
+// 4 to 11), 6to4 2002::/16 (bytes 2 to 5), and the IPv4-compatible ::a.b.c.d, except ::1 and ::.
+// Any other address, and every IPv4 address, is returned as it is.
+priv fn embedded(a: Addr) -> Addr {
+    if is_v4(a) {
+        return a
+    }
+    if (a.hi >> 32u64) == 0x0064_FF9Bu64 && (a.hi & 0xFFFF_FFFFu64) == 0u64 && (a.lo >> 32u64) == 0u64 {
+        return v4_of_bits(a.lo & 0xFFFF_FFFFu64)
+    }
+    if (a.hi >> 48u64) == 0x2002u64 {
+        return v4_of_bits((a.hi >> 16u64) & 0xFFFF_FFFFu64)
+    }
+    if a.hi == 0u64 && (a.lo >> 32u64) == 0u64 && !is_loopback(a) && !is_unspecified(a) {
+        return v4_of_bits(a.lo & 0xFFFF_FFFFu64)
+    }
+    a
+}
+
+// Go's addressForms: the embedded IPv4 address first, then, for the local NAT64 prefix
+// 64:ff9b:1::/48, the four places an IPv4 address may sit (RFC 6052: prefixes of 48, 56, 64, 96).
+priv fn forms(a: Addr) -> Vec<Addr> {
+    let out = Vec.new<Addr>()
+    out.push(embedded(a))
+    if (a.hi >> 16u64) == 0x0064_FF9B_0001u64 {
+        out.push(v4_of(byte_at(a, 6u64), byte_at(a, 7u64), byte_at(a, 9u64), byte_at(a, 10u64)))
+        out.push(v4_of(byte_at(a, 7u64), byte_at(a, 9u64), byte_at(a, 10u64), byte_at(a, 11u64)))
+        out.push(v4_of(byte_at(a, 9u64), byte_at(a, 10u64), byte_at(a, 11u64), byte_at(a, 12u64)))
+        out.push(v4_of(byte_at(a, 12u64), byte_at(a, 13u64), byte_at(a, 14u64), byte_at(a, 15u64)))
+    }
+    out
+}
+
+// Go's nonPublicNets, as ParseCIDR reads them.
+priv fn v4_net(b0: u64, b1: u64, b2: u64, b3: u64, prefix: u64) -> Net {
+    Net { v4: true, base: v4_of(b0, b1, b2, b3), prefix: prefix }
+}
+
+priv fn v6_net(hi: u64, lo: u64, prefix: u64) -> Net {
+    Net { v4: false, base: Addr { hi: hi, lo: lo }, prefix: prefix }
+}
+
+// Go's nonPublicIP: a private, loopback, unspecified, multicast or link-local address (of the
+// embedded IPv4 address, if any), or one of the reserved networks of nonPublicNets.
+priv fn non_public(a: Addr) -> bool {
+    let e = embedded(a)
+    if is_loopback(e) || is_unspecified(e) || is_private(e) || is_multicast(e) || is_link_local_unicast(e) {
+        return true
+    }
+    let nets = [
+        v4_net(0u64, 0u64, 0u64, 0u64, 8u64),
+        v4_net(100u64, 64u64, 0u64, 0u64, 10u64),
+        v4_net(168u64, 63u64, 129u64, 16u64, 32u64),
+        v4_net(192u64, 0u64, 0u64, 0u64, 24u64),
+        v4_net(198u64, 18u64, 0u64, 0u64, 15u64),
+        v4_net(240u64, 0u64, 0u64, 0u64, 4u64),
+        v6_net(0x0064_FF9B_0001_0000u64, 0u64, 48u64),
+        v6_net(0xFEC0_0000_0000_0000u64, 0u64, 10u64),
+    ]
+    let i: u64 = 0
+    while i < nets.len() {
+        if net_contains(nets[i], e) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+// The top p bits of a 64-bit difference are all zero (p at most 64).
+priv fn top_zero(diff: u64, p: u64) -> bool {
+    p == 0u64 || (diff >> (64u64 - p)) == 0u64
+}
+
+// Go's IPNet.Contains with the family rules of ParseCIDR and networkNumberAndMask:
+//  - an IPv4 network holds IPv4 addresses only, and compares their top bits;
+//  - an IPv6 network whose address is IPv4-mapped after masking (prefix 96 or more, mapped base)
+//    holds the IPv4 addresses, with prefix minus 96 bits;
+//  - any other IPv6 network holds the addresses that are not IPv4, and compares their top bits.
+priv fn net_contains(n: Net, a: Addr) -> bool {
+    if n.v4 {
+        is_v4(a) && top_zero((v4_bits(n.base) ^ v4_bits(a)) << 32u64, n.prefix)
+    } else if n.prefix >= 96u64 && is_v4(n.base) {
+        is_v4(a) && top_zero((v4_bits(n.base) ^ v4_bits(a)) << 32u64, n.prefix - 96u64)
+    } else {
+        let hp = if n.prefix < 64u64 { n.prefix } else { 64u64 }
+        let lp = if n.prefix > 64u64 { n.prefix - 64u64 } else { 0u64 }
+        !is_v4(a) && top_zero(n.base.hi ^ a.hi, hp) && top_zero(n.base.lo ^ a.lo, lp)
+    }
+}
+
+// Go's ParseCIDR for the entries of egress_allow_hosts: "address/prefix", the address parsed as
+// net.ParseIP (an IPv4-mapped text is IPv6, as netip reads it), the prefix decimal digits (a
+// leading zero is accepted, as Go does) and at most the address's bit count.
+priv fn parse_net(text: str) -> Option<Net> {
+    let parts = text.split("/")
+    if parts.len() != 2u64 {
+        return .None
+    }
+    let prefix = decimal(parts[1])?
+    let parsed = http.parse_ip(parts[0])
+    let .Some(ip) = parsed else {
+        return .None
+    }
+    let dotted = match ip {
+        http.Ip.V4 { .. } => true,
+        http.Ip.V6 { .. } => false,
+    }
+    let width: u64 = if dotted { 32u64 } else { 128u64 }
+    if prefix > width {
+        return .None
+    }
+    .Some(Net { v4: dotted, base: addr_of(ip), prefix: prefix })
+}
+
+// A decimal prefix of one to three digits (a longer one is out of range anyway).
+priv fn decimal(s: str) -> Option<u64> {
+    if s.len() == 0 || s.len() > 3 {
+        return .None
+    }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i).to_u64()
+        if c < 48u64 || c > 57u64 {
+            return .None
+        }
+        n = n * 10u64 + (c - 48u64)
+        i += 1u64
+    }
+    .Some(n)
+}
+
+// Whether the allowlist (egress_allow_hosts, comma separated) lists the host text, as Go's
+// egressPrivateAllowed does: an entry (trimmed, lower case, not empty) equal to the text, or a
+// network that holds the address the text parses to.
+priv fn listed(allow: str, host: str) -> bool {
+    let entries = allow.split(",")
+    let host_addr = parse_plain_ip(host)
+    let i: u64 = 0
+    while i < entries.len() {
+        let entry = std.text.lower(std.text.trim(entries[i]))
+        if entry.len() > 0u64 {
+            if entry == host {
+                return true
+            }
+            if entry.contains("/") && net_listed(entry, host_addr) {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+// The network entry holds the address (both must parse).
+priv fn net_listed(entry: str, host_addr: Option<Addr>) -> bool {
+    match (parse_net(entry), host_addr) {
+        (.Some(n), .Some(a)) => net_contains(n, a),
+        (.None, _) => false,
+        (_, .None) => false,
+    }
+}
+
+// Go's net.IP.String for the entries: dotted for an IPv4 or IPv4-mapped address, else the RFC 5952
+// text (lower-case hex, no leading zeros, the first longest run of two or more zero groups as ::).
+priv fn canonical_text(a: Addr) -> str {
+    if is_v4(a) {
+        let v = v4_bits(a)
+        return "${std.text.show(v >> 24u64)}.${std.text.show((v >> 16u64) & 0xFFu64)}.${std.text.show((v >> 8u64) & 0xFFu64)}.${std.text.show(v & 0xFFu64)}"
+    }
+    let groups = Vec.new<u64>()
+    let i: u64 = 0
+    while i < 8u64 {
+        groups.push(byte_at(a, 2u64 * i) * 256u64 + byte_at(a, 2u64 * i + 1u64))
+        i += 1u64
+    }
+    let best_start: u64 = 8u64
+    let best_len: u64 = 0u64
+    let j: u64 = 0
+    while j < 8u64 {
+        if groups[j] == 0u64 {
+            let k = j
+            while k < 8u64 && groups[k] == 0u64 {
+                k += 1u64
+            }
+            if k - j > best_len {
+                best_start = j
+                best_len = k - j
+            }
+            j = k
+        } else {
+            j += 1u64
+        }
+    }
+    if best_len < 2u64 {
+        best_start = 8u64
+        best_len = 0u64
+    }
+    let head = Vec.new<str>()
+    let t: u64 = 0
+    while t < best_start {
+        head.push(hex_group(groups[t]))
+        t += 1u64
+    }
+    let tail = Vec.new<str>()
+    let u = best_start + best_len
+    while u < 8u64 {
+        tail.push(hex_group(groups[u]))
+        u += 1u64
+    }
+    if best_len == 0u64 {
+        return std.text.join(head, ":")
+    }
+    "${std.text.join(head, ":")}::${std.text.join(tail, ":")}"
+}
+
+// One 16-bit group in lower-case hex, without leading zeros.
+priv fn hex_group(g: u64) -> str {
+    let out = "0"
+    let started = false
+    let k: u64 = 0
+    while k < 4u64 {
+        let d = (g >> (12u64 - 4u64 * k)) & 0xFu64
+        if started || d != 0u64 {
+            if !started {
+                out = ""
+            }
+            out = "${out}${HEX_DIGITS[d]}"
+            started = true
+        }
+        k += 1u64
+    }
+    out
+}
+
+const HEX_DIGITS: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+
+// Go's isMetadataIP: the cloud metadata addresses (AWS, Alibaba Cloud, Oracle, Azure, Google).
+priv fn is_metadata_one(x: Addr) -> bool {
+    x == v4_of(169u64, 254u64, 169u64, 254u64)
+        || x == v4_of(100u64, 100u64, 100u64, 200u64)
+        || x == v4_of(192u64, 0u64, 0u64, 192u64)
+        || x == v4_of(168u64, 63u64, 129u64, 16u64)
+        || x == Addr { hi: 0xFD00_0EC2_0000_0000u64, lo: 0x0254u64 }
+        || x == Addr { hi: 0xFD00_0EC2_0000_0000u64, lo: 0x0023u64 }
+        || x == Addr { hi: 0xFD20_00CE_0000_0000u64, lo: 0x0254u64 }
+}
+
+// Go's host names of the metadata services, as normalised (host_key).
+priv fn is_metadata_name(host: str) -> bool {
+    host == "metadata.google.internal" || host == "metadata.goog" || host == "instance-data"
+}
+
+// Go's isPrivateHost for a name: localhost and *.localhost. (Go's ParseIP branch of isPrivateHost
+// is never reached for a name: an IP text was taken by the address path.)
+priv fn is_private_name(host: str) -> bool {
+    host == "localhost" || host.ends_with(".localhost")
+}
+
+// Go's guardEgressHost: the decision for a host (normalised) before it is resolved. None when the
+// host may be used; an IP text is decided as an address (address_refusal), a name is allowed here
+// and its resolved addresses are checked later.
+priv fn host_refusal(policy: EgressPolicy, allow: str, host: str) -> Option<EgressRefusal> {
+    if is_metadata_name(host) {
+        return .Some(EgressRefusal.MetadataName)
+    }
+    match parse_host_ip(host) {
+        .Some(a) => address_refusal(policy, allow, host, a),
+        .None => {
+            if policy == EgressPolicy.PublicOnly && is_private_name(host) && !listed(allow, host) {
+                .Some(EgressRefusal.PrivateName)
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+// Go's guardEgressIP: the decision for an address that the host (a name or an IP text) reaches.
+// The address is the one that would be dialled. None when it may be used.
+priv fn address_refusal(policy: EgressPolicy, allow: str, host: str, a: Addr) -> Option<EgressRefusal> {
+    let f = forms(a)
+    let i: u64 = 0
+    while i < f.len() {
+        if is_metadata_one(f[i]) {
+            return .Some(EgressRefusal.MetadataAddress)
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < f.len() {
+        if is_link_local_unicast(f[i]) || is_link_local_multicast(f[i]) {
+            return .Some(EgressRefusal.LinkLocal)
+        }
+        i += 1u64
+    }
+    if policy == EgressPolicy.PublicOnly && non_public(a) && !listed(allow, host) && !listed(allow, canonical_text(a)) {
+        return .Some(EgressRefusal.PrivateAddress)
+    }
+    .None
+}

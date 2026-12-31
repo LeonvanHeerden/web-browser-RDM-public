@@ -1,0 +1,278 @@
+namespace wrm.egress
+
+// Tests of the egress guard's decision layer (egress.blood) against Go's rules (security.go and
+// netguard.go): each range with its edges, the two policy values, a name that resolves to a private
+// address (the resolved address is the input; nothing is resolved here), the IPv4-mapped and the
+// embedded forms, the allowlist, and the Go matrix (testdata/egress_go_matrix.txt, dumped from
+// remote-manager outside the repository). Invented names only: demo-web.example.com.
+
+priv fn a(text: str) -> Addr {
+    assert http.parse_ip(text).is_some()
+    addr_of(http.parse_ip(text) ?? http.Ip.V4 { addr: 0u32 })
+}
+
+// The refusal for a resolved address of demo-web.example.com.
+priv fn refused(policy: EgressPolicy, allow: str, text: str) -> Option<EgressRefusal> {
+    address_refusal(policy, allow, "demo-web.example.com", a(text))
+}
+
+priv fn decision_name(r: Option<EgressRefusal>) -> str {
+    match r {
+        .None => "Allowed",
+        .Some(EgressRefusal.MetadataName) => "MetadataName",
+        .Some(EgressRefusal.MetadataAddress) => "MetadataAddress",
+        .Some(EgressRefusal.LinkLocal) => "LinkLocal",
+        .Some(EgressRefusal.PrivateName) => "PrivateName",
+        .Some(EgressRefusal.PrivateAddress) => "PrivateAddress",
+    }
+}
+
+test "egress: the policy is public_only only for that exact text; any other text is allow_private, as in Go" {
+    assert policy_of("public_only") == EgressPolicy.PublicOnly
+    assert policy_of("allow_private") == EgressPolicy.AllowPrivate
+    assert policy_of("PUBLIC_ONLY") == EgressPolicy.AllowPrivate
+    assert policy_of("public_only ") == EgressPolicy.AllowPrivate
+    assert policy_of("") == EgressPolicy.AllowPrivate
+}
+
+test "egress: allow_private lets the private, loopback and reserved addresses through; link-local and metadata are refused anyway" {
+    let p = EgressPolicy.AllowPrivate
+    assert refused(p, "", "10.0.0.5").is_none()
+    assert refused(p, "", "192.168.1.10").is_none()
+    assert refused(p, "", "127.0.0.1").is_none()
+    assert refused(p, "", "::1").is_none()
+    assert refused(p, "", "fd00::1").is_none()
+    // 224.0.0/24 is link-local multicast in Go's IsLinkLocalMulticast, so it is refused as link-local
+    assert refused(p, "", "224.0.0.1") == Option.Some(EgressRefusal.LinkLocal)
+    assert refused(p, "", "224.0.1.1").is_none()
+    assert refused(p, "", "169.254.1.1") == Option.Some(EgressRefusal.LinkLocal)
+    assert refused(p, "", "169.254.169.254") == Option.Some(EgressRefusal.MetadataAddress)
+}
+
+test "egress: public_only refuses each private, loopback, unspecified, reserved and multicast range" {
+    let p = EgressPolicy.PublicOnly
+    assert refused(p, "", "0.0.0.0") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "0.255.255.255") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "10.0.0.1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "100.64.0.1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "127.0.0.1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "172.16.0.1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "192.0.0.1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "192.168.1.1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "198.18.0.1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "224.0.1.1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "240.0.0.1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "255.255.255.255") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "::") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "::1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "fc00::1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "fdff:ffff::1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "fec0::1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "feff::1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "ff00::1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "64:ff9b:1::1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "fe80::1") == Option.Some(EgressRefusal.LinkLocal)
+    assert refused(p, "", "ff02::1") == Option.Some(EgressRefusal.LinkLocal)
+}
+
+test "egress: the range edges: the first and last address of each private range, and the public address beside it" {
+    let p = EgressPolicy.PublicOnly
+    assert refused(p, "", "9.255.255.255").is_none()
+    assert refused(p, "", "10.0.0.0") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "10.255.255.255") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "11.0.0.0").is_none()
+    assert refused(p, "", "172.15.255.255").is_none()
+    assert refused(p, "", "172.16.0.0") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "172.31.255.255") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "172.32.0.0").is_none()
+    assert refused(p, "", "192.167.255.255").is_none()
+    assert refused(p, "", "192.168.0.0") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "192.168.255.255") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "192.169.0.1").is_none()
+    assert refused(p, "", "100.63.255.255").is_none()
+    assert refused(p, "", "100.64.0.0") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "100.127.255.255") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "100.128.0.0").is_none()
+    assert refused(p, "", "198.17.255.255").is_none()
+    assert refused(p, "", "198.18.0.0") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "198.19.255.255") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "198.20.0.0").is_none()
+    assert refused(p, "", "223.255.255.255").is_none()
+    assert refused(p, "", "224.0.0.0") == Option.Some(EgressRefusal.LinkLocal)
+    assert refused(p, "", "224.0.1.0") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "239.255.255.255") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "192.0.0.255") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "192.0.1.0").is_none()
+    assert refused(p, "", "1.0.0.0").is_none()
+    assert refused(p, "", "192.0.2.1").is_none()
+    assert refused(p, "", "169.253.255.255").is_none()
+    assert refused(p, "", "169.254.0.0") == Option.Some(EgressRefusal.LinkLocal)
+    assert refused(p, "", "169.254.255.255") == Option.Some(EgressRefusal.LinkLocal)
+    assert refused(p, "", "169.255.0.0").is_none()
+}
+
+test "egress: the metadata addresses are refused under both policies, the neighbours are not" {
+    for p in [EgressPolicy.AllowPrivate, EgressPolicy.PublicOnly] {
+        assert refused(p, "", "169.254.169.254") == Option.Some(EgressRefusal.MetadataAddress)
+        assert refused(p, "", "100.100.100.200") == Option.Some(EgressRefusal.MetadataAddress)
+        assert refused(p, "", "192.0.0.192") == Option.Some(EgressRefusal.MetadataAddress)
+        assert refused(p, "", "168.63.129.16") == Option.Some(EgressRefusal.MetadataAddress)
+        assert refused(p, "", "fd00:ec2::254") == Option.Some(EgressRefusal.MetadataAddress)
+        assert refused(p, "", "fd00:ec2::23") == Option.Some(EgressRefusal.MetadataAddress)
+        assert refused(p, "", "fd20:ce::254") == Option.Some(EgressRefusal.MetadataAddress)
+    }
+    assert refused(EgressPolicy.AllowPrivate, "", "168.63.129.15").is_none()
+    assert refused(EgressPolicy.AllowPrivate, "", "100.100.100.201").is_none()
+    assert refused(EgressPolicy.AllowPrivate, "", "fd00:ec2::24").is_none()
+}
+
+test "egress: an allowlist entry never lifts a metadata or link-local refusal" {
+    let allow = "169.254.0.0/16, 169.254.169.254, fe80::/10, fd00:ec2::23"
+    assert refused(EgressPolicy.PublicOnly, allow, "169.254.1.1") == Option.Some(EgressRefusal.LinkLocal)
+    assert refused(EgressPolicy.PublicOnly, allow, "169.254.169.254") == Option.Some(EgressRefusal.MetadataAddress)
+    assert refused(EgressPolicy.PublicOnly, allow, "fe80::1") == Option.Some(EgressRefusal.LinkLocal)
+    assert refused(EgressPolicy.PublicOnly, allow, "fd00:ec2::23") == Option.Some(EgressRefusal.MetadataAddress)
+}
+
+test "egress: IPv4-mapped IPv6 is judged as the IPv4 address it carries, and a plain ::a.b.c.d is not IPv4" {
+    let p = EgressPolicy.PublicOnly
+    assert refused(p, "", "::ffff:10.0.0.1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "::ffff:127.0.0.1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "::ffff:169.254.1.1") == Option.Some(EgressRefusal.LinkLocal)
+    assert refused(p, "", "::ffff:169.254.169.254") == Option.Some(EgressRefusal.MetadataAddress)
+    assert refused(p, "", "::ffff:192.0.2.8").is_none()
+    assert refused(EgressPolicy.AllowPrivate, "", "::ffff:169.254.169.254") == Option.Some(EgressRefusal.MetadataAddress)
+    // ::ffff:0:10.0.0.1 has ff ff in bytes 8 and 9, not 10 and 11: it is not an IPv4-mapped address
+    assert refused(p, "", "::ffff:0:10.0.0.1").is_none()
+    // an IPv6 network holds the addresses that are not IPv4, so ::/0 does not hold 10.0.0.1
+    assert refused(p, "::/0", "::ffff:10.0.0.1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "::/0", "fc00::1").is_none()
+    assert refused(p, "::ffff:10.0.0.0/104", "::ffff:10.0.0.1").is_none()
+}
+
+test "egress: the embedded forms (IPv4-compatible, 6to4, NAT64 and the local NAT64 prefix) are judged on the IPv4 address" {
+    let p = EgressPolicy.PublicOnly
+    assert refused(p, "", "::169.254.169.254") == Option.Some(EgressRefusal.MetadataAddress)
+    assert refused(p, "", "::127.0.0.1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "", "2002:a9fe:a9fe::1") == Option.Some(EgressRefusal.MetadataAddress)
+    assert refused(p, "", "2002:c000:0208::1").is_none()
+    assert refused(p, "", "64:ff9b::a9fe:a9fe") == Option.Some(EgressRefusal.MetadataAddress)
+    assert refused(p, "", "64:ff9b::c000:0208").is_none()
+    // the local NAT64 prefix: the IPv4 address may sit at bytes 12 to 15 (RFC 6052), so this one is metadata
+    assert refused(p, "", "64:ff9b:1::a9fe:a9fe") == Option.Some(EgressRefusal.MetadataAddress)
+    // and at bytes 6, 7, 9, 10: 169.254.254.0 is link-local
+    assert refused(p, "", "64:ff9b:1:a9fe:a9fe::") == Option.Some(EgressRefusal.LinkLocal)
+}
+
+test "egress: a name that resolves to a private address is refused, whatever the name" {
+    let p = EgressPolicy.PublicOnly
+    assert refused(p, "", "10.0.0.5") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(p, "demo-web.example.com", "10.0.0.5").is_none()
+    assert refused(p, "10.0.0.0/8", "10.0.0.5").is_none()
+    assert refused(p, "10.0.0.5", "10.0.0.5").is_none()
+    assert refused(EgressPolicy.AllowPrivate, "", "10.0.0.5").is_none()
+    // the name itself is allowed here; its addresses are checked when they are resolved
+    assert host_refusal(p, "", "demo-web.example.com").is_none()
+    assert host_refusal(p, "", "010.0.0.1").is_none()
+}
+
+test "egress: a host name is refused at the host level: metadata names always, localhost names under public_only only" {
+    assert host_refusal(EgressPolicy.AllowPrivate, "", "metadata.google.internal") == Option.Some(EgressRefusal.MetadataName)
+    assert host_refusal(EgressPolicy.PublicOnly, "", "metadata.goog") == Option.Some(EgressRefusal.MetadataName)
+    assert host_refusal(EgressPolicy.PublicOnly, "", "instance-data") == Option.Some(EgressRefusal.MetadataName)
+    assert host_refusal(EgressPolicy.AllowPrivate, "", "demo-web.localhost").is_none()
+    assert host_refusal(EgressPolicy.PublicOnly, "", "localhost") == Option.Some(EgressRefusal.PrivateName)
+    assert host_refusal(EgressPolicy.PublicOnly, "", "demo-web.localhost") == Option.Some(EgressRefusal.PrivateName)
+    assert host_refusal(EgressPolicy.PublicOnly, "localhost", "localhost").is_none()
+    assert host_refusal(EgressPolicy.PublicOnly, "demo-web.localhost", "demo-web.localhost").is_none()
+    assert host_refusal(EgressPolicy.PublicOnly, "", "localhost.example.com").is_none()
+}
+
+test "egress: an IP text in the host position is decided as an address, a zone is dropped before the parse" {
+    assert host_refusal(EgressPolicy.PublicOnly, "", "fe80::1%eth0") == Option.Some(EgressRefusal.LinkLocal)
+    assert host_refusal(EgressPolicy.PublicOnly, "", "10.0.0.5%eth0") == Option.Some(EgressRefusal.PrivateAddress)
+    assert host_refusal(EgressPolicy.AllowPrivate, "", "10.0.0.5%eth0").is_none()
+    assert host_refusal(EgressPolicy.PublicOnly, "10.0.0.5%eth0", "10.0.0.5%eth0").is_none()
+    // the allowlist is also matched against the address text, which has no zone
+    assert host_refusal(EgressPolicy.PublicOnly, "10.0.0.5", "10.0.0.5%eth0").is_none()
+    assert host_refusal(EgressPolicy.PublicOnly, "10.0.0.6", "10.0.0.5%eth0") == Option.Some(EgressRefusal.PrivateAddress)
+    assert host_refusal(EgressPolicy.PublicOnly, "", "169.254.169.254") == Option.Some(EgressRefusal.MetadataAddress)
+    assert host_refusal(EgressPolicy.PublicOnly, "", "192.0.2.8").is_none()
+}
+
+test "egress: host_key lower-cases and removes one trailing dot, as the callers' normalisation does" {
+    assert host_key("Demo-Web.Example.COM.") == "demo-web.example.com"
+    assert host_key("demo-web.example.com..") == "demo-web.example.com."
+    assert host_key(".") == ""
+    assert host_key("") == ""
+}
+
+test "egress: the allowlist holds exact texts (trimmed, lower case) and CIDR networks, as Go's egressPrivateAllowed reads them" {
+    assert listed("10.0.0.5, 192.168.0.0/16 ,,", "192.168.1.1")
+    assert listed("  10.0.0.5  ", "10.0.0.5")
+    assert listed("Demo-Web.Example.com", "demo-web.example.com")
+    assert !listed("10.0.0.5", "10.0.0.6")
+    assert listed("172.16.0.0/08", "172.16.5.1")
+    assert !listed("10.0.0.0/33", "10.0.0.5")
+    assert !listed("10.0.0.0 / 8", "10.0.0.5")
+    assert !listed("10.0.0.0/", "10.0.0.5")
+    assert !listed("/8", "10.0.0.5")
+    assert listed("::ffff:10.0.0.0/104", "::ffff:10.0.0.1")
+    assert !listed("::/0", "10.0.0.1")
+    assert listed("::/0", "2001:db8::1")
+    assert listed("fc00::/7", "fd00::1")
+    assert !listed("fe80::/129", "fe80::1")
+    assert listed("fe80::1%eth0", "fe80::1%eth0")
+}
+
+test "egress: the canonical text (Go's String) is what an allowlist entry must equal, byte for byte" {
+    assert canonical_text(a("2001:0db8:0:0:1:0:0:1")) == "2001:db8::1:0:0:1"
+    assert canonical_text(a("1:0:0:2:0:0:0:3")) == "1:0:0:2::3"
+    assert canonical_text(a("2001:db8:0:1:1:1:1:1")) == "2001:db8:0:1:1:1:1:1"
+    assert canonical_text(a("fe80:0:0:0:0:0:0:1")) == "fe80::1"
+    assert canonical_text(a("::")) == "::"
+    assert canonical_text(a("::1")) == "::1"
+    assert canonical_text(a("ABCD::EF")) == "abcd::ef"
+    assert canonical_text(a("::ffff:10.0.0.1")) == "10.0.0.1"
+    assert canonical_text(a("10.0.0.1")) == "10.0.0.1"
+    // the text is compared, so a non-canonical entry does not match the address it names
+    assert refused(EgressPolicy.PublicOnly, "fc00:0:0::1", "fc00::1") == Option.Some(EgressRefusal.PrivateAddress)
+    assert refused(EgressPolicy.PublicOnly, "fd00::1", "fd00::1").is_none()
+    assert refused(EgressPolicy.PublicOnly, "fc00:0:0::1,fd00::1", "fd00::1").is_none()
+}
+
+test "egress: the Go matrix (testdata/egress_go_matrix.txt) gives Go's decision for every case" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("testdata/egress_go_matrix.txt")?
+        let lines = text.lines()
+        let ids = Vec.new<str>()
+        let texts = Vec.new<str>()
+        let n: u64 = 0
+        let i: u64 = 0
+        while i < lines.len() {
+            let line = lines[i]
+            if line.len() > 0u64 {
+                let f: Vec<str> = line.split("|")
+                if f[0] == "allow" {
+                    ids.push(f[1].clone())
+                    texts.push(f[2].clone())
+                } else {
+                    let j: u64 = 0
+                    while ids[j] != f[2] {
+                        j += 1u64
+                    }
+                    let policy = policy_of(f[1])
+                    let got = if f[0] == "H" {
+                        host_refusal(policy, texts[j], f[3])
+                    } else {
+                        address_refusal(policy, texts[j], f[3], a(f[4]))
+                    }
+                    assert decision_name(got) == f[5]
+                    n += 1u64
+                }
+            }
+            i += 1u64
+        }
+        assert n >= 60u64
+    }
+}
