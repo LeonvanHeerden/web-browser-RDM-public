@@ -1219,8 +1219,8 @@ seeded bookmark, identical apart from `updated_at`).
 
 Go comparison of the drop (2026-12-31): the Go binary built from this tree (`cd remote-manager && go build`) and
 the Blood binary built from the same tree each receive a tag bookmark with each of 4,061 texts (created, then
-deleted): the 4,050 inputs of the fixture and 11 texts with gap characters between spaces, next to a colon,
-or repeated. The stored tag and the status are equal in 4,061 of 4,061 (200: 2,055, 400: 2,006; 0
+deleted): the 4,050 inputs of the fixture and 11 texts with gap characters (alone, between spaces, next to
+a colon, inside a word, or repeated). The stored tag and the status are equal in 4,061 of 4,061 (200: 2,055, 400: 2,006; 0
 mismatches). Go's stored tag equals the fixture's recorded output in 4,050 of 4,050. The scripts are outside
 the repository (`/tmp/opencode/tag-drop-scripts`).
 
