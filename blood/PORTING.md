@@ -869,6 +869,74 @@ sign-in writes its row, no notice, and the row is not checked again; `alert_brea
 row; a row the database refuses waits in the queue and the next audit write after the wait writes it,
 and the chain verifies). The two break-glass count tests now count their `security.alert` rows.
 
+**P4, security alert rules, slice S3: the local SIEM file, kind `jsonl` only (`siem_jsonl.blood`, `store.blood`, `serve.blood`).**
+The SIEM export, for the one kind that stays on this machine. After every stored audit entry, the
+audit write runs the export pass (`audit_write_ref`, after the alert rows; Go's `siemNotify` and
+`siemRunOnce`): each enabled `jsonl` destination gets the entries after its cursor, one line each.
+The table `siem_destinations` is Go's DDL, added by `store.ensure_schema` with `CREATE TABLE IF NOT
+EXISTS` (additive). Each binary's start on the other's database is not run yet. A line is Go's `siemEvent`
+document as `json.Marshal` writes it: keys sorted at every level, Go's string escapes, a float64 for
+each number (`number_text`, `go_float`), the identity of the user from the users and identity tables
+(`identity_of`, the OIDC and LDAP shapes of Go's `siemIdentityOf`). A detail that is not JSON, or has a
+number outside the float64 range, is `{"text": ...}`, as Go's decoder leaves it. The file is created
+0600 (`open_mode_os` with `Append`), a symbolic link is refused, the path must be absolute with a
+`.jsonl`, `.json` or `.log` name in a folder that exists (`check_path`), and the file is rotated beyond
+100 MB keeping three old files (`append_lines` takes the limit, so the tests use 10 bytes). Entries are
+written all of them or none (Go's `siemAppend`: a failed write is cut back to the size it had). The
+cursor moves only after the lines are written (`UPDATE ... WHERE cursor < last`); an entry that the
+destination's `actions` prefixes do not select is passed over without a line, as Go's `wants` does.
+A failed write leaves the cursor where it was and records `failed`, `last_error` and `last_error_at` in
+the row; the next stored entry tries again. The audit write is done before the export and cannot fail
+with it: a write that the export cannot make is logged and recorded.
+
+Boundary (owner decision (1), below): every other kind is off-machine (syslog, splunk, elastic,
+sentinel, http). `create` refuses them with the reason, and nothing is stored (no silent acceptance);
+the pass reads only the rows of kind `jsonl`, so no row of another kind is written to, and no request
+leaves the machine. Not ported: the admin route (`/api/admin/siem`, Go's `apiAdminSIEMHandler`: it
+validates every kind, the secrets and the syslog TLS settings, so it is not a small slice). `create`
+is therefore private until that route is ported, and the route will answer 400 for a refused kind and
+write `siem.destination_created` as Go does. Until then, destinations come from SQL (the tests) or from
+the Go binary. Also not ported: the status (`siemJSON`: the waiting count and the state), the test
+event, `siem.destination_updated`, and `siem.entries_skipped`. Go reports the last one only for an
+entry a destination refuses, and a jsonl write refuses none.
+
+Deviations: (1) no backoff: Go waits 10 s to 5 min between the tries of a failing destination (in
+memory); here the next stored entry is the next try, and each failure is also written to the program
+log (Go only records it); (2) no lock around the pass: it runs on the request that stored the entry,
+so two requests that store at the same moment could export the same lines. Blood's `http.serve` has
+not been checked for concurrent handlers; this must be checked before requests run on worker threads
+(the audit queue's lock does not cover the pass); (3) `observer.version` is this build's name, not
+Go's AppVersion; (4) a path that ends in a slash is refused (Go cleans it and accepts it); (5) the
+identity tables are read when both tables of a pair exist (Go reads them and gets the same result), and
+there is no one-minute cache; (6) a failed write is recorded as the refusal's reason, or as "the lines
+could not be written to <path>" (Go includes the OS error text). Apart from (3), a line has the same bytes
+as Go's for the same entry.
+
+Go comparison (2026-12-31): a Go driver outside the repository (`siem-jsonl-scripts/gocopy`, a copy of
+remote-manager with a test that sets up the Go database, inserts the users and the identities, builds
+seven `siemEvent` documents and writes them with `siemSendFile`). The seven documents cover a security
+alert, a login with a connection and a session, an administrator change by an auditor (nested arrays,
+numbers, `<`, `&`, U+2028, a quote in a string), a non-JSON detail, an empty detail, an out-of-range
+number, and an OIDC user and an LDAP user. The seven Go lines are byte-equal to Blood's: the test
+`a line is Go's bytes for each of the seven vectors` compares the lines built from the rows, and
+`the identities come from the tables` compares the lines built from the database. Rotation: the Go
+driver at a 300-byte limit writes five one-line batches and keeps four files (the current one and
+three old ones), all 0600; the Blood rotation test keeps the same count (`rotation keeps the current
+file and three old ones`). Not compared: a real OIDC provider or LDAP server (the identity rows are
+written by hand, in both).
+
+Tests (`siem_jsonl_test.blood`, 21 new in all with the pure decisions in `siem_jsonl.blood`): the seven
+Go vectors; the identities from the tables; the path rules (absolute, the name, the folder, the
+symbolic link); a symbolic link refused and its target not written; 0600 on the real file system (a
+scratch folder under /tmp); rotation at an injected limit, and a file under the limit not rotated; the
+pass writes each entry once and moves the cursor; a new destination starts at the newest entry or takes
+all; the actions select the lines and the cursor passes the rest; a failed write leaves the cursor,
+records the failure and the next pass writes what waited; a kind other than jsonl refused at creation,
+and a row of that kind never written to; a disabled destination skipped; the table additive on a second
+ensure; the number and detail rules (the 'f' and 'e' forms, sorted keys, out-of-range numbers); two route
+tests: a login writes its entry to the jsonl file, and a failed export does not fail the login (the entry
+is kept and the failure recorded).
+
 **P2, bookmarks (`bookmarks.blood`, `bookmarks_routes.blood`).** Ported the owner's bookmarks
 (bookmarks.go): the table as Go creates it, the rules of validateBookmark (path, control characters,
 name and note lengths, colour, the global, folder and connection scopes, sharing only for global),
@@ -1184,13 +1252,15 @@ as of 2026-12-30.
   and Enterprise levels, and self-signed HTTPS (which needs TLS).
 - **TLS and HTTPS enforcement.** `require_https` and `hsts`. `pkg/tls` is unaudited.
 - **No packages yet:** passkeys/WebAuthn, SSH CA, JIT access and device trust.
-- **Alert and SIEM hooks: the local part (S2) is done; channels remain.** The rules (S1,
-  `alerts.blood`) and the local write path (S2: the `security.alert` rows, the in-app administrator
-  notices, the failed sign-in history) are done and local-only. Still open, exactly:
-  (a) channel delivery: the notification subscriptions and their dispatcher (`notify_subscriptions`,
-  `notify_pending`) and the Slack, Discord and webhook channels; (b) mail (`mailObserve`); (c) the SIEM
-  export of the entries and of `siem.entries_skipped`; (d) the leader forwarding of a failed sign-in
-  (cluster state). Also open, not one of the four: the CLI reset alert (`alert_cli_reset`). It is
+- **Alert and SIEM hooks: the local parts (S2, S3) are done; channels remain.** The rules (S1,
+  `alerts.blood`), the local write path (S2: the `security.alert` rows, the in-app administrator
+  notices, the failed sign-in history) and the local SIEM file (S3: the `jsonl` kind, `siem_jsonl.blood`)
+  are done and local-only. Still open, exactly: (a) channel delivery: the notification subscriptions and
+  their dispatcher (`notify_subscriptions`, `notify_pending`) and the Slack, Discord and webhook channels;
+  (b) mail (`mailObserve`); (c) the off-machine SIEM kinds (syslog, splunk, elastic, sentinel, http) and
+  the admin route that creates destinations (`/api/admin/siem`), which also carries the 400 for a refused
+  kind; `siem.entries_skipped` comes with the off-machine kinds; (d) the leader forwarding of a failed
+  sign-in (cluster state). Also open, not one of the four: the CLI reset alert (`alert_cli_reset`). It is
   blocked on the CLI reset path, which Blood does not have: Go's `-reset-password` flag (`main.go`),
   `resetPasswordCLIWith` and the stopped-server check (`cli_reset.go`, `serverRunning`), the
   reset itself (`cliDoReset`: the temporary password, the optional 2FA turn-off with `-reset-2fa`,
@@ -1202,8 +1272,9 @@ as of 2026-12-30.
   Blockers, from the scoping: (1) owner decision on which external channels are allowed (mail, SIEM
   destinations, webhooks); (2) SMTP password crypto: the mail password is a stored secret, and its
   encryption waits for the crypto decision (the crypto review standing rule applies); (3) nothing in
-  (a) to (d) may send anything before the owner decides (1).
-  The outbound slices (mail, SIEM, HTTP) also need the egress guard: its decision layer is
+  (a) to (d) may send anything before the owner decides (1). The `jsonl` kind writes a file on this
+  machine and is not blocked by (1); it does not need the egress guard.
+  The off-machine outbound slices (mail, SIEM, HTTP) also need the egress guard: its decision layer is
   available (`egress.blood`, the egress guard section above); its dialer, HTTP transport and
   redirect rule are still missing, and nothing is wired.
 - **Platforms.** Every `TODO(platform)` target in the OS support table. Linux is the
