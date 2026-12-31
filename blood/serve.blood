@@ -311,6 +311,20 @@ service WrmApi {
     @http.post(path: "/api/admin/siem/{id}/test")
     @http.request(req)
     fn admin_siem_test(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    // The reset requests of Admin → Security (admin_cli_reset_routes.blood; cli_reset.go): the list, and the
+    // approve and reject of one request.
+    @http.get(path: "/api/admin/cli-resets")
+    @http.request(req)
+    fn admin_cli_resets_list(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/admin/cli-resets/{id}/approve")
+    @http.request(req)
+    fn admin_cli_reset_approve(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/api/admin/cli-resets/{id}/reject")
+    @http.request(req)
+    fn admin_cli_reset_reject(id: str, req: http.Request) -> http.Response fails { http.Answered }
 }
 
 // The layer reads and writes the real database, the same resolution the
@@ -1401,6 +1415,18 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
 
     fn admin_siem_test(id: str, req: http.Request) -> http.Response fails { http.Answered } {
         admin_siem_test_route(id, req)?
+    }
+
+    fn admin_cli_resets_list(req: http.Request) -> http.Response fails { http.Answered } {
+        admin_cli_resets_list_route(req)?
+    }
+
+    fn admin_cli_reset_approve(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        admin_cli_reset_decide_route(id, true, req)?
+    }
+
+    fn admin_cli_reset_reject(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        admin_cli_reset_decide_route(id, false, req)?
     }
 }
 

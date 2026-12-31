@@ -1,0 +1,95 @@
+namespace wrm.serve
+
+// The reset requests of Admin → Security (remote-manager/cli_reset.go apiAdminCLIResetsHandler):
+//   GET  /api/admin/cli-resets                  the mode and the 50 newest requests
+//   POST /api/admin/cli-resets/{id}/approve     another administrator, with a fresh confirmation (step-up)
+//   POST /api/admin/cli-resets/{id}/reject      another administrator, under the step-up policy
+// The requests are written by the command (cli_reset.blood). Go's order of checks, kept: the CSRF rule for
+// the posts, the administrator (requireAdmin), the request (404 "Request not found"), its state (409), the
+// own-account refusal (403), the step-up, the decision (409 when another one came first), the audit entry
+// and the answer.
+//
+// Deviations: a read that fails answers 503 (Go answers the empty list, or 404 for a request it cannot
+// read); a method the routes do not declare is answered by the router, not by the administrator check (Go's
+// mux checks the administrator first); the answers have no trailing newline.
+
+// The text of a request as Go's map (its keys in sorted order); effective_at is the creation time plus an
+// hour, and Go's zero time (0001-01-01) when the creation time does not parse.
+priv fn request_json(r: RequestRow) -> str {
+    let effective = match parsed_ns(r.created_at) {
+        .Some(ns) => std.time.format_rfc3339(std.time.Timestamp { ns: ns + CLI_DELAY_NS }),
+        .None => "0001-01-01T01:00:00Z",
+    }
+    let id = std.text.show(r.id)
+    let reset_2fa = bool_text(r.reset_2fa == 1)
+    "{\"created_at\":${jstr(r.created_at)},\"decided_at\":${jstr(r.decided_at)},\"decided_by\":${jstr(r.decided_by)},\"effective_at\":${jstr(effective)},\"host\":${jstr(r.host)},\"id\":${id},\"reset_2fa\":${reset_2fa},\"status\":${jstr(r.status)},\"username\":${jstr(r.username)}}"
+}
+
+// GET /api/admin/cli-resets (apiAdminCLIResetsHandler, the list). The administrator comes first (requireAdmin).
+pub fn admin_cli_resets_list_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock } fails { http.Answered } {
+    let _admin = admin_user(req)?
+    let out = try {
+        cli_reset_ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let rows = sql"SELECT id, username, reset_2fa, host, created_at, status, decided_by, decided_at FROM cli_reset_requests ORDER BY id DESC LIMIT 50".query_as<RequestRow>()?
+        let items = Vec.new<str>()
+        for r in rows {
+            items.push(request_json(r))
+        }
+        let mode = jstr(reset_mode(stored, env))
+        let list = siem_join(items)
+        http.Response.text(200, "{\"mode\":${mode},\"requests\":[${list}]}").with_content_type("application/json")
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+    }
+    out
+}
+
+// POST /api/admin/cli-resets/{id}/approve and /reject (apiAdminCLIResetsHandler, the decision). The answer
+// is {"ok":true,"status":"approved"} or "rejected".
+pub fn admin_cli_reset_decide_route(id_text: str, approve: bool, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let admin = admin_user(req)?
+    let out = try {
+        cli_reset_ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let id = int_param(id_text)
+        let found = sql"SELECT username, status FROM cli_reset_requests WHERE id = $id".query_opt<RequestStatus>()?
+        let .Some(r) = found else {
+            return json_error(404, "Request not found")
+        }
+        if r.status != "pending" {
+            return json_error(409, "This request was already decided (${r.status})")
+        }
+        let me = username_of(admin)
+        if std.text.lower(me) == std.text.lower(r.username) {
+            return json_error(403, "Another administrator has to decide a reset of your own password")
+        }
+        // approving hands a password to whoever sits at the server: always a fresh confirmation
+        adm_step_up(req, admin, stored, env, approve, "cli_reset_decide")?
+        let status = if approve { "approved" } else { "rejected" }
+        let now = wrm.audit.now_rfc()
+        // Go's answer for any failed write here is the same 503
+        let n = try { sql"UPDATE cli_reset_requests SET status = $status, decided_by = $me, decided_at = $now WHERE id = $id AND status = 'pending'".exec()? } catch {
+            _ => fail http.Answered { answer: json_error(503, "Database busy, try again") },
+        }
+        if n != 1 {
+            return json_error(409, "This request was already decided")
+        }
+        let ip = ip_of(req, stored, env)
+        let details = "{\"request\":${std.text.show(id)}}"
+        audit_write(stored, env, ip, admin, me, "admin.cli_reset_${status}", r.username, details)
+        let o = std.json.object()
+        o.push("ok", std.json.Value.Bool { value: true })
+        o.push("status", adm_str(status))
+        json_ok(o.finish())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail http.Answered { answer: json_error(503, ADM_DB_DOWN) },
+    }
+    out
+}

@@ -1,0 +1,366 @@
+namespace wrm.serve
+
+// The tests of the password reset on the server (cli_reset.blood) and of Admin → Security's requests
+// (admin_cli_reset_routes.blood): the flags, the modes, the reset with the right and a wrong user name,
+// the stopped refusal and its heartbeat, the 2FA turn-off, the cleared lock, the request table and its
+// waiting text, the approval through the API with its step-up and its refusals, and the alert row.
+// Accounts come from seed_user and seed_session (serve.blood). Invented names only: demo-admin, demo-user,
+// demo-host. Each test is a fresh in-memory database and an in-memory file system.
+
+// argv: the arguments of a command line (an empty string stops the flags, as a word would).
+priv fn argv(move a: str, move b: str, move c: str, move d: str) -> Vec<str> {
+    let v = Vec.new<str>()
+    v.push(move a)
+    v.push(move b)
+    v.push(move c)
+    v.push(move d)
+    v
+}
+
+// The two accounts: an administrator, and a user who is not one.
+priv fn cli_accounts() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    wrm.audit.ensure_schema()?
+    let admin = seed_user("demo-admin", "bossPass", 1, 0, 0, 0)?
+    seed_session(admin, "tok-demo-admin", 30 * 86400)?
+    let plain = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+    seed_session(plain, "tok-demo-user", 30 * 86400)?
+}
+
+// The stored hash of a user, for a password check.
+priv fn hash_of(name: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT password_hash FROM users WHERE username = $name".scalar<str>()?
+}
+
+// The count of audit entries of one action and target.
+priv fn cli_audit_count(action: str, target: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM audit_log WHERE action = $action AND target = $target".scalar<i64>()?
+}
+
+// The details of the newest cli_reset alert.
+priv fn cli_alert_details() -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT details FROM audit_log WHERE action = 'security.alert' AND target = 'cli_reset' ORDER BY id DESC LIMIT 1".scalar<str>()?
+}
+
+// Runs the reset and answers the refusal's text (what the command prints on stderr).
+priv fn refusal_of(name: str, reset_2fa: bool, code: str) -> str needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random, wrm.audit_queue.AuditQueue } {
+    try {
+        let _ = reset_cli(name, reset_2fa, code, "wrm.db")?
+        "no refusal"
+    } catch {
+        ResetFailed.Says { text: t } => t,
+        _ => {
+            std.sys.Stdio.eprintln("refusal_of: the reset failed in a way the test does not expect")
+            "an unexpected failure"
+        },
+    }
+}
+
+// The temporary password of a report: the text after the label, sixteen characters.
+priv fn password_in(report: str) -> str {
+    let label = "New temporary password for demo-user: "
+    report[label.len()..label.len() + 16].clone()
+}
+
+priv fn put_heartbeat(at: str, host: str) needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE IF NOT EXISTS server_heartbeat (id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', at TEXT NOT NULL DEFAULT '')")?
+    let _ = sql"INSERT INTO server_heartbeat (id, pid, host, at) VALUES (1, 4242, $host, $at) ON CONFLICT(id) DO UPDATE SET pid = excluded.pid, host = excluded.host, at = excluded.at".exec()?
+}
+
+// The step-up of the administrator's session is fresh (its confirmation was just now).
+priv fn fresh_step_up(token: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now_str = std.time.format_rfc3339(std.sys.Clock.wall())
+    let tok = wrm.users.token_hash(token)
+    let _ = sql"UPDATE auth_sessions SET step_up_at = $now_str WHERE token = $tok".exec()?
+}
+
+priv fn cli_get(token: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(http.TestReq.get("/api/admin/cli-resets"), token))
+}
+
+priv fn cli_decide(token: str, id: i64, verb: str) -> http.TestRes needs { http.App } {
+    let path = "/api/admin/cli-resets/${std.text.show(id)}/${verb}"
+    http.call_req(with_cookie(csrf_req(http.TestReq.post(path)), token))
+}
+
+// ─── The flags and the modes (no database) ───
+
+test "cli reset flags: Go's forms, a value after the flag or after '=', -reset-2fa as a boolean" {
+    let (a, e) = parse_reset_args(move argv("-reset-password", "demo-user", "-reset-2fa", ""))
+    assert e == ""
+    assert a.user == "demo-user"
+    assert a.reset_2fa
+    assert a.code == ""
+    let (b, f) = parse_reset_args(move argv("--reset-password=demo-user", "-reset-code=123456", "", ""))
+    assert f == ""
+    assert b.user == "demo-user"
+    assert b.code == "123456"
+    assert !b.reset_2fa
+    let (c, g) = parse_reset_args(move argv("-reset-2fa=false", "-reset-password", "demo-user", ""))
+    assert g == ""
+    assert c.user == "demo-user"
+    assert !c.reset_2fa
+}
+
+test "cli reset flags: the refusals of Go's flag package, and a flag after a word is no command" {
+    let no_value = Vec.new<str>()
+    no_value.push("-reset-password")
+    let (_a, e) = parse_reset_args(move no_value)
+    assert e == "flag needs an argument: -reset-password"
+    let (_b, f) = parse_reset_args(move argv("-reset-2fa=maybe", "", "", ""))
+    assert f == "invalid boolean value \"maybe\" for -reset-2fa"
+    let (_c, g) = parse_reset_args(move argv("-bogus", "", "", ""))
+    assert g == "flag provided but not defined: -bogus"
+    assert reset_flag_present(argv("-reset-password", "demo-user", "", ""))
+    assert reset_flag_present(argv("-reset-2fa", "-reset-password", "demo-user", ""))
+    assert !reset_flag_present(argv("serve", "-reset-password", "demo-user", ""))
+    assert !reset_flag_present(argv("-version", "", "", ""))
+}
+
+test "cli reset mode: the stricter of the stored setting and the environment, an unknown value ignored" {
+    let stored = Map.new<str, str>()
+    let env = Map.new<str, str>()
+    assert reset_mode(stored, env) == "alert"
+    stored.insert("cli_password_reset", "stopped")
+    assert reset_mode(stored, env) == "stopped"
+    let loose = Map.new<str, str>()
+    loose.insert("cli_password_reset", "alert")
+    let forced = Map.new<str, str>()
+    forced.insert("WRM_CLI_PASSWORD_RESET", "confirm")
+    assert reset_mode(loose, forced) == "confirm"
+    let confirm = Map.new<str, str>()
+    confirm.insert("cli_password_reset", "confirm")
+    let loosen = Map.new<str, str>()
+    loosen.insert("WRM_CLI_PASSWORD_RESET", "alert")
+    assert reset_mode(confirm, loosen) == "confirm"
+    let junk = Map.new<str, str>()
+    junk.insert("cli_password_reset", "later")
+    assert reset_mode(junk, Map.new<str, str>()) == "alert"
+}
+
+test "cli reset wait: Go's Duration text rounded to the minute" {
+    assert wait_text(59 * 60000000000i64 + 20000000000i64) == "59m0s"
+    assert wait_text(59 * 60000000000i64 + 40000000000i64) == "1h0m0s"
+    assert wait_text(30 * 60000000000i64) == "30m0s"
+    assert wait_text(0i64) == "0s"
+    assert wait_text(3600000000000i64) == "1h0m0s"
+}
+
+// ─── The reset ───
+
+test "cli reset: the right user gets a temporary password; the sign-ins end, the lock clears, the audit and the alert are written" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cli_accounts()?
+        sql"UPDATE users SET failed_logins = 7, locked_until = '2030-01-01T00:00:00Z' WHERE username = 'demo-user'".exec()?
+        let report = reset_cli("demo-user", false, "", "wrm.db")?
+        assert report.starts_with("New temporary password for demo-user: ")
+        assert report.ends_with("\n(The user must change it after signing in.)\nEvery administrator was told about this reset (security alert).\n")
+        let pw = password_in(report)
+        assert wrm.bcrypt.verify(hash_of("demo-user")?, pw)
+        assert !wrm.bcrypt.verify(hash_of("demo-user")?, "hunter2")
+        assert sql"SELECT must_change_password FROM users WHERE username = 'demo-user'".scalar<i64>()? == 1
+        assert sql"SELECT failed_logins FROM users WHERE username = 'demo-user'".scalar<i64>()? == 0
+        assert sql"SELECT locked_until FROM users WHERE username = 'demo-user'".scalar<str>()? == ""
+        let sessions = sql"SELECT COUNT(*) FROM auth_sessions a JOIN users u ON u.id = a.user_id WHERE u.username = 'demo-user'".scalar<i64>()?
+        assert sessions == 0
+        let details = sql"SELECT details FROM audit_log WHERE action = 'admin.user_password_reset' AND target = 'demo-user' ORDER BY id DESC LIMIT 1".scalar<str>()?
+        assert details == "{\"cli\":true,\"directories_unlinked\":0,\"disabled\":false,\"mode\":\"alert\",\"reset_2fa\":false}"
+        let who = sql"SELECT username FROM audit_log WHERE action = 'admin.user_password_reset' ORDER BY id DESC LIMIT 1".scalar<str>()?
+        assert who == "cli"
+        assert cli_audit_count("security.alert", "cli_reset")? == 1
+        assert cli_alert_details()?.contains("\"source_action\":\"admin.user_password_reset\"")
+        assert cli_alert_details()?.contains("\"summary\":\"The password of demo-user was reset on the server ")
+    }
+}
+
+test "cli reset: a user name that does not exist is refused with Go's text, and nothing changes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cli_accounts()?
+        assert refusal_of("demo-nobody", false, "") == "user \"demo-nobody\" not found"
+        assert wrm.bcrypt.verify(hash_of("demo-user")?, "hunter2")
+        assert cli_audit_count("admin.user_password_reset", "demo-user")? == 0
+    }
+}
+
+test "cli reset: the 2FA turn-off removes the second factors and says so in the alert" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cli_accounts()?
+        sql"UPDATE users SET totp_enabled = 1, totp_secret = 'demo-secret', totp_pending = 'demo-pending', recovery_codes = 'demo-codes' WHERE username = 'demo-user'".exec()?
+        let report = reset_cli("demo-user", true, "", "wrm.db")?
+        assert report.starts_with("New temporary password for demo-user: ")
+        let left = sql"SELECT totp_enabled || '|' || totp_secret || '|' || totp_pending || '|' || recovery_codes FROM users WHERE username = 'demo-user'".scalar<str>()?
+        assert left == "0|||"
+        let details = sql"SELECT details FROM audit_log WHERE action = 'admin.user_password_reset' AND target = 'demo-user' ORDER BY id DESC LIMIT 1".scalar<str>()?
+        assert details.contains("\"reset_2fa\":true")
+        assert cli_alert_details()?.contains("and its two-factor authentication was turned off")
+    }
+}
+
+test "cli reset: a disabled account stays disabled, and the report says so" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cli_accounts()?
+        sql"UPDATE users SET disabled = 1 WHERE username = 'demo-user'".exec()?
+        let report = reset_cli("demo-user", false, "", "wrm.db")?
+        assert report.contains("The account is disabled and stays so. An administrator can enable it in Admin → Users.\n")
+        assert sql"SELECT disabled FROM users WHERE username = 'demo-user'".scalar<i64>()? == 1
+    }
+}
+
+test "cli reset: the alert is off when its setting is off; no security.alert row is written" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cli_accounts()?
+        let _ = wrm.store.save("alert_cli_reset", "0")?
+        let report = reset_cli("demo-user", false, "", "wrm.db")?
+        assert !report.contains("security alert")
+        assert cli_audit_count("security.alert", "cli_reset")? == 0
+        assert cli_audit_count("admin.user_password_reset", "demo-user")? == 1
+    }
+}
+
+// ─── The stopped rule ───
+
+test "cli reset stopped: a running server (a fresh heartbeat) refuses the reset, alerts, and changes nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cli_accounts()?
+        let _ = wrm.store.save("cli_password_reset", "stopped")?
+        put_heartbeat(std.time.format_rfc3339(std.sys.Clock.wall()), "demo-host")?
+        let text = refusal_of("demo-user", false, "")
+        assert text.starts_with("WRM is running (demo-host, process 4242). At this security level a password can be reset on the server only while WRM is stopped")
+        assert wrm.bcrypt.verify(hash_of("demo-user")?, "hunter2")
+        assert cli_audit_count("admin.user_password_reset", "demo-user")? == 0
+        assert cli_alert_details()?.contains("\"summary\":\"Someone tried to reset the password of demo-user on the server ")
+        assert cli_alert_details()?.contains("it was refused (it works only while WRM is stopped).")
+    }
+}
+
+test "cli reset stopped: an old heartbeat (more than a minute) does not stop the reset" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cli_accounts()?
+        let _ = wrm.store.save("cli_password_reset", "stopped")?
+        put_heartbeat("2020-01-01T00:00:00Z", "demo-host")?
+        let report = reset_cli("demo-user", false, "", "wrm.db")?
+        assert report.starts_with("New temporary password for demo-user: ")
+    }
+}
+
+test "cli reset stopped: a held database lock (a Blood server) refuses the reset too" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cli_accounts()?
+        let _ = wrm.store.save("cli_password_reset", "stopped")?
+        let held = wrm.keyrotate.lock_database("wrm.db")?
+        let text = refusal_of("demo-user", false, "")
+        std.sys.Fs.close_quiet(move held)
+        assert text.starts_with("WRM is running (")
+        assert text.contains(", the database wrm.db is in use by another process). At this security level")
+        assert wrm.bcrypt.verify(hash_of("demo-user")?, "hunter2")
+    }
+}
+
+// ─── The confirm mode and the request table ───
+
+test "cli reset confirm: a request is filed and waits; an approval through the API lets the next run reset" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cli_accounts()?
+        let _ = wrm.store.save("cli_password_reset", "confirm")?
+        let filed = reset_cli("demo-user", false, "", "wrm.db")?
+        assert filed.starts_with("At this security level a reset on the server needs a confirmation. Request 1 for demo-user was filed and every administrator was told.\n")
+        let row = sql"SELECT status || '|' || reset_2fa || '|' || username FROM cli_reset_requests WHERE id = 1".scalar<str>()?
+        assert row == "pending|0|demo-user"
+        assert cli_audit_count("admin.cli_reset_requested", "demo-user")? == 1
+        assert cli_alert_details()?.contains("\"source_action\":\"admin.user_password_reset\"")
+        let waiting = reset_cli("demo-user", false, "", "wrm.db")?
+        assert waiting.starts_with("Reset request 1 for demo-user is waiting. It takes effect when another administrator approves it in Admin → Security")
+        assert wrm.bcrypt.verify(hash_of("demo-user")?, "hunter2")
+        // the administrator approves it (with a fresh confirmation of the session)
+        fresh_step_up("tok-demo-admin")?
+        let approved = cli_decide("tok-demo-admin", 1, "approve")
+        assert approved.status == 200
+        assert approved.body_text()? == "{\"ok\":true,\"status\":\"approved\"}"
+        let done = reset_cli("demo-user", false, "", "wrm.db")?
+        assert done.starts_with("New temporary password for demo-user: ")
+        assert sql"SELECT status FROM cli_reset_requests WHERE id = 1".scalar<str>()? == "done"
+        assert cli_audit_count("admin.cli_reset_approved", "demo-user")? == 1
+    }
+}
+
+test "cli reset confirm: a request for -reset-2fa is refused when the request did not ask for it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cli_accounts()?
+        let _ = wrm.store.save("cli_password_reset", "confirm")?
+        let _ = reset_cli("demo-user", false, "", "wrm.db")?
+        fresh_step_up("tok-demo-admin")?
+        let _ = cli_decide("tok-demo-admin", 1, "approve")
+        let text = refusal_of("demo-user", true, "")
+        assert text == "request 1 did not ask to turn off 2FA; run the command without -reset-2fa, or reject that request in Admin → Security and file a new one"
+    }
+}
+
+test "cli reset confirm: -reset-code for an account without 2FA is refused, and a wrong code is alerted" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cli_accounts()?
+        let _ = wrm.store.save("cli_password_reset", "confirm")?
+        assert refusal_of("demo-user", false, "123456") == "demo-user has no two-factor authentication, so -reset-code cannot confirm the reset"
+        sql"UPDATE users SET totp_enabled = 1 WHERE username = 'demo-user'".exec()?
+        assert refusal_of("demo-user", false, "000000") == "the 2FA code is not valid; the administrators were told"
+        assert cli_audit_count("security.alert", "cli_reset")? == 1
+        assert cli_alert_details()?.contains("was refused: the 2FA code given with wrm -reset-password was wrong.")
+    }
+}
+
+// ─── Admin → Security: the list and its authorisation ───
+
+test "cli resets API: the administrator reads the mode and the requests in Go's shape; a user and no session are refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cli_accounts()?
+        let empty = cli_get("tok-demo-admin")
+        assert empty.status == 200
+        assert empty.body_text()? == "{\"mode\":\"alert\",\"requests\":[]}"
+        let _ = wrm.store.save("cli_password_reset", "confirm")?
+        let _ = reset_cli("demo-user", true, "", "wrm.db")?
+        let listed = cli_get("tok-demo-admin")
+        let body = listed.body_text()?
+        assert body.starts_with("{\"mode\":\"confirm\",\"requests\":[{\"created_at\":\"")
+        assert body.contains("\"decided_at\":\"\",\"decided_by\":\"\",\"effective_at\":\"")
+        let host = sql"SELECT host FROM cli_reset_requests WHERE id = 1".scalar<str>()?
+        assert body.ends_with("\"host\":\"${host}\",\"id\":1,\"reset_2fa\":true,\"status\":\"pending\",\"username\":\"demo-user\"}]}")
+        let user = cli_get("tok-demo-user")
+        assert user.status == 403
+        assert user.body_text()? == "{\"error\":\"Admin access required\"}"
+        let anon = http.call_req(http.TestReq.get("/api/admin/cli-resets"))
+        assert anon.status == 401
+    }
+}
+
+test "cli resets API: a decision needs an administrator who is not the account, a fresh step-up to approve, and a pending request" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cli_accounts()?
+        let _ = wrm.store.save("cli_password_reset", "confirm")?
+        let _ = reset_cli("demo-user", false, "", "wrm.db")?
+        let _ = reset_cli("demo-admin", false, "", "wrm.db")?
+        // a user cannot decide
+        let by_user = cli_decide("tok-demo-user", 1, "approve")
+        assert by_user.status == 403
+        assert by_user.body_text()? == "{\"error\":\"Admin access required\"}"
+        // an administrator cannot decide a reset of the own account
+        fresh_step_up("tok-demo-admin")?
+        let own = cli_decide("tok-demo-admin", 2, "approve")
+        assert own.status == 403
+        assert own.body_text()? == "{\"error\":\"Another administrator has to decide a reset of your own password\"}"
+        // approving needs the confirmation of the session: without a fresh one the answer asks for it
+        let tok = wrm.users.token_hash("tok-demo-admin")
+        let _ = sql"UPDATE auth_sessions SET step_up_at = '' WHERE token = $tok".exec()?
+        let stale = cli_decide("tok-demo-admin", 1, "approve")
+        assert stale.status == 403
+        assert stale.body_text()?.contains("\"step_up\":true")
+        // a reject needs no fresh confirmation under the default policy, and a second decision is refused
+        let rejected = cli_decide("tok-demo-admin", 1, "reject")
+        assert rejected.status == 200
+        assert rejected.body_text()? == "{\"ok\":true,\"status\":\"rejected\"}"
+        let again = cli_decide("tok-demo-admin", 1, "reject")
+        assert again.status == 409
+        assert again.body_text()? == "{\"error\":\"This request was already decided (rejected)\"}"
+        let missing = cli_decide("tok-demo-admin", 99, "approve")
+        assert missing.status == 404
+        assert missing.body_text()? == "{\"error\":\"Request not found\"}"
+        assert cli_audit_count("admin.cli_reset_rejected", "demo-user")? == 1
+    }
+}

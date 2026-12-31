@@ -11,7 +11,7 @@ pub fn version() -> str {
 }
 
 pub fn usage() -> str {
-    "usage: wrm <command>\n\ncommands:\n  version         print the version\n  settings        list the default setting specs\n  settings-db     effective settings from the SQLite store\n  settings-set    validate and store one setting\n  secret-encrypt  encrypt one value with the installation key (Go-compatible)\n  secret-decrypt  decrypt one ENC: value with the installation key\n  secret-db       show which connection secrets can be read (no values)\n  sessions-db     saved sessions from the SQLite store (count + list)\n  audit-verify    verify the audit hash chain and its signed mark (DB_PATH=…)\n  audit-trim      remove the audit entries past audit_retention_days (DB_PATH=…)\n  rotate-key      encrypt every stored secret with a new key; the server must be stopped (DB_PATH=…)\n  serve           serve the HTTP API and the static UI (PORT=…, DB_PATH=…, BLOOD_STATIC_DIR=…)\n"
+    "usage: wrm <command>\n\ncommands:\n  version         print the version\n  settings        list the default setting specs\n  settings-db     effective settings from the SQLite store\n  settings-set    validate and store one setting\n  secret-encrypt  encrypt one value with the installation key (Go-compatible)\n  secret-decrypt  decrypt one ENC: value with the installation key\n  secret-db       show which connection secrets can be read (no values)\n  sessions-db     saved sessions from the SQLite store (count + list)\n  audit-verify    verify the audit hash chain and its signed mark (DB_PATH=…)\n  audit-trim      remove the audit entries past audit_retention_days (DB_PATH=…)\n  rotate-key      encrypt every stored secret with a new key; the server must be stopped (DB_PATH=…)\n  serve           serve the HTTP API and the static UI (PORT=…, DB_PATH=…, BLOOD_STATIC_DIR=…)\n  -reset-password USER [-reset-2fa] [-reset-code CODE]  set a new temporary password (DB_PATH=…)\n"
 }
 
 pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.SettingError, sql.Error, crypto.CryptoError, crypto.KeyError, std.crypto.AeadError, std.os.Errno, std.Malformed, http.RouteConflict } {
@@ -19,6 +19,23 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, settings.Set
     if args.len() == 0 {
         std.sys.Stdio.write_out(usage())?
         return 0
+    }
+    // -reset-password (main.go): the flags come first, as in Go's flag package, and are checked before the
+    // database is opened (a usage error exit 2, as Go's flag package).
+    if serve.reset_flag_present(args) {
+        let (ra, bad) = serve.parse_reset_args(args.clone())
+        if bad.len() > 0 {
+            std.sys.Stdio.eprintln(bad)
+            return 2
+        }
+        if ra.user.len() == 0 {
+            std.sys.Stdio.eprintln("usage: wrm -reset-password <user> [-reset-2fa] [-reset-code <code>]")
+            return 2
+        }
+        let db_path = std.sys.Env.var("DB_PATH") ?? "wrm.db"
+        provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Open(db_path, .{}), wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory } {
+            return serve.cli_password_reset(move ra, db_path)
+        }
     }
     let cmd = args[0]
     if cmd == "version" {
