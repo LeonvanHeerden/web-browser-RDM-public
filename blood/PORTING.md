@@ -239,7 +239,7 @@ credentials, git), and `ensureTable`'s set-aside (neither table had an earlier l
 The `/api/me/ui` and `/api/me/events` routes are declared (`serve.blood:221-241`; the
 handlers are in `user_state_routes.blood`).
 **Still open** in P2: `security_deviations`, `known_hosts`, `snippets`,
-`bookmarks`, the notify tables, the vault and proxy tables, teams and sharing,
+`bookmarks`, the notify tables, the vault and proxy tables, sharing (the teams directory is ported, below),
 SSO and provisioning, and the inventory, backup, cluster, AI and git schemas.
 
 **P3 — accounts & access model.** Users, roles, security levels, access modes
@@ -1350,6 +1350,51 @@ the fields it decoded before a bad one. Tests: the list with a member and a gues
 (404), the guest's override, the member's role, the ban that removes the member, the owner role (400), an
 unknown id (404), another user (404), and the audit count.
 
+**P2, teams (`teams.blood`, `teams_routes.blood`, `teams_route_test.blood`).** The teams of teams.go:
+`GET /api/teams` (the signed-in list of every team by name, with member counts, and the caller's own
+teams as `mine`), and the administrator's directory: `GET` and `POST /api/admin/teams`, `PUT` and `DELETE`
+`/api/admin/teams/{id}`. The list carries each team's members (user, name, lead, disabled) and the
+who-policies that name it. A save creates or changes a team (rename, description, members) in one
+transaction; a repeated member is kept once with its first lead flag, an unknown user is skipped, and a
+member not in the body is removed. A name is Go's `validTeamName` (trimmed, words joined, 1 to 40 ASCII
+characters, the first a letter or digit), and a name another team has (without case) is 400. A team a
+who-policy names (`teams:<names>` in any policy key) cannot be renamed (case-only changes are allowed) or
+deleted: 409, with the policy keys, as Go. A delete removes the team, its members and its share links. The
+checks run in Go's order: the sign-in (the restricted, locked and auditor refusals), the administrator, the
+step-up of a change (`require_step_up`, `action` "team"), the path (Bad ID 400, Team not found 404), then the
+method (405). The audit entries are `admin.team_created`, `admin.team_updated` (`renamed_from` and the member
+counts when sent) and `admin.team_deleted` (`members`, `shares`), with Go's detail keys in sorted order.
+The tables are Go's: `teams.blood` creates `teams`, `team_members` and `share_teams` (the share counts and the
+delete read it), and the teams routes first make the chain the share routes make (store, accounts,
+connections, shares), so a database without the share tables yet is handled. The paths the
+router does not take (another method, a trailing slash, a second segment) are answered before the router
+(`api_catchall.blood`), as the handler answers them. Tests: 21 in all, 14 in `teams_route_test.blood` (the
+sign-in and the administrator, the list shapes, create and its refusals, the update and the member
+rules, the who-policy refusals, the delete, the id part, the step-up, the paths the router does not take,
+and the who-policy key order), and 7 pure ones in `teams.blood` and `teams_routes.blood` (the names, the
+who-policy keys, the paths and the ids). Cross-check with the Go binary: 38 requests (creates, renames, member
+changes, refusals, the policy refusals, the delete, the step-up and the unmatched paths) give the same
+statuses and the same bodies (after the trailing newline and the timestamps), and the same 8 `admin.team_*`
+audit rows and team rows. A Go binary starts on a Blood-written database with the team tables and answers
+`/api/teams` with the same list, and the reverse; neither prints a schema line.
+**What remains of teams:** `/api/auth/me` still carries `teams: []` and the who-policy flags of the payload
+answer the administrator only (`auth_payload.blood`, the `teams:` TODO): they need the caller's team names
+passed to `me_payload`/`policy_map`. The who-policy setting write still refuses `teams:<names>`
+(`ADM_TEAMS_NOT_PORTED`, `admin_settings_routes.blood`): it needs `validateWhoValue` with the stored team
+names. A team member's share role and the shares a member sees through a team (`teamShareRole`,
+`jit.go` and the share list), and the handover of a leaving user's team lead (`handOver`), are not ported.
+The live pushes of a change (`revalidateShare`, `rolesChanged`, the hub's `ai_policy_changed`) are not
+sent: no room is open in this build. Deviations: a database error on the list is 503 (Go's teamsList
+answers an empty list); a database error on a delete is 503 (Go ignores the three delete statements); the
+JSON body must be one value (Go reads the first value and ignores what follows it: `{...} junk` is created
+by Go and refused here as Bad JSON); the space check is
+ASCII (Go's `strings.Fields` also splits on Unicode spaces).
+**JIT status for teams.** `access_policy.blood` already takes the team names of the approver as an input
+(`who_allows`, `approver_allowed`, `policy_allows`), with a test per Go case, so a `teams:` approver needs
+no change in the pure function. What is missing is the caller: the JIT rule and request routes (slice 4)
+read the approver's teams with `wrm.teams.teams_of_user` and pass the names in. The owner question b
+(teams as approvers) is still open for the approvers themselves; membership is now available for it.
+
 **P5 — parity & ship gate.** Feature-by-feature diff vs. the Go binary; version,
 CHANGELOG, release notes, help articles (en/hr) per repo conventions; security
 review (`wrm-security-review` skill) before anything is called production-ready.
@@ -1475,7 +1520,7 @@ A malformed address text is a parse error for the caller, not an input here (Go'
 |---|---|---|
 | 2 | Server-keyed matching: `needs`, `sameServer`, `route`, the connection branch of `answers` | the BMC and tunnel address helpers; the connection layer |
 | 3 | The read side and the gate: `loadJITIndex`, `check`, `grantsOf` with the time checks, `jitAllows`, `jitCheckReq`; the connection refusal of `connections_routes.blood` lifts here | slice 2; the clock port for grant times |
-| 4 | The rule and request routes: `/api/admin/access-rules`, `/api/access/*` (create, list, pending, grants) | team membership (teams and team_members are not ported); the notification channels for approvers, or in-app only first |
+| 4 | The rule and request routes: `/api/admin/access-rules`, `/api/access/*` (create, list, pending, grants) | the caller reads the approver's team names (`wrm.teams.teams_of_user`; the teams module is ported); the notification channels for approvers, or in-app only first |
 | 5 | The decisions: approve, deny, cancel, revoke, and their step-up and lockdown checks | step-up (ported) and lockdown (ported); slice 4 |
 | 6 | Expiry and session ending: `jitLoop`, `jitExpireDue`, `jitEndGrantSessions`, the early revoke | live sessions and tunnels (not ported) |
 | 7 | Break-glass (the reason, the audit entry, the alert, the notices), the other call sites (tunnels, web open, secrets, BMC, SSH keys, shares, folder routes through `jitGuarded`) | vault, proxies, BMC, notification channels, folder routes |
@@ -1484,7 +1529,7 @@ A malformed address text is a parse error for the caller, not an input here (Go'
 owner decides before slice 2 starts.
 
 - a. Admins under the gate: with `jit_enabled` on, are administrators also held to a grant?
-- b. Teams as approvers: port team membership, or keep approvers administrator-only?
+- b. Teams as approvers: port team membership, or keep approvers administrator-only? (Membership is ported, see the teams paragraph; the choice is still open.)
 - c. Expiry: checked lazily on read (no status or audit until a loop exists), or wait for a loop?
 - d. Revoke: accept that it cannot end open sessions until the live-session model exists?
 - e. Break-glass: port it (audit, alert and notice), or refuse it?
