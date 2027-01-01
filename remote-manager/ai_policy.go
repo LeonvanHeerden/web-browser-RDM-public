@@ -652,6 +652,9 @@ func aiEvaluate(mode string, auto *aiAutoLimits, act aiAction, home string, now 
 		}
 		return aiDecision{Action: aiApprove, Rule: "ask"}
 	}
+	if shHidden(act.Command) {
+		return aiDecision{Action: aiDeny, Rule: "hidden_characters", Reason: "blocked: the command has control characters, which hide what runs"}
+	}
 	if act.Kind == "powershell" {
 		return aiEvaluatePS(mode, auto, act.Command, now)
 	}

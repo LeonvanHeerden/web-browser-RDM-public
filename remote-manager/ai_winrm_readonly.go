@@ -669,8 +669,17 @@ func psClassify(script string) roVerdict {
 			return roVerdict{Reason: s.Why}
 		}
 	}
+	// gci env:DB_PASSWORD | select -ExpandProperty Value shows the value without its name
+	if env := reEnvDrive.FindStringIndex(script); env != nil && reTakesValue.MatchString(script[env[1]:]) {
+		return roVerdict{Reason: "it may show the value of a variable without its name, and it may be a secret"}
+	}
 	return roVerdict{ReadOnly: true}
 }
+
+var (
+	reEnvDrive   = regexp.MustCompile(`(?i)\benv:`)
+	reTakesValue = regexp.MustCompile(`(?i)\|.*(\bv[a-z]*\b|[*?\[])|-name\b`)
+)
 
 // psSecretNamed returns the first word of a script that names a file with secrets.
 func psSecretNamed(script string) (string, string) {

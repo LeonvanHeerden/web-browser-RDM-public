@@ -81,10 +81,8 @@ func roOneInput(why string) func(*roState, *roCall) string {
 		if len(c.Pos) > 1 {
 			return why
 		}
-		for i, a := range c.Args {
-			if len(c.Pos) == 1 && a == c.Pos[0] && i < len(c.Args)-1 {
-				return why + ": write the options before the file"
-			}
+		if len(c.Pos) == 1 && c.Args[len(c.Args)-1] != c.Pos[0] {
+			return why + ": write the options before the file"
 		}
 		if len(c.Pos) == 1 && c.Pos[0].globbed() {
 			return why + ", and the wildcard may match several: write the name in full"
@@ -172,9 +170,21 @@ func init() {
 		"--ignore-case --no-ignore-case --invert-match --count --line-number --files-with-matches --files-without-match --with-filename --no-filename --only-matching --quiet --silent --no-messages "+
 		"--word-regexp --line-regexp --text --binary-files= --extended-regexp --fixed-strings --basic-regexp --perl-regexp --recursive --dereference-recursive --include= --exclude= --exclude-dir= "+
 		"--color=? --colour=? --null --null-data --byte-offset --line-buffered --label= --initial-tab", roChecked, roGrep)
-	for _, n := range []string{"grep", "egrep", "fgrep", "zgrep", "bzgrep", "xzgrep"} {
+	for _, n := range []string{"grep", "egrep", "fgrep", "zgrep", "xzgrep"} {
 		t[n] = grep
 	}
+	// bzgrep is a script that collects its options in one variable and splits it at spaces
+	add("bzgrep", "-chilnosvwEF -e: -A: -B:", roChecked, func(st *roState, c *roCall) string {
+		for _, v := range c.vals("-A", "-B") {
+			if !isAllDigits(v) {
+				return "unexpected value " + v
+			}
+		}
+		if len(c.vals("-e")) > 1 {
+			return "bzgrep takes one pattern"
+		}
+		return roGrep(st, c)
+	})
 	add("tar", "-tvjJzZaRP -f: -C: --list --verbose --file= --directory= --gzip --gunzip --ungzip --bzip2 --xz --lzma --zstd --auto-compress --exclude= --wildcards --no-wildcards "+
 		"--full-time --numeric-owner --utc --absolute-names --block-number --force-local --ignore-zeros --occurrence=? --strip-components=", roWords, roTar)
 	add("unzip", "-lvZtpqcCa1 -x", roNames, roUnzip)
@@ -473,7 +483,13 @@ func init() {
 			return roFirstOf(false, "search se info if lr repos list-updates lu patches pch packages pa products pd patterns pt list-patches lp")(st, c)
 		})
 	add("snap", "--all --abs-time --color= --unicode= --last= --verbose --narrow --global", roWords, roFirstOf(false, "list info services version changes connections find"))
-	add("flatpak", "-dau --all --app --runtime --user --system --columns= --show-details --show-ref --show-commit --show-origin --show-size --show-metadata --show-runtime --cached --updates --arch=", roWords, roFirstOf(false, "list info remotes history remote-ls search"))
+	add("flatpak", "-dau --all --app --runtime --user --system --columns= --show-details --show-ref --show-commit --show-origin --show-size --show-metadata --show-runtime --cached --updates --arch=", roWords, func(st *roState, c *roCall) string {
+		// for flatpak the first word without a dash is the command, also after --arch
+		if why := roGlobalOptions(c, "", ""); why != "" {
+			return why
+		}
+		return roFirstOf(false, "list info remotes history remote-ls search")(st, c)
+	})
 
 	// ─── disks ───
 	lvm := "+inert -aAcCmvs -o: -O: -S: --all --options= --sort= --select= --units= --noheadings --nosuffix --separator= --segments --columns --colon --maps --readonly --reportformat= --unbuffered --unquoted --aligned --rows --nameprefixes --short --partial --foreign --verbose --history --logonly --headings="
@@ -527,9 +543,11 @@ func init() {
 var (
 	reNftWord     = regexp.MustCompile(`^[A-Za-z0-9_.@-]+$`)
 	reAwkIndirect = regexp.MustCompile(`@\s*([A-Za-z_][A-Za-z0-9_:]*\s*\(|include\b|load\b|namespace\b)`)
+	reCutsText    = regexp.MustCompile(`\b(slice|split|truncate|printf)\b`)
 	reJQModule    = regexp.MustCompile(`\b(import|include)\b`)
 	// the variables, not a key called env: .spec.containers[].env
-	reJQEnv  = regexp.MustCompile(`\$\s*ENV\b|(^|[^.\w"$/-])env\b`)
+	reJQEnv  = regexp.MustCompile(`\$\s*ENV\b|(^|[^.\w"$])env\b`)
+	reYQFile = regexp.MustCompile(`^[\w./~-]+\.(ya?ml|json|toml|xml|properties)$`)
 	reYQEnv  = regexp.MustCompile(`\b(str)?env\s*\(|\benvsubst\b`)
 	reYQEval = regexp.MustCompile(`\b(eval|system)\s*\(`)
 )
@@ -720,6 +738,12 @@ func roAwk(st *roState, c *roCall) string {
 	if reAwkIndirect.MatchString(prog) {
 		return "the program loads or calls code by name"
 	}
+	for _, p := range c.Pos[1:] {
+		// gawk opens a connection for /inet/tcp/0/host/80, and the name of the host goes to its DNS server
+		if strings.HasPrefix(path.Clean("/"+p.Text), "/inet") {
+			return p.Text + " is a network connection for gawk"
+		}
+	}
 	return st.deniedAny(c.Pos[1:])
 }
 
@@ -741,7 +765,7 @@ func roYQ(st *roState, c *roCall) string {
 		if strings.Contains(p.Text, "load") || reJQModule.MatchString(p.Text) || reYQEval.MatchString(p.Text) {
 			return "the expression may load another file"
 		}
-		if reJQEnv.MatchString(p.Text) || reYQEnv.MatchString(p.Text) {
+		if !reYQFile.MatchString(p.Text) && reJQEnv.MatchString(p.Text) || reYQEnv.MatchString(p.Text) {
 			return "env shows a variable without its name, and it may be a secret"
 		}
 	}
@@ -772,6 +796,9 @@ func roTar(_ *roState, c *roCall) string {
 		if strings.Contains(mode, "f") {
 			if len(c.Args) < 2 || strings.HasPrefix(c.Args[1].Text, "-") {
 				return "write the archive right after " + mode
+			}
+			if c.Args[1].globbed() { // a file here may be called host:x.tar
+				return "the wildcard may match an archive on another machine: write the name in full"
 			}
 			files = append(files, c.Args[1].Text)
 		}
@@ -844,8 +871,9 @@ func roPs(_ *roState, c *roCall) string {
 	return ""
 }
 
-// psReadsBSD reports whether ps may read the line in the BSD way and show the environment: with an
-// x in one of the words it drops the dashes of all of them, and "ps -ax -ue" is "ps ax ue".
+// psReadsBSD reports whether ps may read the line in the BSD way and show the environment. It does
+// that when the words make no sense in the other way: with a letter only BSD has (-x, -S, -v, -X)
+// or a tree of processes together with threads (-eHm). "ps -ax -ue" is then "ps ax ue".
 func psReadsBSD(c *roCall) bool {
 	// the letters of a word before one that takes the rest of it as its value
 	letters := func(w string) string {
@@ -854,17 +882,19 @@ func psReadsBSD(c *roCall) bool {
 		}
 		return w
 	}
-	x, e := false, false
+	x, e, h, m := false, false, c.has("--forest"), false
 	for _, a := range c.Args {
 		if w := a.Text; len(w) > 1 && w[0] == '-' && w[1] != '-' {
-			x = x || strings.Contains(letters(w[1:]), "x")
+			x = x || strings.ContainsAny(letters(w[1:]), "xXSvr")
 			e = e || strings.Contains(letters(w[1:]), "e")
+			h = h || strings.Contains(letters(w[1:]), "H")
+			m = m || strings.ContainsAny(letters(w[1:]), "mTL")
 		}
 	}
 	for _, v := range c.vals("-u", "-g", "-G", "-s", "-C") {
 		e = e || strings.Trim(v, "aAcCfghHjlLmnrsSTuvwxXZe") == "" && strings.Contains(v, "e")
 	}
-	return x && e
+	return e && (x || h && m)
 }
 
 // roUnzip: unzip reads its options before the archive. After it come the files to unpack, and
@@ -974,7 +1004,14 @@ func partedOnlyPrints(pos []roWord) bool {
 
 func roDocker() *roSpec {
 	ls := ro("-aqlsHp -n: -f: --all --quiet --last= --latest --size --filter= --format= --no-trunc --digests --tree --pod --sort= --noheading --ns --no-resolve --human=?", roWords, nil)
-	inspect := ro("+inert -s -v -f: --format= --size --type= --verbose --pretty", roWords, nil)
+	inspect := ro("+inert -s -v -f: --format= --size --type= --verbose --pretty", roWords, func(_ *roState, c *roCall) string {
+		for _, f := range c.vals("-f", "--format") {
+			if reCutsText.MatchString(f) || strings.Contains(strings.ToLower(f), "env") && strings.Contains(f, "index") {
+				return "the format may show the value of a variable without its name, and it may be a secret"
+			}
+		}
+		return ""
+	})
 	logs := ro("-n: -t --tail= --since= --until= --timestamps --details --names --no-color --no-log-prefix --index= --raw --no-resolve --no-trunc --no-task-ids", roWords, nil)
 	info := ro("-f: --format= --short", roNone, nil)
 	plain := ro("--protocol= --index=", roWords, nil)
@@ -1031,6 +1068,12 @@ func roKubectl(_ *roState, c *roCall) string {
 	for _, o := range c.vals("-o", "--output") {
 		if strings.Contains(o, "-file") {
 			return "-o " + o + " reads a file"
+		}
+	}
+	for _, o := range c.vals("-o", "--output", "--template") {
+		// jsonpath={..env[*].value} prints values alone; -o json and yaml print the names too
+		if strings.ContainsAny(o, "={") && (strings.Contains(strings.ToLower(o), "value") || reCutsText.MatchString(o) || reSecretName.MatchString(o)) {
+			return "the output may show a value without its name, and it may be a secret: use -o yaml"
 		}
 	}
 	switch sub {

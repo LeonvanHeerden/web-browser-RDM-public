@@ -205,6 +205,12 @@ func (s *roSpec) parse(args []roWord) (*roCall, string) {
 		}
 		return "the wildcard " + a.Text + " may expand to an option: write ./" + a.Text + " or quote it"
 	}
+	several := func(a roWord) string {
+		if s.reads || s.harm != nil || !a.globbed() {
+			return ""
+		}
+		return "the wildcard in " + a.Text + " may expand to several words: quote it"
+	}
 	set := func(name string, k roKind, v string) {
 		c.Vals[name] = append(c.Vals[name], v)
 		if k == roFile {
@@ -225,7 +231,14 @@ func (s *roSpec) parse(args []roWord) (*roCall, string) {
 				// sed -l -i.bak: for GNU sed -i.bak is the value of -l, for BSD sed an option
 				return "", v + " after " + w + " may be an option of its own: attach the value"
 			}
+			if why := several(args[i]); why != "" {
+				return "", why
+			}
 			return args[i].Text, wild(args[i])
+		}
+		// A wildcard in a value may become several words: a value, and then operands or options.
+		if why := several(a); why != "" && !ended && strings.HasPrefix(w, "-") {
+			return nil, why
 		}
 		switch {
 		case ended || w == "-" || !strings.HasPrefix(w, "-"):

@@ -115,6 +115,32 @@ func shCommand(script string) string {
 	return b.String()
 }
 
+const shErrJoined = "a backslash at the end of a line joins two halves of a word: write it on one line"
+
+// shJoinsWord reports whether the line continuation at i (a backslash and a newline) has a word
+// on both sides. The shell takes it out before it reads anything else, so "$\" and "(id)" on the
+// next line are $(id). Between words, where people break long lines, it does no harm.
+func shJoinsWord(rs []rune, i int) bool {
+	from, to := i, i+2
+	for from >= 2 && rs[from-1] == '\n' && rs[from-2] == '\\' {
+		from -= 2
+	}
+	for to+1 < len(rs) && rs[to] == '\\' && rs[to+1] == '\n' {
+		to += 2
+	}
+	if from == 0 || to >= len(rs) || strings.ContainsRune(" \t\n", rs[from-1]) || strings.ContainsRune(" \t\n", rs[to]) {
+		return false
+	}
+	// "a &&\" and "b" on the next line; but "&\" and "&" are one operator
+	return !strings.ContainsRune("&|;", rs[from-1]) || strings.ContainsRune("&|;<>()", rs[to])
+}
+
+// shHidden returns a control character that a command must not have: the shell drops a NUL, so
+// "shado\x00w" is shadow, and a person who approves the command does not see it either.
+func shHidden(cmd string) bool {
+	return strings.ContainsFunc(cmd, func(r rune) bool { return r < ' ' && !strings.ContainsRune("\t\n\r", r) || r == 0x7f })
+}
+
 func shParse(cmd string) shParsed {
 	var p shParsed
 	var seg shSegment
@@ -210,6 +236,9 @@ func shParse(cmd string) shParsed {
 		case c == '\\':
 			if i+1 < n {
 				if rs[i+1] == '\n' { // line continuation
+					if shJoinsWord(rs, i) {
+						p.Err = shErrJoined
+					}
 					i++
 					continue
 				}
@@ -238,6 +267,8 @@ func shParse(cmd string) shParsed {
 						j++
 						if rs[j] != '\n' {
 							word.WriteRune(rs[j])
+						} else if shJoinsWord(rs, j-1) {
+							p.Err = shErrJoined
 						}
 						continue
 					}
