@@ -1747,6 +1747,8 @@ func createSchema() {
 	db.Exec(`CREATE TABLE IF NOT EXISTS oidc_issuer_checks (issuer TEXT PRIMARY KEY, checked_at TEXT NOT NULL DEFAULT '')`)
 	db.Exec(`ALTER TABLE users ADD COLUMN sso_only INTEGER NOT NULL DEFAULT 0`)
 	db.Exec(`ALTER TABLE auth_sessions ADD COLUMN identity_id INTEGER NOT NULL DEFAULT 0`)
+	// v14.63.6: counts up whenever the sign-ins of an account end (endUserSessions).
+	db.Exec(`ALTER TABLE users ADD COLUMN access_epoch INTEGER NOT NULL DEFAULT 0`)
 	db.Exec(`ALTER TABLE team_members ADD COLUMN source TEXT NOT NULL DEFAULT ''`)
 	// v12.6.25: LDAP / Active Directory sign-in and SCIM provisioning.
 	ensureTable("ldap_directories", `CREATE TABLE IF NOT EXISTS ldap_directories (

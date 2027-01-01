@@ -104,7 +104,7 @@ func TestV1421SetupCodeBehindProxy(t *testing.T) {
 	setupCode.Unlock()
 	t.Cleanup(func() { setupCode.Lock(); setupCode.code = old; setupCode.Unlock() })
 	r := httptest.NewRequest("GET", "/", nil)
-	r.RemoteAddr = "127.0.0.1:5000"
+	r.RemoteAddr, r.Host = "127.0.0.1:5000", "127.0.0.1:8080"
 	t.Setenv("LISTEN_ADDR", "127.0.0.1:8080")
 	if setupCodeRequired(r) {
 		t.Fatal("direct loopback to a loopback listener required the setup code")

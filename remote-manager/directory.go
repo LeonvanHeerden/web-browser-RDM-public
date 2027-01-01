@@ -48,7 +48,7 @@ func storeAccessEnd(userID, exceptSessionID, byID int, reason string, store func
 	var grants []*mcpGrant
 	err := inTx(func(tx *allOrNothing) {
 		if store(tx); tx.err == nil {
-			sessions, tx.err = deletedIDs(tx, endUserSessionsSQL, userID, exceptSessionID)
+			sessions = endUserSessions(tx, userID, exceptSessionID)
 		}
 		if tx.err == nil {
 			grants, tx.err = mcpStoreRevoked(tx, by, reason, "user_id=?", userID)

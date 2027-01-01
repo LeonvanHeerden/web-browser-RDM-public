@@ -1078,7 +1078,8 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 			unknown(err)
 			return
 		} else if len(steps) > 0 {
-			to := "/#sso-mfa=" + url.QueryEscape(newMFATokenFor(u.ID, identityID))
+			// The token carries the identity, so the new session is tied to it and revalidated.
+			to := "/#sso-mfa=" + url.QueryEscape(newMFAToken(u, identityID))
 			if slices.Contains(steps, "passkey") {
 				to += "&steps=" + strings.Join(steps, ",")
 			}
@@ -1192,22 +1193,6 @@ func oidcSaveIdentity(tx *allOrNothing, userID, providerID int, subject string, 
 		tx.err = errIdentityTaken
 	}
 	return id
-}
-
-// After a directory sign-in, an account with local 2FA (and a provider that does not prove MFA)
-// confirms its code on the sign-in page; the signed MFA token then carries the identity, so the
-// new session is tied to it and revalidated.
-func newMFATokenFor(userID, identityID int) string {
-	payload := fmt.Sprintf("%d.%d.%s~%d", userID, time.Now().Add(5*time.Minute).Unix(), randomToken(12), identityID)
-	return payload + "." + signValue("mfa", payload)
-}
-
-// oidcMFAIdentity reads the identity from an MFA token's nonce (0 for a password sign-in).
-func oidcMFAIdentity(nonce string) int {
-	if i := strings.LastIndex(nonce, "~"); i >= 0 {
-		return atoiOr(nonce[i+1:], 0)
-	}
-	return 0
 }
 
 // ─── revalidation ────────────────────────────────────

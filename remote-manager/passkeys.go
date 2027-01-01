@@ -152,7 +152,7 @@ func askSecondStep(w http.ResponseWriter, u *userRow) bool {
 	if len(steps) == 0 {
 		return false
 	}
-	jsonOK(w, map[string]interface{}{"mfa_required": true, "mfa_token": newMFAToken(u.ID), "mfa_methods": steps})
+	jsonOK(w, map[string]interface{}{"mfa_required": true, "mfa_token": newMFAToken(u, 0), "mfa_methods": steps})
 	return true
 }
 
@@ -685,13 +685,14 @@ func apiAuthPasskeyLoginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	want := waCeremony{Purpose: "login"}
+	var tok mfaToken
 	if in.MFAToken != "" {
-		uid, nonce, ok := parseMFAToken(in.MFAToken)
-		if !ok {
-			jsonError(w, "The sign-in step expired. Enter your password again.", 401)
+		var ok bool
+		if tok, ok = parseMFAToken(in.MFAToken); !ok {
+			jsonError(w, mfaStepExpired, 401)
 			return
 		}
-		want = waCeremony{Purpose: "mfa", UserID: uid, MFANonce: nonce}
+		want = waCeremony{Purpose: "mfa", UserID: tok.UserID, MFANonce: tok.Nonce}
 	}
 	if mode := passkeyLoginMode(); mode == "off" || want.UserID == 0 && mode != "passwordless" {
 		jsonError(w, "Signing in with a passkey is turned off", 403)
@@ -747,9 +748,16 @@ func apiAuthPasskeyLoginHandler(w http.ResponseWriter, r *http.Request) {
 		finishLogin(w, r, u, "passkey")
 		return
 	}
-	if identity := oidcMFAIdentity(c.MFANonce); identity > 0 {
+	if valid, err := tok.stillValid(u); err != nil {
+		databaseDown(w, "sign-in with a passkey", err)
+		return
+	} else if !valid {
+		jsonError(w, mfaStepExpired, 401)
+		return
+	}
+	if tok.Identity > 0 {
 		proof := signedInNow()
-		proof.Identity = identity
+		proof.Identity = tok.Identity
 		finishLoginAs(w, r, u, "oidc+passkey", proof)
 		return
 	}

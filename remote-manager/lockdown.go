@@ -164,7 +164,9 @@ func lockdownApply(r *http.Request, byID int, reason string) (map[string]int, er
 func lockdownSignOut(out map[string]int) (map[string]int, error) {
 	n, err := endSignIns(signInEnded, `DELETE FROM auth_sessions WHERE user_id NOT IN (SELECT id FROM users WHERE `+isBreakGlassSQL+`) RETURNING id`)
 	out["sessions_ended"] = int(n)
-	return out, err
+	// Sign-ins that wait for their second step must not go on after the lockdown either.
+	_, epochErr := db.Exec(`UPDATE users SET access_epoch=access_epoch+1 WHERE id NOT IN (SELECT id FROM users WHERE ` + isBreakGlassSQL + `)`)
+	return out, errors.Join(err, epochErr)
 }
 
 func lockdownHere(byID int, reason string) map[string]int {
@@ -419,6 +421,7 @@ func stopUser(w http.ResponseWriter, r *http.Request, adminID int, target *userR
 	}
 	ended, err := endUserAccess(r, target.ID, adminID, why, func(tx *allOrNothing) {
 		tx.Exec(`UPDATE users SET disabled=1 WHERE id=?`, target.ID)
+		dropActivation(tx, target.ID)
 		if target.IsAdmin {
 			tx.keepsAdmin()
 		}

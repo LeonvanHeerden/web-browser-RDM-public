@@ -915,17 +915,48 @@ func ldapSyncLoop() {
 			continue
 		}
 		every := time.Duration(settingInt("ldap_sync_minutes")) * time.Minute
-		dirs, err := ldapDirectories(true)
+		dirs, err := ldapDirectories(false)
 		if err != nil {
 			logLine("directory sync: %v", err) // again in a minute
 		}
 		for _, d := range dirs {
+			if !d.Enabled {
+				ldapEndOff(nil, d) // what saveLDAPDirectory could not end, and sign-ins that were on their way
+				continue
+			}
 			if t, ok := parseTS(d.LastSyncAt); ok && time.Since(t) < every || !isLeader() {
 				continue
 			}
 			ldapSync(nil, d)
 		}
 	}
+}
+
+// ldapEndOff ends the access of everybody who signs in only through a directory that is turned
+// off: no sync would notice any more that it ended there. They sign in again when it is on.
+// With an error some still have access, and ldapSyncLoop repeats it.
+func ldapEndOff(r *http.Request, d *ldapDirectory) error {
+	ids, err := readIDs(db, `SELECT i.id FROM ldap_identities i JOIN users u ON u.id=i.user_id WHERE i.directory_id=? AND i.revoked=0 AND u.sso_only=1`, d.ID)
+	if err != nil {
+		logLine("LDAP %s: read the accounts of a directory that is off: %v", d.Name, err)
+		return err
+	}
+	var failed error
+	for _, iid := range ids {
+		id, err := loadLDAPIdentity(`id=?`, iid)
+		if err == nil {
+			err = ldapEndIdentity(r, id, nowRFC(), "the directory is turned off", "the directory you sign in through was turned off")
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		} else if err != nil {
+			failed = err
+			continue
+		}
+		username := usernameOf(id.UserID)
+		auditLogAs(r, id.UserID, username, "ldap.access_ended", username, map[string]string{"directory": d.Name, "reason": "the directory is turned off"})
+	}
+	return failed
 }
 
 type ldapSyncReport struct {
@@ -1405,6 +1436,12 @@ func saveLDAPDirectory(w http.ResponseWriter, r *http.Request, adminID int, d *l
 		}
 		auditLog(r, adminID, "ldap.directory_updated", d.Name, map[string]interface{}{"url": d.URL, "enabled": d.Enabled, "rules": len(d.Rules),
 			"cred_changed": subtle.ConstantTimeCompare([]byte(oldPW), []byte(d.bindPW)) != 1})
+		if !d.Enabled {
+			if err := ldapEndOff(r, d); err != nil {
+				notStored(w, "end the access through a directory", "The directory is off, but some of its accounts still have access; WRM ends it within minutes.", err)
+				return
+			}
+		}
 	}
 	saved, _ := loadLDAPDirectory(d.ID)
 	if saved == nil {
