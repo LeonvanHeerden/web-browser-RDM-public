@@ -1,3 +1,30 @@
+## [14.63.6] - 2027-01-01
+
+The first part of a new security audit: what the AI assistant and MCP clients may run without a question.
+
+### Security
+
+- **AI and MCP, read-only and ask mode:** some commands that run a program or change something counted as reading and ran without an approval, because an option that only reads stood next to them. **Update if you use the AI assistant or MCP.**
+  - `tar If "program" x.tar -t` ran the program.
+  - `docker --version rm -f web` (also podman and nerdctl) ran the command after `--version`.
+  - `ip netns add x -V`, `ip route del … -V` and others changed the network, with a root login.
+  - `awk` with a function called by name (`@f()`, gawk) split over two lines could run a program.
+  - `unzip a.zip -x -l` unpacked the archive.
+  - `uniq` and `xxd` with a wildcard, and `xxd file -p`, could write a file.
+  - `kubectl -A events delete …` and `zypper -p … install`: the options before the subcommand hid what runs.
+- **Secrets:** no longer shown without a question are environments of processes (`ps -ax -ue`), single variables by value (`awk` ENVIRON, `jq`/`yq` env, `Get-Content env:`), a secret file whose name is built with `$[…]` inside double quotes, and the words of a file that `rpm -qp` cannot read.
+- `docker compose -f` with a file on another machine and `Win32_PingStatus` ask first.
+- **AI rookie profile:** "never deletes" also holds for quoted words and for options before the verb (`kubectl -n prod delete`).
+
+### Changed
+
+- The AI asks for a few harmless spellings too: options of `kubectl` and `zypper` other than the namespace, context and similar ones belong after the subcommand (`kubectl get pods -A`), options of `xxd` before the file, and `awk` and `sed` scripts with a wildcard need quotes.
+
+### Database
+
+- No schema change and no new settings.
+- Tests: `v14636_ai_test.go`.
+
 ## [14.63.5] - 2027-01-01
 
 The first start of WRM when the database fails.
