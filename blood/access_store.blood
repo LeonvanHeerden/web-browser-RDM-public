@@ -1,8 +1,9 @@
 namespace wrm.access_store
 
 // The tables of just-in-time access (JIT): access_rules and access_requests, as Go's initJITSchema
-// (jit.go, the CREATE statements and the index list) creates them. Slice 1 of the JIT port: the tables
-// exist, nothing reads or writes them yet (the pure policy is access_policy.blood).
+// (jit.go, the CREATE statements and the index list) creates them. Slices 1 and 2 of the JIT port: the
+// tables exist and the request routes read and write them (access_routes.blood, access_requests.blood);
+// the pure policy is access_policy.blood and the matching index is access_index.blood.
 //
 // Additive only, as the repository's rule is: CREATE TABLE IF NOT EXISTS, the ALTER for the target
 // column (a column that exists is refused as "duplicate column" and skipped, as known_hosts.blood
@@ -61,6 +62,22 @@ priv const REQUESTS_TARGET_ALTER: str = "ALTER TABLE access_requests ADD COLUMN 
 priv const INDEX_REQUESTS_USER: str = "CREATE INDEX IF NOT EXISTS ix_access_req_user_status_exp ON access_requests(user_id, status, expires_at)"
 priv const INDEX_REQUESTS_CONN: str = "CREATE INDEX IF NOT EXISTS ix_access_req_conn ON access_requests(conn_id, status)"
 priv const INDEX_RULES_SCOPE: str = "CREATE INDEX IF NOT EXISTS ix_access_rules_scope ON access_rules(scope_kind, scope_value)"
+
+// The folder columns of Go's migration list (main.go) that the matching reads: the parent folder, and the jump
+// host and proxy a folder gives its connections. Blood's folders base has only id, name and user_id. They are made
+// by connections.ensure_schema, right after the folders base (this module's ensure_schema runs before that base
+// exists, at the store's start).
+priv const FOLDER_PARENT_ALTER: str = "ALTER TABLE folders ADD COLUMN parent_id INTEGER DEFAULT NULL"
+priv const FOLDER_JUMP_ALTER: str = "ALTER TABLE folders ADD COLUMN jump_conn_id INTEGER DEFAULT NULL"
+priv const FOLDER_PROXY_ALTER: str = "ALTER TABLE folders ADD COLUMN proxy_id INTEGER DEFAULT NULL"
+
+// The folder columns the matching reads (the folders table must exist: connections.ensure_schema calls this
+// after its folders base).
+pub fn ensure_folder_columns() needs { sql.Db } fails { sql.Error } {
+    alter(FOLDER_PARENT_ALTER)?
+    alter(FOLDER_JUMP_ALTER)?
+    alter(FOLDER_PROXY_ALTER)?
+}
 
 // Creates both tables, the target column and the indexes. Idempotent: a repeated call on a current
 // database changes nothing, and a table from Go's statements keeps its rows.
