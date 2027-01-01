@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 239 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
+| Tests | 701 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
 | Build | `blood check`, `blood lint` (0 warnings; advice lines remain), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
