@@ -389,7 +389,7 @@ func serviceSource(userID int, app string) (*gitCatalog, *gitCatalogApp, gitSour
 	}
 	api, _ := pickSources(userID, st)
 	if api == nil || !gitAPIKind(api.Kind) {
-		return cat, a, gitSource{}, fmt.Errorf("no Git server source (GitLab, GitHub or Gitea) is configured")
+		return cat, a, gitSource{}, noGitSource(userID, st, "no Git server source (GitLab, GitHub or Gitea) is configured")
 	}
 	return cat, a, *api, nil
 }

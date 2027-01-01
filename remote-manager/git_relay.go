@@ -76,6 +76,7 @@ func initGitRelay() {
 	ensureTable("git_relay_meta", `CREATE TABLE IF NOT EXISTS git_relay_meta(source_id INTEGER PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT 0,published INTEGER NOT NULL DEFAULT 0,contributor TEXT NOT NULL DEFAULT '',at TEXT NOT NULL DEFAULT '',error TEXT NOT NULL DEFAULT '')`, "source_id", "enabled", "generation", "published", "contributor", "at", "error")
 	ensureTable("git_relay_members", `CREATE TABLE IF NOT EXISTS git_relay_members(source_id INTEGER NOT NULL,user_id INTEGER NOT NULL,PRIMARY KEY(source_id,user_id))`, "source_id", "user_id")
 	ensureTable("git_relay_cache", `CREATE TABLE IF NOT EXISTS git_relay_cache(source_id INTEGER NOT NULL,generation INTEGER NOT NULL,request TEXT NOT NULL,response TEXT NOT NULL,PRIMARY KEY(source_id,generation,request))`, "source_id", "generation", "request", "response")
+	db.Exec(`ALTER TABLE git_relay_members ADD COLUMN accepted INTEGER NOT NULL DEFAULT 0`) // v14.63.7: a source counts only after the member accepted it
 }
 func loadGitRelayMeta(id int) gitRelayMeta {
 	m := gitRelayMeta{}
@@ -87,7 +88,7 @@ func loadGitRelayMeta(id int) gitRelayMeta {
 }
 func relaySourceAllowed(uid, id int) bool {
 	var n int
-	db.QueryRow(`SELECT COUNT(*) FROM git_sources s WHERE id=? AND EXISTS(SELECT 1 FROM users u WHERE u.id=? AND u.disabled=0) AND (user_id=? OR EXISTS(SELECT 1 FROM git_relay_members m JOIN git_relay_meta r ON r.source_id=m.source_id WHERE m.source_id=s.id AND m.user_id=? AND r.enabled=1))`, id, uid, uid, uid).Scan(&n)
+	db.QueryRow(`SELECT COUNT(*) FROM git_sources s WHERE id=? AND EXISTS(SELECT 1 FROM users u WHERE u.id=? AND u.disabled=0) AND (user_id=? OR EXISTS(SELECT 1 FROM git_relay_members m JOIN git_relay_meta r ON r.source_id=m.source_id WHERE m.source_id=s.id AND m.user_id=? AND m.accepted=1 AND r.enabled=1))`, id, uid, uid, uid).Scan(&n)
 	return n > 0 && gitAllowed()
 }
 func relayRequestKey(api string, u *url.URL) (string, error) {
@@ -429,7 +430,7 @@ func (j *gitRelayJob) publish() error {
 			return err
 		}
 	}
-	result, err := tx.Exec(`UPDATE git_relay_meta SET published=?,at=?,contributor=?,error=CASE WHEN generation=? THEN '' ELSE error END WHERE source_id=? AND enabled=1 AND published<? AND EXISTS(SELECT 1 FROM git_sources s JOIN users u ON u.id=? AND u.disabled=0 WHERE s.id=git_relay_meta.source_id AND s.url=? AND s.kind='gitlab' AND (s.user_id=u.id OR EXISTS(SELECT 1 FROM git_relay_members m WHERE m.source_id=s.id AND m.user_id=u.id)))`, j.Generation, nowRFC(), contributor, j.Generation, j.Source.ID, j.Generation, j.UserID, j.Source.URL)
+	result, err := tx.Exec(`UPDATE git_relay_meta SET published=?,at=?,contributor=?,error=CASE WHEN generation=? THEN '' ELSE error END WHERE source_id=? AND enabled=1 AND published<? AND EXISTS(SELECT 1 FROM git_sources s JOIN users u ON u.id=? AND u.disabled=0 WHERE s.id=git_relay_meta.source_id AND s.url=? AND s.kind='gitlab' AND (s.user_id=u.id OR EXISTS(SELECT 1 FROM git_relay_members m WHERE m.source_id=s.id AND m.user_id=u.id AND m.accepted=1)))`, j.Generation, nowRFC(), contributor, j.Generation, j.Source.ID, j.Generation, j.UserID, j.Source.URL)
 	if err != nil {
 		return err
 	}
@@ -504,12 +505,92 @@ func gitRelayWorkerHandler(w http.ResponseWriter, r *http.Request) {
 	q.response <- in.gitRelayResponse
 	jsonOK(w, map[string]bool{"ok": true})
 }
+
+// gitSourceOffer is a Git source another user shares with this one, who has not answered yet.
+type gitSourceOffer struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	URL   string `json:"url"`
+	Owner string `json:"owner"`
+}
+
+// loadGitSourceOffers lists the shared sources waiting for the user's answer. Until it is
+// accepted, a shared source is in no list, choice or network policy of the user.
+func loadGitSourceOffers(userID int) []gitSourceOffer {
+	out := []gitSourceOffer{}
+	rows, err := db.Query(`SELECT s.id, s.name, s.url, u.username FROM git_relay_members m JOIN git_relay_meta r ON r.source_id=m.source_id JOIN git_sources s ON s.id=m.source_id JOIN users u ON u.id=s.user_id
+		WHERE m.user_id=? AND m.accepted=0 AND r.enabled=1 AND s.user_id<>? AND u.disabled=0 ORDER BY s.id`, userID, userID)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var o gitSourceOffer
+		rows.Scan(&o.ID, &o.Name, &o.URL, &o.Owner)
+		o.URL = redactURLText(o.URL)
+		out = append(out, o)
+	}
+	return out
+}
+
+// pendingGitSource is the offer behind the source the settings name, when it is not accepted.
+func pendingGitSource(userID int, st gitSettings) *gitSourceOffer {
+	if st.SourceID == 0 {
+		return nil
+	}
+	for _, o := range loadGitSourceOffers(userID) {
+		if o.ID == st.SourceID {
+			return &o
+		}
+	}
+	return nil
+}
+
+// answerGitOffer accepts a shared source, or declines it (also to stop using an accepted one).
+func answerGitOffer(w http.ResponseWriter, r *http.Request, uid, id int, accept bool) {
+	var name string
+	var owner, accepted int
+	if db.QueryRow(`SELECT s.name, s.user_id, m.accepted FROM git_relay_members m JOIN git_relay_meta r ON r.source_id=m.source_id JOIN git_sources s ON s.id=m.source_id
+		WHERE m.source_id=? AND m.user_id=? AND (r.enabled=1 OR ?=0)`, id, uid, accept).Scan(&name, &owner, &accepted) != nil {
+		jsonError(w, "Git source not found", 404)
+		return
+	}
+	event := "git.source_offer_accepted"
+	q := `UPDATE git_relay_members SET accepted=1 WHERE source_id=? AND user_id=?`
+	if !accept {
+		event = "git.source_offer_declined"
+		if accepted == 1 {
+			event = "git.source_left"
+		}
+		q = `DELETE FROM git_relay_members WHERE source_id=? AND user_id=?`
+	}
+	if _, err := db.Exec(q, id, uid); err != nil {
+		databaseDown(w, "save the answer", err)
+		return
+	}
+	if !accept { // the settings do not name it any more
+		if _, st := loadGitWorkspace(uid); st.SourceID == id {
+			st.SourceID = 0
+			if err := saveGitWorkspace(uid, nil, &st); err != nil {
+				databaseDown(w, "save the Git settings", err)
+				return
+			}
+		}
+	}
+	auditLog(r, uid, event, name, map[string]interface{}{"source_id": id, "owner": usernameOf(owner)})
+	jsonOK(w, gitState(uid))
+}
+
 func apiGitRelay(w http.ResponseWriter, r *http.Request, uid int, rest string) bool {
 	if !strings.HasPrefix(rest, "client/") {
 		return false
 	}
 	parts := strings.Split(rest, "/")
 	id, err := strconv.Atoi(parts[1])
+	if err == nil && len(parts) == 3 && oneOf(parts[2], "accept", "decline") && r.Method == http.MethodPost {
+		answerGitOffer(w, r, uid, id, parts[2] == "accept")
+		return true
+	}
 	if err != nil || !relaySourceAllowed(uid, id) {
 		jsonError(w, "Git source not found", 404)
 		return true
@@ -535,19 +616,23 @@ func apiGitRelay(w http.ResponseWriter, r *http.Request, uid int, rest string) b
 	}
 	if r.Method == http.MethodGet {
 		meta.Live = relayConnected(id, meta.Published)
-		members := []string{}
+		members, pending := []string{}, []string{}
 		if src.Owned {
-			rows, err := db.Query(`SELECT u.username FROM git_relay_members m JOIN users u ON u.id=m.user_id WHERE source_id=? ORDER BY u.username`, id)
+			rows, err := db.Query(`SELECT u.username, m.accepted FROM git_relay_members m JOIN users u ON u.id=m.user_id WHERE source_id=? ORDER BY u.username`, id)
 			if err == nil {
 				for rows.Next() {
 					var user string
-					rows.Scan(&user)
+					var accepted int
+					rows.Scan(&user, &accepted)
 					members = append(members, user)
+					if accepted == 0 {
+						pending = append(pending, user)
+					}
 				}
 				rows.Close()
 			}
 		}
-		jsonOK(w, map[string]interface{}{"meta": meta, "members": members})
+		jsonOK(w, map[string]interface{}{"meta": meta, "members": members, "pending": pending})
 		return true
 	}
 	if r.Method != http.MethodPut || !src.Owned {
@@ -569,6 +654,15 @@ func apiGitRelay(w http.ResponseWriter, r *http.Request, uid int, rest string) b
 	}
 	defer tx.Rollback()
 	tx.Exec(`INSERT INTO git_relay_meta(source_id,enabled) VALUES(?,?) ON CONFLICT(source_id) DO UPDATE SET enabled=excluded.enabled`, id, in.Enabled)
+	accepted := map[int]int{} // who stays a member need not accept again
+	if rows, err := tx.Query(`SELECT user_id, accepted FROM git_relay_members WHERE source_id=?`, id); err == nil {
+		for rows.Next() {
+			var member, yes int
+			rows.Scan(&member, &yes)
+			accepted[member] = yes
+		}
+		rows.Close()
+	}
 	tx.Exec(`DELETE FROM git_relay_members WHERE source_id=?`, id)
 	for _, name := range in.Members {
 		var member int
@@ -576,7 +670,7 @@ func apiGitRelay(w http.ResponseWriter, r *http.Request, uid int, rest string) b
 			jsonError(w, "Shared cache member not found", 400)
 			return true
 		}
-		tx.Exec(`INSERT OR IGNORE INTO git_relay_members(source_id,user_id) VALUES(?,?)`, id, member)
+		tx.Exec(`INSERT OR IGNORE INTO git_relay_members(source_id,user_id,accepted) VALUES(?,?,?)`, id, member, accepted[member])
 	}
 	if err := tx.Commit(); err != nil {
 		jsonError(w, "Cannot save client access", 500)

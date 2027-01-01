@@ -260,6 +260,10 @@ func mdAPIDeploy(w http.ResponseWriter, r *http.Request, uid int) {
 		jsonError(w, err.Error(), 400)
 		return
 	}
+	if !in.DryRun && in.Confirm != res.Environment && mdProdServer(uid, cfg, target.Destinations) { // tagged since the comparison
+		jsonError(w, "a destination is a production server now; compare again and type the environment name ("+res.Environment+") to confirm", 400)
+		return
+	}
 	now := time.Now()
 	id, err := mdMakeDeployID(now, res.Commit)
 	if err != nil {
@@ -415,7 +419,7 @@ func mdAPIHistory(w http.ResponseWriter, r *http.Request, uid int) {
 		}(i, d)
 	}
 	wg.Wait()
-	jsonOK(w, map[string]interface{}{"project": proj.Name, "environment": target.Name, "confirm": target.Confirm, "engine": mdProjectEngine(uid, proj.Name),
+	jsonOK(w, map[string]interface{}{"project": proj.Name, "environment": target.Name, "confirm": target.Confirm || mdProdServer(uid, cfg, target.Destinations), "engine": mdProjectEngine(uid, proj.Name),
 		"can_deploy": mdNativeAllowed(uid), "stale_lock_minutes": mdStaleLockMinutes(), "servers": out})
 }
 
@@ -446,6 +450,7 @@ func mdAPIRollback(w http.ResponseWriter, r *http.Request, uid int) {
 		jsonError(w, "unknown project or environment", 404)
 		return
 	}
+	confirm := target.Confirm || mdProdServer(uid, cfg, target.Destinations)
 	if !in.DryRun {
 		switch {
 		case !mdNativeAllowed(uid):
@@ -454,7 +459,7 @@ func mdAPIRollback(w http.ResponseWriter, r *http.Request, uid int) {
 		case mdProjectEngine(uid, proj.Name) != "native":
 			jsonError(w, "switch "+proj.Name+" to the native engine first (Engine: native)", 400)
 			return
-		case target.Confirm && in.Confirm != target.Name:
+		case confirm && in.Confirm != target.Name:
 			jsonError(w, "type the environment name ("+target.Name+") to confirm", 400)
 			return
 		}
@@ -484,7 +489,7 @@ func mdAPIRollback(w http.ResponseWriter, r *http.Request, uid int) {
 	entry := mdHistoryEntry{Action: "ROLLBACK"}
 	entry.mdRecord = mdRecord{Project: proj.Name, Environment: target.Name, DeployID: rid, DeployedBy: usernameOf(uid)}
 	j := &mdJob{}
-	j.Kind, j.DryRun, j.Project, j.Environment, j.DeployID, j.RolledBack, j.Confirm = "rollback", in.DryRun, proj.Name, target.Name, rid, in.DeployID, target.Confirm
+	j.Kind, j.DryRun, j.Project, j.Environment, j.DeployID, j.RolledBack, j.Confirm = "rollback", in.DryRun, proj.Name, target.Name, rid, in.DeployID, confirm
 	for _, t := range targets {
 		j.Servers = append(j.Servers, t.d.Server)
 	}

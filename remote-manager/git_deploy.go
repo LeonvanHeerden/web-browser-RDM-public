@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"path"
 	"regexp"
@@ -456,6 +457,20 @@ func (s *deploySession) makeBackup(bundle string, now time.Time, rels []string, 
 	return fmt.Errorf("backup: no free backup directory name")
 }
 
+// gitTmpName is a new unpredictable name for a temporary file in a directory of a server. Others
+// may write in that directory, and a name they can guess could be a link they put there, so the
+// scripts also create the file exclusively: gitTmpPrelude, or set -C in front of a redirection.
+func gitTmpName(dir, kind string) string {
+	return strings.TrimSuffix(dir, "/") + "/." + kind + "." + randomID(8)
+}
+
+// gitTmpPrelude has two shell functions. mk creates a file nobody else may read and fails when
+// the name exists, also as a link. into copies a file with its mode, owner and times over such a
+// file (where cp -p cannot keep them: its plain mode).
+const gitTmpPrelude = `mk() { (umask 077; set -C; : > "$1"); }
+into() { cp -p "$1" "$2" 2>/dev/null && return 0; cp "$1" "$2" || return 1; m=$(stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null); m=${m#"${m%???}"}; [ -z "$m" ] || chmod "$m" "$2" 2>/dev/null; return 0; }
+`
+
 // stage writes the new contents to temporary files next to the real ones (nothing live
 // changes yet) and verifies them.
 func (s *deploySession) stage(ops []*deployOp) error {
@@ -464,20 +479,20 @@ func (s *deploySession) stage(ops []*deployOp) error {
 			continue
 		}
 		f := s.abs(op.Rel)
-		op.tmp = path.Dir(f) + "/." + path.Base(f) + ".wrm-tmp"
+		op.tmp = gitTmpName(path.Dir(f), "wrm-tmp")
 		var sb strings.Builder
-		sb.WriteString(gitHashPrelude)
+		sb.WriteString(gitHashPrelude + gitTmpPrelude)
 		fmt.Fprintf(&sb, "f=%s; t=%s; d=%s\n", shellQuote(f), shellQuote(op.tmp), shellQuote(path.Dir(f)))
-		sb.WriteString("if [ ! -d \"$d\" ]; then m=$d; while [ ! -d \"${m%/*}\" ]; do m=${m%/*}; done; mkdir -p \"$d\" || exit 3; echo \"M\t$m\"; fi\n")
+		sb.WriteString("if [ ! -d \"$d\" ]; then m=$d; while [ ! -d \"${m%/*}\" ]; do m=${m%/*}; done; mkdir -p \"$d\" || exit 3; echo \"M\t$m\"; fi\nmk \"$t\" || exit 3\n")
 		if op.From != "" {
-			fmt.Fprintf(&sb, "cp -p %s \"$t\" 2>/dev/null || cp %s \"$t\" || exit 3\n", shellQuote(op.From), shellQuote(op.From))
+			fmt.Fprintf(&sb, "into %s \"$t\" || exit 3\n", shellQuote(op.From))
 		} else {
-			sb.WriteString("if [ -f \"$f\" ]; then cp -p \"$f\" \"$t\" 2>/dev/null || cp \"$f\" \"$t\" || exit 3; fi\n")
+			fmt.Fprintf(&sb, "if [ -f \"$f\" ]; then into \"$f\" \"$t\" || exit 3; else chmod %s \"$t\"; fi\n", cmp.Or(op.Mode, "644"))
 			sb.WriteString("cat > \"$t\" || exit 3\n")
 			if !op.Existed {
 				fmt.Fprintf(&sb, "chmod %s \"$t\"\n", op.Mode)
 				if s.owner != "" {
-					fmt.Fprintf(&sb, "chown %s \"$t\" 2>/dev/null\n", shellQuote(s.owner))
+					fmt.Fprintf(&sb, "chown -h %s \"$t\" 2>/dev/null\n", shellQuote(s.owner))
 				}
 			}
 		}
@@ -553,6 +568,7 @@ func (s *deploySession) commit(ops []*deployOp) error {
 func (s *deploySession) restore(ops []*deployOp, drop bool) error {
 	s.reconnect()
 	var sb strings.Builder
+	sb.WriteString(gitTmpPrelude)
 	fmt.Fprintf(&sb, "B=%s; bad=0\n", shellQuote(s.backup))
 	for _, op := range ops {
 		f := s.abs(op.Rel)
@@ -562,8 +578,8 @@ func (s *deploySession) restore(ops []*deployOp, drop bool) error {
 		if op.Existed && s.backup == "" {
 			fmt.Fprintf(&sb, "{ %s; bad=1; }\n", shOut("F", op.Rel)) // never copied, so not ours to touch
 		} else if op.Existed {
-			t := path.Dir(f) + "/." + path.Base(f) + ".wrm-back"
-			fmt.Fprintf(&sb, "{ mkdir -p %s && cp -p \"$B\"/%s %s && mv -f %s %s; } || { %s; bad=1; }\n", shellQuote(path.Dir(f)), shellQuote(op.Rel), shellQuote(t), shellQuote(t), shellQuote(f), shOut("F", op.Rel))
+			fmt.Fprintf(&sb, "t=%s; { mkdir -p %s && mk \"$t\" && cp -p \"$B\"/%s \"$t\" && mv -f \"$t\" %s; } || { rm -f \"$t\"; %s; bad=1; }\n",
+				shellQuote(gitTmpName(path.Dir(f), "wrm-back")), shellQuote(path.Dir(f)), shellQuote(op.Rel), shellQuote(f), shOut("F", op.Rel))
 		} else {
 			fmt.Fprintf(&sb, "rm -f %s\n", shellQuote(f))
 		}

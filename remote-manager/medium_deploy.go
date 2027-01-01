@@ -617,14 +617,13 @@ func mdReleaseStaleLock(h mdHost, d *mdDestination, id string) error {
 
 // mdWriteState writes current.json (atomically, when current) and appends the entry.
 func mdWriteState(h mdHost, d *mdDestination, e *mdHistoryEntry, current bool) error {
-	state := d.statePath()
 	if current {
 		f, err := mdStateFile(d, "current.json")
 		if err != nil {
 			return err
 		}
 		rec := e.mdRecord
-		if _, err := mdShCheck(h, "mkdir -p -- "+shellQuote(state)+" && cat > "+shellQuote(f+".tmp")+" && mv -f -- "+shellQuote(f+".tmp")+" "+shellQuote(f), mdMarshalLine(&rec), "write current.json"); err != nil {
+		if _, err := mdShCheck(h, stateWriteScript(f), mdMarshalLine(&rec), "write current.json"); err != nil {
 			return err
 		}
 	}
@@ -632,7 +631,7 @@ func mdWriteState(h mdHost, d *mdDestination, e *mdHistoryEntry, current bool) e
 	if err != nil {
 		return err
 	}
-	_, err = mdShCheck(h, "mkdir -p -- "+shellQuote(state)+" && cat >> "+shellQuote(f), mdMarshalLine(e), "write history.jsonl")
+	_, err = mdShCheck(h, stateAppendScript(f), mdMarshalLine(e), "write history.jsonl")
 	return err
 }
 
@@ -650,7 +649,7 @@ func mdWriteManifest(h mdHost, d *mdDestination, id string, added []string, dirs
 	ctx, cancel := mdCtx(settingInt("medium_command_timeout"))
 	defer cancel()
 	script := "mkdir -p -- " + shellQuote(backups) + " && if [ -e " + shellQuote(base) + " ] || [ -e " + shellQuote(base+".added") + " ] || [ -e " + shellQuote(base+".dirs") +
-		" ]; then exit " + strconv.Itoa(mdIDExistsExit) + "; fi && cat > " + shellQuote(base+".added")
+		" ]; then exit " + strconv.Itoa(mdIDExistsExit) + "; fi && set -C && cat > " + shellQuote(base+".added")
 	code, _, stderr, err := h.Sh(ctx, script, content.Bytes())
 	if err != nil {
 		return err
@@ -669,7 +668,7 @@ func mdWriteManifest(h mdHost, d *mdDestination, id string, added []string, dirs
 		}
 		content.WriteString(mdEscapePathControls(p) + "\n")
 	}
-	_, err = mdShCheck(h, "cat > "+shellQuote(base+".dirs"), content.Bytes(), "write "+id+".dirs")
+	_, err = mdShCheck(h, "set -C; cat > "+shellQuote(base+".dirs"), content.Bytes(), "write "+id+".dirs")
 	return err
 }
 
