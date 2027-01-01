@@ -20,6 +20,7 @@ func TestV1245AutomaticLogsAndEventTimes(t *testing.T) {
 	srv := newTestServer(t)
 	u := newTestUser(t, srv, "log-discovery", false)
 	id := u.addConnection("demo-stream", h.addr)
+	scopeLogDiscovery(t, u, id, h.home)
 	// /home/<operator>/<operator>/<service>/log, as in production.
 	root := filepath.Join(h.home, "demo-operator", "demo-api", "log")
 	os.MkdirAll(root, 0700)
@@ -82,6 +83,10 @@ func TestV1245AutomaticLogsAndEventTimes(t *testing.T) {
 	// Changing roots invalidates prior discovered roots; reads must rediscover.
 	cfg.Roots = []monitorLogRoot{{Path: filepath.Join(h.home, "new-logs")}}
 	u.jsonDo("PUT", fmt.Sprintf("/api/monitoring/config?id=%d", id), cfg, nil)
+	// The default scan paths do not reach the fake home, so the old root is gone for good.
+	if code := u.jsonDo("PUT", fmt.Sprintf("/api/monitoring/logs/settings?id=%d", id), defaultLogSettings(), nil); code != 200 {
+		t.Fatalf("log settings: %d", code)
+	}
 	if code := u.jsonDo("GET", endpoint, nil, nil); code != 400 {
 		t.Fatal("stale root accepted", code)
 	}

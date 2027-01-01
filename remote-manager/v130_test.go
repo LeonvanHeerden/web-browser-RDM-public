@@ -64,6 +64,7 @@ func TestV130LogsNeedExplicitDiscovery(t *testing.T) {
 	srv := newTestServer(t)
 	u := newTestUser(t, srv, "log-explicit", false)
 	id := u.addConnection("demo-stream", h.addr)
+	scopeLogDiscovery(t, u, id, h.home)
 	root := filepath.Join(h.home, "demo-operator", "media-api", "logs")
 	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)
@@ -138,6 +139,7 @@ func TestV130FolderUnderBroadRootIsAService(t *testing.T) {
 	srv := newTestServer(t)
 	u := newTestUser(t, srv, "log-broad-root", false)
 	id := u.addConnection("demo-stream", h.addr)
+	scopeLogDiscovery(t, u, id, h.home)
 	root := filepath.Join(h.home, "varlog")
 	dir := filepath.Join(root, "media-api")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -235,6 +237,7 @@ func TestV130AssistantReadsServiceLog(t *testing.T) {
 	srv := newTestServer(t)
 	u := newTestUser(t, srv, "ai-logs", false)
 	id := u.addConnection("demo-stream", h.addr)
+	scopeLogDiscovery(t, u, id, h.home)
 	root := filepath.Join(h.home, "varlog")
 	two := filepath.Join(root, "media-api")
 	if err := os.MkdirAll(two, 0700); err != nil {
@@ -332,5 +335,17 @@ func TestV130JournalSourceIsListed(t *testing.T) {
 	}
 	if !strings.HasPrefix(list.Files[0].Path, "journal:") {
 		t.Fatalf("unexpected journal path: %+v", list.Files[0])
+	}
+}
+
+// scopeLogDiscovery limits automatic log discovery to the fake host's own home folder. Without it
+// the scan also reads the /home, /var/log, /srv and /opt of the machine that runs the tests, so the
+// result depended on what that machine happens to have installed.
+func scopeLogDiscovery(t *testing.T, u *testClient, id int, home string) {
+	t.Helper()
+	set := defaultLogSettings()
+	set.ScanPaths = []string{home}
+	if code := u.jsonDo("PUT", fmt.Sprintf("/api/monitoring/logs/settings?id=%d", id), set, nil); code != 200 {
+		t.Fatalf("log settings: %d", code)
 	}
 }
