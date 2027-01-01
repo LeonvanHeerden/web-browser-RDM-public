@@ -1,0 +1,80 @@
+namespace wrm.serve
+
+// The just-in-time guard of the folder routes (access_gate.blood guard_folder_move and guard_folder_delete): a
+// change that takes a connection that a rule covers out of the rule's folder, or deletes it, needs a grant and is
+// refused without one; a change that keeps the connection in the folder, or a change with no rule, is allowed.
+// Invented names only: demo-user, demo-connection, demo-p, demo-f, demo-q, demo-e.
+
+priv fn fj_setup() needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    fl_accounts()?
+    wrm.connections.ensure_schema()?
+    wrm.access_store.ensure_schema()?
+    let _ = wrm.store.save("jit_enabled", "1")?
+}
+
+// A connection of demo-user in a folder (the folder id is given).
+priv fn fj_conn_in(folder: i64) needs { sql.Db } fails { sql.Error } {
+    let user = sql"SELECT id FROM users WHERE username = 'demo-user'".scalar<i64>()?
+    let _ = sql"INSERT INTO connections (name, protocol, host, username, auth_method, user_id, tags, folder_id) VALUES ('demo-connection', 'SSH', '192.0.2.10', 'demo', 'PASSWORD', $user, '', $folder)".exec()?
+}
+
+test "a folder moved out of a folder that a rule covers needs a grant, and is kept without one" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        fj_setup()?
+        assert fl_folder("demo-p", 0).status == 201
+        assert fl_folder("demo-f", 1).status == 201
+        fj_conn_in(2)?
+        let _ = jr_rule("folder", "1", 0, "", 480)?
+        let moved = fl_put("tok-demo-user", "/api/folders/2", "{\"name\":\"demo-f\",\"parent_id\":null}")
+        assert moved.status == 403
+        assert (moved.body_text()?).contains("Just-in-time access is required for demo-connection")
+        assert sql"SELECT COUNT(*) FROM folders WHERE id = 2 AND parent_id = 1".scalar<i64>()? == 1
+    }
+}
+
+test "a rename, or a move that keeps the connection inside the covered folder, is allowed" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        fj_setup()?
+        assert fl_folder("demo-p", 0).status == 201
+        assert fl_folder("demo-f", 1).status == 201
+        assert fl_folder("demo-q", 1).status == 201
+        fj_conn_in(2)?
+        let _ = jr_rule("folder", "1", 0, "", 480)?
+        let renamed = fl_put("tok-demo-user", "/api/folders/2", "{\"name\":\"demo-f2\",\"parent_id\":1}")
+        assert renamed.status == 200
+        let inside = fl_put("tok-demo-user", "/api/folders/2", "{\"name\":\"demo-f2\",\"parent_id\":3}")
+        assert inside.status == 200
+        assert sql"SELECT COUNT(*) FROM folders WHERE id = 2 AND parent_id = 3".scalar<i64>()? == 1
+    }
+}
+
+test "a folder that holds a covered connection needs a grant to be deleted; an empty folder can go" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        fj_setup()?
+        assert fl_folder("demo-p", 0).status == 201
+        assert fl_folder("demo-f", 1).status == 201
+        assert fl_folder("demo-e", 0).status == 201
+        fj_conn_in(2)?
+        let _ = jr_rule("folder", "1", 0, "", 480)?
+        let empty = fl_del("tok-demo-user", "/api/folders/3")
+        assert empty.status == 200
+        let held = fl_del("tok-demo-user", "/api/folders/1")
+        assert held.status == 403
+        assert (held.body_text()?).contains("Just-in-time access is required for demo-connection")
+        assert sql"SELECT COUNT(*) FROM folders WHERE id = 1".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM connections WHERE folder_id = 2".scalar<i64>()? == 1
+    }
+}
+
+test "with just-in-time access on and no rule, a non-administrator can change and delete folders" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        fj_setup()?
+        assert fl_folder("demo-p", 0).status == 201
+        assert fl_folder("demo-f", 1).status == 201
+        fj_conn_in(2)?
+        let put = fl_put("tok-demo-user", "/api/folders/2", "{\"name\":\"demo-f2\"}")
+        assert put.status == 200
+        let del = fl_del("tok-demo-user", "/api/folders/1")
+        assert del.status == 200
+    }
+}
