@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 720 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
+| Tests | 722 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
 | Build | `blood check`, `blood lint` (0 warnings; advice lines remain), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -934,8 +934,9 @@ Boundary (owner decision (1), below): every other kind is off-machine (syslog, s
 sentinel, http). `create` refuses them with the reason, and nothing is stored (no silent acceptance);
 the pass reads only the rows of kind `jsonl`, so no row of another kind is written to, and no request
 leaves the machine. The admin route for this kind is ported (the paragraph after the concurrency check below), and
-so is its test event (the leftovers paragraph after the admin route). Not ported: the off-machine kinds, with their
-validation (the secrets, the syslog TLS settings). `siem.entries_skipped` is not ported either: Go reports it only
+so is its test event (the leftovers paragraph after the admin route). Not ported: the off-machine kinds. Their
+validation is ported only for syslog's address (see the syslog paragraph below); the secrets and the
+certificates of the other kinds, and of syslog, are not (the syslog paragraph gives why). `siem.entries_skipped` is not ported either: Go reports it only
 for an entry a destination refuses, and a jsonl write refuses none (the leftovers paragraph gives the evidence).
 
 Deviations: (1) no backoff: Go waits 10 s to 5 min between the tries of a failing destination (in
@@ -1119,6 +1120,14 @@ it reads the counts, since Go's export runs in a goroutine (deviation (3) above)
 syslog request: Go stores a disabled syslog destination (200 `{"id":1}`); this build refuses it (400) and
 stores nothing, the boundary of owner decision (1).
 
+**Syslog validation (`admin_siem_routes.blood`: `syslog_address_ok`, `syslog_problem`).** A syslog create or update
+(and an update that turns a row into syslog) is checked in Go's order before the refusal: the address is
+`host:port` as Go's `net.SplitHostPort` reads it (IPv6 in brackets; an empty port, a missing port, a bracket with no
+port, or too many colons gets Go's text, `enter the syslog server as host:port, ...`). A CA or client certificate
+in `config` is refused with its own text, because this build has no X.509 parser and cannot check the PEM
+(the key pair, the CA) as Go does. A valid address with no certificate gets the off-machine refusal, and nothing is
+stored, as before. The secret of a syslog destination is read and not checked (it is only used with a client
+certificate). Tests: `admin_siem_route_test.blood` (2 new tests, the addresses and the certificate text, and the update).
 Not ported (open): the off-machine kinds (the create and update refuse them, and so does the test); a trailing
 slash on the collection or on a destination (Go trims it, see the leftovers paragraph); `siem.entries_skipped`
 (see the leftovers paragraph). The answers to a path or method that Go's handler does not take under
