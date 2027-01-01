@@ -1,7 +1,7 @@
 # WRM PRO → Blood port: plan and status
 
 This directory holds the start of a port of WRM PRO (`remote-manager/`, Go) to the
-[Blood](https://github.com/anomalyco/blood) language. Blood is **pre-alpha (v0.0.26)**:
+[Blood](https://github.com/anomalyco/blood) language. Blood is **pre-alpha (v0.0.30)**:
 there is no backwards compatibility guarantee before 1.0, and its crypto and TLS
 stacks are **unaudited — not for production**. This document is the working plan;
 update it as phases land.
@@ -53,6 +53,19 @@ also provides `std.sys.Random.Live`: 0.0.27's SQL `random()` is seeded through t
 capability. This adds `.Random` to the `sql.sqlite` dependency and its `bsqlite` grant, the
 only capability change; it is random numbers, not host access. The gates run on the
 default compiler: `blood check`, `blood test` (228/228), `blood lint` (0 warnings), `blood build`.
+
+**Moved to Blood 0.0.30 (from 0.0.28).** `blood update` installed 0.0.30, and `blood pkg update`
+moved the lock of the eight Blood packages (`bsqlite`, `html`, `http`, `schedule`, `sql`,
+`sql.sqlite`, `tls`, `tls.io`) to the v0.0.30 tags. The manifest needed no change.
+`blood rewrite --to 0.0.30 --from 0.0.28` reported no file to change. The 0.0.29 and 0.0.30
+rules that could reach this code (`pub impl` and `priv impl` rejections, the reserved bare
+`@sealed`, the `~impl:` store prefix) are compiler errors, and `blood check` passes without
+any source edit. The gates on 0.0.30: `blood check`; `blood test` 671 of 671, the same count and
+result as 0.0.28 on the same commit; `blood lint` 0 warnings and 7 advice lines (as before);
+`blood build`. Binary smoke on 0.0.30 against a fresh database: `version`, `GET /api/health` 200,
+`GET /api/auth/config` 200. The 0.0.30 upgrade guide raises the aarch64 floor to Clang 18+
+(Linux and macOS arm64). The arm64 binary was not rebuilt here (this host is x86-64), so the arm64 row
+below is not re-verified on 0.0.30.
 
 ## Blood readiness assessment (v0.0.26)
 
@@ -111,14 +124,14 @@ default compiler: `blood check`, `blood test` (228/228), `blood lint` (0 warning
 
 ## OS support status (Blood port)
 
-Blood 0.0.26 builds and runs only on the targets below. Entries marked
+Blood 0.0.30 builds and runs only on the targets below. Entries marked
 `TODO(platform)` are not supported properly by Blood right now; port them once
 Blood supports the target, and use the Go build for those platforms meanwhile.
 
-| WRM target (`GOOS/GOARCH[/GOARM]`) | Blood 0.0.26 | Status |
+| WRM target (`GOOS/GOARCH[/GOARM]`) | Blood 0.0.30 | Status |
 |---|---|---|
-| `linux/amd64` (x86-64-v3 CPU) | Builds and runs | Supported |
-| `linux/arm64` | Builds and runs | Supported |
+| `linux/amd64` (x86-64-v3 CPU) | Builds and runs (checked on 0.0.30) | Supported |
+| `linux/arm64` | Builds and runs on 0.0.26; not re-run on 0.0.30, and 0.0.30 needs Clang 18+ here | Supported |
 | `darwin/arm64` (macOS 15+) | Builds and runs | `TODO(platform)` — not a target for now (owner decision 2026-12-30: Linux only) |
 | `linux/arm` (GOARM 6, 7) | No | `TODO(platform)` — Blood has no 32-bit arm target |
 | `linux/386` | No | `TODO(platform)` — Blood has no 32-bit x86 target |
@@ -128,7 +141,7 @@ Blood supports the target, and use the Go build for those platforms meanwhile.
 | `freebsd/amd64`, `freebsd/arm64` | No | `TODO(platform)` — Blood has no FreeBSD target |
 | `openbsd/amd64` | No | `TODO(platform)` — Blood has no OpenBSD target |
 
-Blood also needs Clang 16+ to build and currently requires a Linux x86-64-v3,
+Blood also needs Clang 16+ to build (Clang 18+ for arm64 targets since 0.0.30) and currently requires a Linux x86-64-v3,
 Linux arm64 or macOS 15+ arm64 host.
 
 ## Go → Blood module map
@@ -1846,4 +1859,4 @@ DB_PATH=/tmp/wrm.db ./wrm settings-set registration open
 DB_PATH=/tmp/wrm.db ./wrm settings-db        # effective settings, env-locked marked
 ```
 
-Requires: Blood 0.0.26+, Clang 16+, Linux x86-64-v3 or arm64 (or macOS 15+ arm64).
+Requires: Blood 0.0.30, Clang 16+ (Clang 18+ for arm64), Linux x86-64-v3 or arm64 (or macOS 15+ arm64).
