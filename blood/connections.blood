@@ -25,20 +25,10 @@ namespace wrm.connections
 
 // ─── Schema (initDB in main.go) ──────────────────────
 
-// The folders base, copied as Go writes it (main.go), created before the
-// connections table. SQLite refuses an INSERT into a table whose foreign-key
-// parent does not exist, even when the reference is NULL, so the connections
-// base needs folders to exist. Only the base is made here: folders' later
-// columns (parent_id, sort_order, jump_conn_id, proxy_id, auto_sort) and its
-// module are not ported yet, and Go's CREATE IF NOT EXISTS is a no-op on it.
-priv const FOLDERS_BASE: str = "CREATE TABLE IF NOT EXISTS folders (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		name TEXT NOT NULL,
-		user_id INTEGER DEFAULT NULL)"
-
 // The connections base, copied as Go writes it (main.go). Go's CREATE IF NOT
-// EXISTS is a no-op on it. ensure_schema runs it after FOLDERS_BASE and before
-// the migration list below.
+// EXISTS is a no-op on it. ensure_schema creates the folders table first (the
+// folders module, wrm.folders): SQLite refuses an INSERT into a table whose
+// foreign-key parent does not exist, even when the reference is NULL.
 priv const BASE_CREATE: str = "CREATE TABLE IF NOT EXISTS connections (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		name TEXT NOT NULL,
@@ -55,7 +45,7 @@ priv const BASE_CREATE: str = "CREATE TABLE IF NOT EXISTS connections (
 // Creates the table and adds Go's later columns. Idempotent: a repeated call on
 // a current database changes nothing.
 pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
-    sql.exec_script(FOLDERS_BASE)?
+    wrm.folders.ensure_schema()?
     wrm.access_store.ensure_folder_columns()?
     sql.exec_script(BASE_CREATE)?
     // Go's migration list, the connections statements in Go's order (main.go).
@@ -310,8 +300,9 @@ priv fn zero_is_default(v: Option<i64>) -> Option<i64> {
 // validateJump (jump.go), for the storage: the jump host is one of the user's
 // SSH connections, it is not the connection itself, and its own chain leads
 // nowhere back to it and is at most MAX_JUMP_DEPTH hops long. self_id is 0 on
-// create. Proxies and folders are not checked here: their tables are not ported.
-priv fn check_jump(user_id: i64, self_id: i64, jump: Option<i64>) needs { sql.Db } fails { sql.Error, ConnectionError } {
+// create. Proxies are not checked here. The folder routes call it for a folder's
+// default jump host (self_id 0).
+pub fn check_jump(user_id: i64, self_id: i64, jump: Option<i64>) needs { sql.Db } fails { sql.Error, ConnectionError } {
     let first = match jump {
         .Some(x) => x,
         .None => 0,

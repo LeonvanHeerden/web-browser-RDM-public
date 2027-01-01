@@ -99,6 +99,7 @@ pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
     sql.exec_script(SHARE_MEMBERS_INDEX)?
     sql.exec_script(SHARE_PARTICIPANTS_DDL)?
     wrm.teams.ensure_schema()?
+    wrm.folders.ensure_schema()?
     add_folder_parent()?
 }
 

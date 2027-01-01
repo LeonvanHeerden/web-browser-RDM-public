@@ -8,7 +8,9 @@ namespace wrm.serve
 // connection.updated, connection.deleted). The routes are declared in serve.blood.
 //
 // Not ported, and refused where the request asks for them (blood/PORTING.md lists
-// them too): folders (their links are kept, never set), proxies (only the stored
+// them too): moving a connection to another folder (its link is kept, never set:
+// the folder routes are ported, the connection's route check with the folder's
+// defaults and its move audit are not), proxies (only the stored
 // choice and "none"), visual labels, out-of-band management (BMC), remote desktop
 // options (only unchanged ones), quick connections (only saving a stored one is
 // refused), the SSH key store, the credentials vault, Bitwarden and WRM SSH
@@ -38,7 +40,7 @@ pub const CONN_LABEL_NOT_PORTED: str = "Visual labels are not ported to this bui
 pub const CONN_BMC_NOT_PORTED: str = "Out-of-band management (BMC) is not ported to this build yet: change it in WRM PRO."
 pub const CONN_OPTIONS_NOT_PORTED: str = "Remote desktop options are not ported to this build yet: change them in WRM PRO."
 pub const CONN_QUICK_NOT_PORTED: str = "Quick connections are not ported to this build yet: save them in WRM PRO."
-pub const CONN_FOLDER_NOT_PORTED: str = "Folders are not ported to this build yet: keep the folder of the connection, or change it in WRM PRO."
+pub const CONN_FOLDER_NOT_PORTED: str = "Changing a connection's folder is not ported to this build yet: keep its folder, or make this change in WRM PRO."
 pub const CONN_PROXY_NOT_PORTED: str = "Proxies are not ported to this build yet: keep the proxy of the connection, or change it in WRM PRO."
 pub const CONN_VAULT_NOT_PORTED: str = "The SSH key store, the credentials vault and Bitwarden logins are not ported to this build yet: keep the login of the connection, or change it in WRM PRO."
 pub const CONN_CERT_NOT_PORTED: str = "WRM SSH certificates are not ported to this build yet: change the login in WRM PRO."
@@ -221,8 +223,9 @@ priv fn same_link(sent: Option<i64>, stored: Option<i64>) -> bool {
     }
 }
 
-// A folder the request sets to another value than the stored one is refused: folders
-// are not ported, so their links are kept, never set (a null folder clears it, as Go).
+// A folder the request sets to another value than the stored one is refused: the move
+// of a connection between folders is not ported, so its link is kept, never set (a null
+// folder clears it, as Go).
 priv fn folder_refused(sent: Option<i64>, stored: Option<i64>) -> bool {
     match sent {
         .Some(_) => !same_link(sent, stored),
