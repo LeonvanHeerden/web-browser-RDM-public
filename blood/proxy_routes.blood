@@ -1,0 +1,645 @@
+namespace wrm.serve
+
+// The proxy API of the Blood port (remote-manager/proxy.go, apiProxiesHandler and saveProxy): the list
+// (GET /api/proxies), the create (POST), the change (PUT /api/proxies/{id}), the delete (DELETE) and the
+// test (POST /api/proxies/{id}/test). The storage is wrm.proxies' (proxies.blood). The routes keep Go's
+// order of checks, status codes, error texts, JSON shapes and audit entries (proxy.created, proxy.updated,
+// proxy.granted, proxy.grant_revoked, proxy.deleted). The routes are declared in proxy_api.blood.
+//
+// Not ported, each a refusal (400 or 403 with a text that says so) or a documented no-op:
+//   - WRM tunnel proxies (kind wrm_tunnel) and logins from the credentials vault (credential_id): they need
+//     the tunnel and vault storage. A proxy that has either one is refused on change and delete stays open.
+//   - Testing a proxy (proxy.go apiProxiesHandler, action test) dials the network: refused with 501.
+//   - A change of the address of a proxy that has a saved password or is in use: Go asks the owner to
+//     confirm (confirmSavedSecretMove); this build cannot ask, so it refuses (conservative).
+//   - tunnel_offers is always empty: the tunnel definitions are not read here.
+//   - notifyProxiesChanged and restartProxyTunnels: no live session or tunnel runs in this build.
+//   - IPv6 literal hosts are refused as Invalid proxy host (the address parse is not ported).
+
+pub const PROXY_TUNNEL_NOT_PORTED: str = "WRM tunnel proxies are not ported to this build yet: make this change in WRM PRO."
+pub const PROXY_VAULT_NOT_PORTED: str = "Logins from the credentials vault are not ported to this build yet: enter the login in WRM PRO."
+pub const PROXY_CHANGE_NOT_PORTED: str = "This proxy uses a vault login or a WRM tunnel, which this build does not change: make this change in WRM PRO."
+pub const PROXY_MOVE_NOT_PORTED: str = "This changes the address of a proxy that has a saved password or is in use, which needs a password confirmation this build cannot ask for: make this change in WRM PRO."
+pub const PROXY_TEST_NOT_PORTED: str = "Testing a proxy is not ported to this build yet: test it in WRM PRO."
+pub const PROXY_DEFINE_DENIED: str = "Defining proxies is not allowed for this account (policy proxies)"
+pub const PROXY_OWNER_CHANGE: str = "Only the owner of the proxy can change it"
+pub const PROXY_OWNER_DELETE: str = "Only the owner of the proxy can delete it"
+pub const PROXY_SHARE_ADMIN: str = "Only administrators can share a proxy with everybody"
+pub const PROXY_USER_UNKNOWN: str = "Unknown user in the list of users"
+pub const PROXY_LIMIT: str = "At most 200 proxies per user"
+pub const PROXY_NAME_REQUIRED: str = "Name is required"
+pub const PROXY_TYPE_INVALID: str = "Type: socks5, socks4, http or wrm_tunnel"
+pub const PROXY_PASSWORD_LONG: str = "Password too long (SOCKS5 allows 255 characters)"
+pub const PROXY_HOST_INVALID: str = "Invalid proxy host"
+pub const PROXY_PORT_INVALID: str = "Port: 1 to 65535"
+
+// The fields of a proxy as the browser sends them (proxyInput in proxy.go). Every field is typed, so a
+// field of the wrong type is Bad JSON, as Go's decoder refuses it.
+@derive(std.Json)
+pub struct ProxyBody {
+    name: Option<str>,
+    kind: Option<str>,
+    host: Option<str>,
+    port: Option<i64>,
+    username: Option<str>,
+    password: Option<str>,
+    clear_password: Option<bool>,
+    credential_id: Option<i64>,
+    remote_dns: Option<bool>,
+    tunnel_id: Option<i64>,
+    description: Option<str>,
+    shared_all: Option<bool>,
+    grants: Option<Vec<i64>>,
+}
+
+// A proxy after normalizeProxyInput. problem is "" for a valid input, else the text Go answers with.
+priv struct ProxyNorm {
+    problem: str,
+    name: str,
+    kind: str,
+    host: str,
+    port: i64,
+    username: str,
+    password: str,
+    description: str,
+    remote_dns: i64,
+    shared_all: bool,
+    clear_password: bool,
+}
+
+// ─── Decoding and small values ───────────────────────
+
+// The proxy body, with JSON null read as an empty object. A body that does not decode is Bad JSON (None).
+priv fn proxy_decode(bytes: [u8]) -> Option<ProxyBody> {
+    let out = try {
+        let root: std.json.Value = std.json.decode_bytes<std.json.Value>(bytes)?
+        let b: ProxyBody = match root {
+            std.json.Value.Null => std.json.decode_bytes<ProxyBody>(std.bytes.of_str("{}").view_of())?,
+            _ => std.json.decode_bytes<ProxyBody>(bytes)?,
+        }
+        .Some(b)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    out
+}
+
+priv fn proxy_text(v: Option<str>) -> str {
+    match v {
+        .Some(s) => s.clone(),
+        .None => "",
+    }
+}
+
+// The kind as Go accepts it (strings.ToLower): socks5, socks4, http or wrm_tunnel, else "".
+priv fn kind_of(raw: str) -> str {
+    if raw.eq_ignore_ascii_case("socks5") {
+        "socks5"
+    } else if raw.eq_ignore_ascii_case("socks4") {
+        "socks4"
+    } else if raw.eq_ignore_ascii_case("http") {
+        "http"
+    } else if raw.eq_ignore_ascii_case("wrm_tunnel") {
+        "wrm_tunnel"
+    } else {
+        ""
+    }
+}
+
+// validHostName (tunnels.go) for a host without colons: non-empty, at most 253 bytes, and none of the
+// characters space, slash, backslash, @, tab, CR or LF.
+priv fn host_name_ok(h: str) -> bool {
+    if h.len() == 0 || h.len() > 253 {
+        return false
+    }
+    !(h.contains(" ") || h.contains("/") || h.contains("\\") || h.contains("@") || h.contains("\t") || h.contains("\r") || h.contains("\n"))
+}
+
+// The host as Go stores it: trimmed, and without the brackets of an IPv6 literal.
+priv fn host_text(raw: str) -> str {
+    let t = wrm.snippets.go_trim(raw)
+    if t.len() >= 2 && t.starts_with("[") && t.ends_with("]") {
+        return t[1..t.len() - 1].clone()
+    }
+    t
+}
+
+priv fn default_port(kind: str) -> i64 {
+    if kind == "http" {
+        3128
+    } else {
+        1080
+    }
+}
+
+// The checks of normalizeProxyInput, in Go's order, and the refusals of this build. Nothing is read or written.
+priv fn proxy_norm(b: ProxyBody) -> ProxyNorm {
+    let name = wrm.users.truncate_str(wrm.snippets.go_trim(proxy_text(b.name)), 120)
+    let kind = kind_of(wrm.snippets.go_trim(proxy_text(b.kind)))
+    let host = host_text(proxy_text(b.host))
+    let username = wrm.users.truncate_str(wrm.snippets.go_trim(proxy_text(b.username)), 255)
+    let description = wrm.users.truncate_str(proxy_text(b.description), 2000)
+    let password0 = proxy_text(b.password)
+    let clear = b.clear_password ?? false
+    let dns = b.remote_dns ?? false
+    let shared = b.shared_all ?? false
+    let port0 = b.port ?? 0
+    let credential = b.credential_id ?? 0
+    let out = ProxyNorm {
+        problem: "",
+        name: name,
+        kind: kind,
+        host: host,
+        port: port0,
+        username: username,
+        password: password0,
+        description: description,
+        remote_dns: if dns { 1 } else { 0 },
+        shared_all: shared,
+        clear_password: clear,
+    }
+    if out.name.len() == 0 {
+        out.problem = PROXY_NAME_REQUIRED
+        return out
+    }
+    if out.kind.len() == 0 {
+        out.problem = PROXY_TYPE_INVALID
+        return out
+    }
+    if out.password.len() > 255 {
+        out.problem = PROXY_PASSWORD_LONG
+        return out
+    }
+    if out.kind == "wrm_tunnel" {
+        out.problem = PROXY_TUNNEL_NOT_PORTED
+        return out
+    }
+    if !host_name_ok(out.host) || out.host.contains(":") {
+        out.problem = PROXY_HOST_INVALID
+        return out
+    }
+    if out.port == 0 {
+        out.port = default_port(out.kind)
+    }
+    if out.port < 1 || out.port > 65535 {
+        out.problem = PROXY_PORT_INVALID
+        return out
+    }
+    if out.kind == "socks4" {
+        out.password = ""
+    }
+    if credential > 0 {
+        out.problem = PROXY_VAULT_NOT_PORTED
+        return out
+    }
+    out
+}
+
+// The proxy's URL as routes and the audit log show it (proxyURL). A WRM tunnel shows its name here, as the
+// tunnel definition is not read in this build.
+priv fn proxy_url(kind: str, host: str, port: i64, dns: i64, name: str) -> str {
+    if kind == "wrm_tunnel" {
+        "socks5://wrm-tunnel(${name})"
+    } else if kind == "socks4" && dns == 1 {
+        "socks4a://${host}:${port}"
+    } else {
+        "${kind}://${host}:${port}"
+    }
+}
+
+// The loopback test of proxyWarning (isLoopbackHost): an empty host, localhost, or a 127.x address.
+priv fn loopback_host(h: str) -> bool {
+    h.len() == 0 || h.eq_ignore_ascii_case("localhost") || h.starts_with("127.")
+}
+
+// Whether WRM runs in a container (inContainer): the marker files of Docker and Podman exist.
+priv fn in_container() -> bool needs { std.sys.Fs } {
+    (std.sys.Fs.exists("/.dockerenv") ?? false) || (std.sys.Fs.exists("/run/.containerenv") ?? false)
+}
+
+// The data key the passwords are sealed with (the key of the database, as for connections).
+priv fn proxy_key(env: Map<str, str>) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails { http.Answered } {
+    data_key_of(env)?
+}
+
+// The stored password as plain text, for the "password changed" detail only. An unreadable value is "".
+priv fn plain_of(key: [u8], stored: str) -> str {
+    wrm.crypto.decrypt_with(key, stored) ?? ""
+}
+
+// The seal of a new password: "" stays "", anything else is encrypted with the data key.
+priv fn seal_of(key: [u8], plain: str) -> str needs { std.sys.Random } fails { http.Answered } {
+    let out = try {
+        if plain.len() == 0 {
+            ""
+        } else {
+            wrm.crypto.encrypt_with(key, plain)?
+        }
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, CONN_KEY_UNREADABLE) },
+    }
+    out
+}
+
+// The grants of a proxy as Go keeps them: distinct, positive, not the owner, and every user must exist.
+// None when a user does not exist.
+priv fn grant_list(owner: i64, raw: Vec<i64>) -> Option<Vec<i64>> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<i64> = []
+    let k: u64 = 0
+    while k < raw.len() {
+        let g = raw[k]
+        if g > 0 && g != owner && !out.contains(g) {
+            if wrm.users.load_user_by_id(g)?.is_none() {
+                return .None
+            }
+            out.push(g)
+        }
+        k = k + 1
+    }
+    .Some(out)
+}
+
+// The proxy's audit entry, with the request's address (auditLog in Go).
+priv fn proxy_audit(req: http.Request, user_id: i64, action: str, target: str, details: str) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { sql.Error } {
+    let stored = wrm.store.load_all()?
+    let env = env_map()
+    let ip = ip_of(req, stored, env)
+    let username = username_of(user_id)
+    audit_write(stored, env, ip, user_id, username, action, target, details)
+}
+
+// Whether the user may define proxies (proxiesAllowed: the policy "proxies").
+priv fn proxies_allowed(user_id: i64) -> bool needs { sql.Db, std.sys.Env } fails { sql.Error } {
+    let role = role_of_user(user_id)?
+    let stored = wrm.store.load_all()?
+    let env = env_map()
+    policy_who_allows(role, "proxies", stored, env)
+}
+
+priv fn is_admin_role(user_id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    role_of_user(user_id)? == "admin"
+}
+
+// proxyAccessible: the owner, anybody when the proxy is shared with everybody, or a user it is granted to.
+priv fn proxy_visible(p: wrm.proxies.ProxyFullRow, user_id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if p.owner_id == user_id || p.shared_all == 1 {
+        return true
+    }
+    let granted = wrm.proxies.grants_of(p.id)?
+    let k: u64 = 0
+    while k < granted.len() {
+        if granted[k].user_id == user_id {
+            return true
+        }
+        k = k + 1
+    }
+    false
+}
+
+// One proxy as the API shows it to the user (decorateProxy and the list entry): the login and the grants
+// stay with the owner; a user who is not the owner sees the number of their own connections that use it.
+priv fn proxy_entry(row: wrm.proxies.ProxyListRow, user_id: i64) -> std.json.Value needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { sql.Error } {
+    let mine = row.owner_id == user_id
+    let url = proxy_url(row.kind, row.host, row.port, row.remote_dns, row.name)
+    let o = std.json.object()
+    o.push("id", std.json.Value.from_i64(row.id))
+    o.push("owner_id", std.json.Value.from_i64(row.owner_id))
+    o.push("owner", std.json.Value.Str { value: username_of(row.owner_id) })
+    o.push("mine", std.json.Value.Bool { value: mine })
+    o.push("name", std.json.Value.Str { value: row.name.clone() })
+    o.push("kind", std.json.Value.Str { value: row.kind.clone() })
+    o.push("host", std.json.Value.Str { value: row.host.clone() })
+    o.push("port", std.json.Value.from_i64(row.port))
+    let login = if mine { row.username.clone() } else { "" }
+    o.push("username", std.json.Value.Str { value: login })
+    o.push("remote_dns", std.json.Value.Bool { value: row.remote_dns == 1 })
+    o.push("description", std.json.Value.Str { value: row.description.clone() })
+    o.push("shared_all", std.json.Value.Bool { value: row.shared_all == 1 })
+    let ids = std.buf.new<std.json.Value>()
+    let names = std.buf.new<std.json.Value>()
+    if mine {
+        let gr = wrm.proxies.grants_of(row.id)?
+        let k: u64 = 0
+        while k < gr.len() {
+            ids.push(std.json.Value.from_i64(gr[k].user_id))
+            names.push(std.json.Value.Str { value: gr[k].username.clone() })
+            k = k + 1
+        }
+    }
+    o.push("grants", std.json.Value.List { items: ids })
+    o.push("grant_names", std.json.Value.List { items: names })
+    o.push("has_password", std.json.Value.Bool { value: row.has_password == 1 })
+    let used = if mine { wrm.proxies.connections_using(row.id)? } else { wrm.proxies.connections_of_user(row.id, user_id)? }
+    o.push("used_by", std.json.Value.from_i64(used))
+    o.push("url", std.json.Value.Str { value: url.clone() })
+    if row.kind != "wrm_tunnel" && loopback_host(row.host.clone()) && in_container() {
+        o.push("warning", std.json.Value.Str { value: "docker_loopback" })
+    }
+    o.push("created_at", std.json.Value.Str { value: row.created_at.clone() })
+    o.push("updated_at", std.json.Value.Str { value: row.updated_at.clone() })
+    o.finish()
+}
+
+// The entry of one proxy the user can see, after a write.
+priv fn proxy_entry_of(user_id: i64, id: i64) -> std.json.Value needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { sql.Error } {
+    let rows = wrm.proxies.visible(user_id)?
+    let k: u64 = 0
+    while k < rows.len() {
+        if rows[k].id == id {
+            return proxy_entry(rows[k].clone(), user_id)?
+        }
+        k = k + 1
+    }
+    std.json.object().finish()
+}
+
+priv fn now_text() -> str needs { std.sys.Clock } {
+    std.time.format_rfc3339(std.sys.Clock.wall())
+}
+
+// ─── Routes ───────────────────────────────────────────
+
+// GET /api/proxies (apiProxiesHandler, GET): the proxies the user can use, without secrets. The
+// tunnel_offers key is present when the user may define proxies, and is empty here.
+pub fn proxies_list(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { http.Answered } {
+    let out = try {
+        let user = session_user(req)?
+        let can = proxies_allowed(user)?
+        let rows = wrm.proxies.visible(user)?
+        let items = std.buf.new<std.json.Value>()
+        let k: u64 = 0
+        while k < rows.len() {
+            items.push(proxy_entry(rows[k].clone(), user)?)
+            k = k + 1
+        }
+        let o = std.json.object()
+        o.push("can_define", std.json.Value.Bool { value: can })
+        o.push("container", std.json.Value.Bool { value: in_container() })
+        o.push("proxies", std.json.Value.List { items: items })
+        if can {
+            o.push("tunnel_offers", std.json.Value.List { items: std.buf.new<std.json.Value>() })
+        }
+        json_ok(o.finish())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// POST /api/proxies (saveProxy, create): the policy, the body, the checks, the grants, the limit of 200,
+// then the write and proxy.created. 200 with the proxy.
+pub fn proxies_create(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        if !proxies_allowed(user)? {
+            return json_error(403, PROXY_DEFINE_DENIED)
+        }
+        let .Some(body) = proxy_decode(req.body_bytes()) else {
+            return json_error(400, CONN_BAD_JSON)
+        }
+        let grants_in = body.grants ?? []
+        let norm = proxy_norm(body)
+        if norm.problem.len() > 0 {
+            return json_error(400, norm.problem)
+        }
+        if norm.shared_all && !is_admin_role(user)? {
+            return json_error(403, PROXY_SHARE_ADMIN)
+        }
+        let grants = match grant_list(user, grants_in)? {
+            .Some(g) => g,
+            .None => return json_error(400, PROXY_USER_UNKNOWN),
+        }
+        if wrm.proxies.owned_count(user)? >= 200 {
+            return json_error(400, PROXY_LIMIT)
+        }
+        let env = env_map()
+        let key = proxy_key(env)?
+        let sealed = seal_of(key, norm.password)?
+        let write = wrm.proxies.ProxyWrite {
+            name: norm.name.clone(),
+            kind: norm.kind.clone(),
+            host: norm.host.clone(),
+            port: norm.port,
+            username: norm.username.clone(),
+            password: sealed,
+            remote_dns: norm.remote_dns,
+            description: norm.description.clone(),
+            shared_all: if norm.shared_all { 1 } else { 0 },
+        }
+        let id = wrm.proxies.insert(user, write, grants.clone(), now_text())?
+        let url = proxy_url(norm.kind, norm.host, norm.port, norm.remote_dns, norm.name)
+        let login = norm.username.len() > 0
+        let details = "{\"granted_to\":${grants.len()},\"login\":${login},\"proxy_id\":${id},\"shared_all\":${norm.shared_all},\"url\":\"${url}\"}"
+        proxy_audit(req, user, "proxy.created", norm.name, details)?
+        let k: u64 = 0
+        while k < grants.len() {
+            let to = username_of(grants[k])
+            proxy_audit(req, user, "proxy.granted", norm.name, "{\"proxy_id\":${id},\"to\":\"${to}\"}")?
+            k = k + 1
+        }
+        json_ok(proxy_entry_of(user, id)?)
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// PUT /api/proxies/{id} (saveProxy, change): the owner only. A proxy that uses a vault login or a WRM tunnel
+// is refused here; an address change that would move a saved password, or a proxy in use, is refused.
+pub fn proxy_put(id_seg: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        let id = match wrm.access_policy.go_atoi(id_seg) {
+            .Some(n) => n,
+            .None => return json_error(400, CONN_BAD_ID),
+        }
+        let cur = match wrm.proxies.full(id)? {
+            .Some(p) => p,
+            .None => return json_error(404, CONN_NOT_FOUND),
+        }
+        if !proxy_visible(cur.clone(), user)? {
+            return json_error(404, CONN_NOT_FOUND)
+        }
+        if cur.owner_id != user {
+            return json_error(403, PROXY_OWNER_CHANGE)
+        }
+        if !proxies_allowed(user)? {
+            return json_error(403, PROXY_DEFINE_DENIED)
+        }
+        let .Some(body) = proxy_decode(req.body_bytes()) else {
+            return json_error(400, CONN_BAD_JSON)
+        }
+        if cur.credential_id.is_some() || cur.tunnel_id.is_some() {
+            return json_error(400, PROXY_CHANGE_NOT_PORTED)
+        }
+        let grants_in = body.grants ?? []
+        let norm = proxy_norm(body)
+        if norm.problem.len() > 0 {
+            return json_error(400, norm.problem)
+        }
+        if norm.shared_all && !is_admin_role(user)? {
+            return json_error(403, PROXY_SHARE_ADMIN)
+        }
+        let grants = match grant_list(user, grants_in)? {
+            .Some(g) => g,
+            .None => return json_error(400, PROXY_USER_UNKNOWN),
+        }
+        let env = env_map()
+        let key = proxy_key(env)?
+        let addr_changed = cur.kind != norm.kind || !cur.host.eq_ignore_ascii_case(norm.host) || cur.port != norm.port
+        let used = wrm.proxies.connections_using(id)?
+        let pw_given = norm.password.len() > 0
+        let pw_branch = pw_given || norm.clear_password || norm.kind == "socks4"
+        let keeps_saved = cur.password.len() > 0 && !pw_branch
+        if addr_changed && (keeps_saved || used > 0) {
+            return json_error(403, PROXY_MOVE_NOT_PORTED)
+        }
+        let old_plain = plain_of(key, cur.password.clone())
+        let new_plain = if pw_branch { norm.password.clone() } else { old_plain.clone() }
+        let sealed = if pw_branch { seal_of(key, new_plain.clone())? } else { cur.password.clone() }
+        let pw_changed = pw_branch && new_plain != old_plain
+        let write = wrm.proxies.ProxyWrite {
+            name: norm.name.clone(),
+            kind: norm.kind.clone(),
+            host: norm.host.clone(),
+            port: norm.port,
+            username: norm.username.clone(),
+            password: sealed,
+            remote_dns: norm.remote_dns,
+            description: norm.description.clone(),
+            shared_all: if norm.shared_all { 1 } else { 0 },
+        }
+        let old_grants = wrm.proxies.grants_of(id)?
+        wrm.proxies.update(id, write, grants.clone(), now_text())?
+        let changed: Vec<str> = []
+        if cur.name != norm.name { changed.push("name") }
+        if cur.kind != norm.kind { changed.push("kind") }
+        if !cur.host.eq_ignore_ascii_case(norm.host) || cur.port != norm.port {
+            changed.push("host")
+        }
+        if cur.username != norm.username { changed.push("username") }
+        if pw_changed { changed.push("password") }
+        if (cur.remote_dns == 1) != (norm.remote_dns == 1) { changed.push("remote_dns") }
+        if (cur.shared_all == 1) != norm.shared_all { changed.push("shared_all") }
+        let list = ""
+        let j: u64 = 0
+        while j < changed.len() {
+            let sep = if j == 0 { "" } else { "," }
+            list = "${list}${sep}\"${changed[j]}\""
+            j = j + 1
+        }
+        let details = "{\"changed\":[${list}],\"granted_to\":${grants.len()},\"proxy_id\":${id}}"
+        proxy_audit(req, user, "proxy.updated", norm.name, details)?
+        let k: u64 = 0
+        while k < grants.len() {
+            let g = grants[k]
+            let was = false
+            let z: u64 = 0
+            while z < old_grants.len() {
+                if old_grants[z].user_id == g {
+                    was = true
+                }
+                z = z + 1
+            }
+            if !was {
+                let to = username_of(g)
+                proxy_audit(req, user, "proxy.granted", norm.name, "{\"proxy_id\":${id},\"to\":\"${to}\"}")?
+            }
+            k = k + 1
+        }
+        let m: u64 = 0
+        while m < old_grants.len() {
+            let g = old_grants[m].user_id
+            if !grants.contains(g) {
+                let from = username_of(g)
+                proxy_audit(req, user, "proxy.grant_revoked", norm.name, "{\"from\":\"${from}\",\"proxy_id\":${id}}")?
+            }
+            m = m + 1
+        }
+        json_ok(proxy_entry_of(user, id)?)
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// DELETE /api/proxies/{id} (owner only): refused while connections or folders use the proxy (409, Go's
+// text), else the proxy and its grants are removed and proxy.deleted is written. 200 {"ok":true}.
+pub fn proxy_delete(id_seg: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        let id = match wrm.access_policy.go_atoi(id_seg) {
+            .Some(n) => n,
+            .None => return json_error(400, CONN_BAD_ID),
+        }
+        let cur = match wrm.proxies.full(id)? {
+            .Some(p) => p,
+            .None => return json_error(404, CONN_NOT_FOUND),
+        }
+        if !proxy_visible(cur.clone(), user)? {
+            return json_error(404, CONN_NOT_FOUND)
+        }
+        if cur.owner_id != user {
+            return json_error(403, PROXY_OWNER_DELETE)
+        }
+        let n = wrm.proxies.connections_using(id)?
+        let nf = wrm.proxies.folders_using(id)?
+        if n + nf > 0 {
+            return json_error(409, "${n} connections and ${nf} folders use this proxy. Choose another one for them first.")
+        }
+        wrm.proxies.delete_with_grants(id)?
+        let url = proxy_url(cur.kind, cur.host, cur.port, cur.remote_dns, cur.name)
+        proxy_audit(req, user, "proxy.deleted", cur.name, "{\"proxy_id\":${id},\"url\":\"${url}\"}")?
+        let o = std.json.object()
+        o.push("ok", std.json.Value.Bool { value: true })
+        json_ok(o.finish())
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
+// POST /api/proxies/{id}/test: the sign-in, the id and the access are checked as Go checks them; the test
+// itself dials the network, which this build does not do yet.
+pub fn proxy_test(id_seg: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        let id = match wrm.access_policy.go_atoi(id_seg) {
+            .Some(n) => n,
+            .None => return json_error(400, CONN_BAD_ID),
+        }
+        let cur = match wrm.proxies.full(id)? {
+            .Some(p) => p,
+            .None => return json_error(404, CONN_NOT_FOUND),
+        }
+        if !proxy_visible(cur, user)? {
+            return json_error(404, CONN_NOT_FOUND)
+        }
+        json_error(501, PROXY_TEST_NOT_PORTED)
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}

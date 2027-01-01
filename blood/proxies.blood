@@ -2,8 +2,8 @@ namespace wrm.proxies
 
 // Blood port of the proxies storage of remote-manager (the proxies and proxy_grants tables of
 // initDB in main.go, v10.9, and the reads the folder routes make: loadProxy, proxyAccessible and
-// the owner and kind checks of proxy.go). A proxy is defined in WRM PRO; this build reads the
-// stored ones and does not create, change or delete them (the proxy API is not ported).
+// the owner and kind checks of proxy.go). The proxy API (proxy_routes.blood) creates, changes and deletes
+// the socks5, socks4 and http proxies; WRM tunnel proxies and vault logins are not written here.
 //
 // The password is stored encrypted, as Go stores it. Nothing here reads it: a row says only
 // whether one is set (has_password), which the folder route needs for a shared proxy.
@@ -68,4 +68,167 @@ pub fn accessible(p: ProxyRow, user_id: i64) -> bool needs { sql.Db } fails { sq
     let pid = p.id
     let n = sql"SELECT COUNT(*) AS n FROM proxy_grants WHERE proxy_id = $pid AND user_id = $user_id".scalar<i64>()?
     n > 0
+}
+
+// ─── The proxy API's storage (proxy.go) ─────────────
+
+// One row of the list: the columns the list shows. The password is not read: has_password says whether
+// one is set.
+@derive(sql.Row)
+pub struct ProxyListRow {
+    id: i64,
+    owner_id: i64,
+    name: str,
+    kind: str,
+    host: str,
+    port: i64,
+    username: str,
+    remote_dns: i64,
+    description: str,
+    shared_all: i64,
+    has_password: i64,
+    created_at: str,
+    updated_at: str,
+}
+
+// One stored proxy for a change or a delete. password is the stored (encrypted) value, which the route
+// keeps when the password is not sent again. credential_id and tunnel_id are the references the create
+// and change routes do not write in this build.
+@derive(sql.Row)
+pub struct ProxyFullRow {
+    id: i64,
+    owner_id: i64,
+    name: str,
+    kind: str,
+    host: str,
+    port: i64,
+    username: str,
+    password: str,
+    credential_id: Option<i64>,
+    remote_dns: i64,
+    tunnel_id: Option<i64>,
+    description: str,
+    shared_all: i64,
+    created_at: str,
+    updated_at: str,
+}
+
+// One user a proxy is granted to (proxy_grants), with the user's name.
+@derive(sql.Row)
+pub struct GrantRow {
+    user_id: i64,
+    username: str,
+}
+
+@derive(sql.Row)
+pub struct ProxyIdRow {
+    id: i64,
+}
+
+// The values a create or a change writes. password is already sealed (or "" for none).
+pub struct ProxyWrite {
+    name: str,
+    kind: str,
+    host: str,
+    port: i64,
+    username: str,
+    password: str,
+    remote_dns: i64,
+    description: str,
+    shared_all: i64,
+}
+
+// The proxies the user may see (proxiesForUser): their own, those shared with everybody, and those
+// granted to them, by name.
+pub fn visible(user_id: i64) -> Vec<ProxyListRow> needs { sql.Db } fails { sql.Error } {
+    let u2 = user_id
+    sql"SELECT id AS id, owner_id AS owner_id, COALESCE(name, '') AS name, COALESCE(kind, '') AS kind, COALESCE(host, '') AS host, port AS port, COALESCE(username, '') AS username, remote_dns AS remote_dns, COALESCE(description, '') AS description, shared_all AS shared_all, (COALESCE(password, '') <> '') AS has_password, COALESCE(created_at, '') AS created_at, COALESCE(updated_at, '') AS updated_at FROM proxies WHERE owner_id = $user_id OR shared_all = 1 OR id IN (SELECT proxy_id FROM proxy_grants WHERE user_id = $u2) ORDER BY name COLLATE NOCASE, id".query_as<ProxyListRow>()?
+}
+
+// The stored proxy with this id, or None.
+pub fn full(id: i64) -> Option<ProxyFullRow> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id AS id, owner_id AS owner_id, COALESCE(name, '') AS name, COALESCE(kind, '') AS kind, COALESCE(host, '') AS host, port AS port, COALESCE(username, '') AS username, COALESCE(password, '') AS password, credential_id AS credential_id, remote_dns AS remote_dns, tunnel_id AS tunnel_id, COALESCE(description, '') AS description, shared_all AS shared_all, COALESCE(created_at, '') AS created_at, COALESCE(updated_at, '') AS updated_at FROM proxies WHERE id = $id".query_as<ProxyFullRow>()?
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(rows[0].clone())
+}
+
+// The users a proxy is granted to, by name.
+pub fn grants_of(id: i64) -> Vec<GrantRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT g.user_id AS user_id, COALESCE(u.username, '') AS username FROM proxy_grants g JOIN users u ON u.id = g.user_id WHERE g.proxy_id = $id ORDER BY u.username".query_as<GrantRow>()?
+}
+
+// The connections and folders that use a proxy (the delete refuses while there are any).
+pub fn connections_using(id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM connections WHERE proxy_id = $id".scalar<i64>()?
+}
+
+pub fn folders_using(id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM folders WHERE proxy_id = $id".scalar<i64>()?
+}
+
+// The connections of one user that use a proxy (a non-owner sees only these).
+pub fn connections_of_user(id: i64, user_id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM connections WHERE proxy_id = $id AND user_id = $user_id".scalar<i64>()?
+}
+
+// The number of proxies a user owns (the limit of 200 is checked on create).
+pub fn owned_count(owner: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM proxies WHERE owner_id = $owner".scalar<i64>()?
+}
+
+// Stores a new proxy and its grants in one transaction. Returns the new id.
+pub fn insert(owner: i64, w: ProxyWrite, grants: Vec<i64>, now: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let name = w.name.clone()
+    let kind = w.kind.clone()
+    let host = w.host.clone()
+    let port = w.port
+    let username = w.username.clone()
+    let password = w.password.clone()
+    let dns = w.remote_dns
+    let description = w.description.clone()
+    let shared = w.shared_all
+    sql.tx_write(|mut t: sql.Tx| -> i64 {
+        let made = t.returning_one<ProxyIdRow>(sql"INSERT INTO proxies (owner_id, name, kind, host, port, username, password, credential_id, remote_dns, tunnel_id, description, shared_all, created_at, updated_at) VALUES ($owner, $name, $kind, $host, $port, $username, $password, NULL, $dns, NULL, $description, $shared, $now, $now) RETURNING id")?
+        let pid = made.id
+        let k: u64 = 0
+        while k < grants.len() {
+            let uid = grants[k]
+            let _ = t.exec(sql"INSERT INTO proxy_grants (proxy_id, user_id) VALUES ($pid, $uid)")?
+            k = k + 1
+        }
+        pid
+    })?
+}
+
+// Rewrites a proxy and replaces its grants, in one transaction.
+pub fn update(id: i64, w: ProxyWrite, grants: Vec<i64>, now: str) needs { sql.Db } fails { sql.Error } {
+    let name = w.name.clone()
+    let kind = w.kind.clone()
+    let host = w.host.clone()
+    let port = w.port
+    let username = w.username.clone()
+    let password = w.password.clone()
+    let dns = w.remote_dns
+    let description = w.description.clone()
+    let shared = w.shared_all
+    sql.tx_write(|mut t: sql.Tx| -> () {
+        let _ = t.exec(sql"UPDATE proxies SET name = $name, kind = $kind, host = $host, port = $port, username = $username, password = $password, credential_id = NULL, remote_dns = $dns, tunnel_id = NULL, description = $description, shared_all = $shared, updated_at = $now WHERE id = $id")?
+        let _ = t.exec(sql"DELETE FROM proxy_grants WHERE proxy_id = $id")?
+        let k: u64 = 0
+        while k < grants.len() {
+            let uid = grants[k]
+            let _ = t.exec(sql"INSERT INTO proxy_grants (proxy_id, user_id) VALUES ($id, $uid)")?
+            k = k + 1
+        }
+    })?
+}
+
+// Deletes a proxy and its grants, in one transaction.
+pub fn delete_with_grants(id: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut t: sql.Tx| -> () {
+        let _ = t.exec(sql"DELETE FROM proxies WHERE id = $id")?
+        let _ = t.exec(sql"DELETE FROM proxy_grants WHERE proxy_id = $id")?
+    })?
 }
