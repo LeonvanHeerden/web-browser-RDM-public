@@ -1403,6 +1403,7 @@ func createSchema() {
 		last_ip TEXT NOT NULL DEFAULT '',
 		UNIQUE(share_id, pkey))`,
 		"id", "share_id", "pkey", "user_id", "name", "role", "banned", "first_seen", "last_seen", "last_ip")
+	mustExec(clearMemberRoleOverrides)
 	ensureTable("collab_messages", `CREATE TABLE IF NOT EXISTS collab_messages (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		share_id INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,

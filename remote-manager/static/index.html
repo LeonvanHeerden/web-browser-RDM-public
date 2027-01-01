@@ -6759,6 +6759,7 @@ Object.assign(LANGS.en, {
  "cr_st_approved": "Approved",
  "cr_st_rejected": "Rejected",
  "cr_st_done": "Done",
+ "cr_st_expired": "Expired",
  "cr_2fa": "also turns off 2FA",
  "cr_approve": "Approve",
  "cr_reject": "Reject",
@@ -7015,6 +7016,7 @@ Object.assign(LANGS.hr, {
  "cr_st_approved": "Odobreno",
  "cr_st_rejected": "Odbijeno",
  "cr_st_done": "Provedeno",
+ "cr_st_expired": "Isteklo",
  "cr_2fa": "isključuje i 2FA",
  "cr_approve": "Odobri",
  "cr_reject": "Odbij",
@@ -8119,6 +8121,7 @@ Object.assign(LANGS.hr, { logout_not_stored: 'Ovaj je preglednik odjavljen, ali 
 
 Object.assign(LANGS.en, {
   su_msg_secret: 'This sends a saved password or token to another address. Confirm that it is you, or go back and enter the secret again.',
+  su_msg_share: 'This lets more people use a saved login.',
   su_msg_file: 'This writes a saved password into a file on the server, where everyone who can read the file sees it.',
   secret_moves: 'After a change of address WRM asks you to confirm.',
   hosts_only_for: 'only for connections of {u}',
@@ -8126,6 +8129,7 @@ Object.assign(LANGS.en, {
 });
 Object.assign(LANGS.hr, {
   su_msg_secret: 'Ovo šalje spremljenu lozinku ili token na drugu adresu. Potvrdi da si to ti, ili se vrati i ponovno upiši tajnu.',
+  su_msg_share: 'Ovo daje još nekome da koristi spremljenu prijavu.',
   su_msg_file: 'Ovo upisuje spremljenu lozinku u datoteku na serveru, gdje je vidi svatko tko može čitati tu datoteku.',
   secret_moves: 'Nakon promjene adrese WRM traži potvrdu.',
   hosts_only_for: 'samo za veze korisnika {u}',
@@ -11706,7 +11710,7 @@ window.wrmStepUp = function (info) {
     if (_stepUp) _stepUp.resolve(false);
     _stepUp = {resolve, action: info.action || ''};
     const pw = info.password !== false, sso = info.sso || [];
-    document.getElementById('su-msg').textContent = ({saved_secret_address: t('su_msg_secret') + ' ', saved_secret_file: t('su_msg_file') + ' '}[info.action] || '') + t(pw ? 'su_msg' : sso.length ? 'su_msg_sso' : 'pk_su_msg').replace('{m}', (currentUser && currentUser.step_up && currentUser.step_up.minutes) || 10);
+    document.getElementById('su-msg').textContent = ({saved_secret_address: t('su_msg_secret') + ' ', saved_secret_file: t('su_msg_file') + ' ', saved_secret_share: t('su_msg_share') + ' '}[info.action] || '') + t(pw ? 'su_msg' : sso.length ? 'su_msg_sso' : 'pk_su_msg').replace('{m}', (currentUser && currentUser.step_up && currentUser.step_up.minutes) || 10);
     document.getElementById('su-code-wrap').style.display = info.totp && pw ? '' : 'none';
     document.getElementById('su-pw-wrap').style.display = pw ? '' : 'none';
     document.getElementById('su-submit').style.display = pw ? '' : 'none';
@@ -13029,7 +13033,7 @@ async function cliResetsLoad() {
   const reqs = d.requests || [];
   const rows = reqs.map(q => `<tr><td><b>${esc(q.username)}</b>${q.reset_2fa ? `<div class="sub">${esc(t('cr_2fa'))}</div>` : ''}</td><td>${esc(q.host)}</td>
       <td style="white-space:nowrap;">${esc(fmtTime(q.created_at))}</td><td style="white-space:nowrap;">${q.status === 'pending' ? esc(fmtTime(q.effective_at)) : '—'}</td>
-      <td><span class="pill ${q.status === 'pending' ? 'warn' : q.status === 'rejected' ? 'bad' : 'ok'}">${esc(t('cr_st_' + q.status))}</span>${q.decided_by ? `<div class="sub">${esc(q.decided_by)}</div>` : ''}</td>
+      <td><span class="pill ${q.status === 'pending' ? 'warn' : ['rejected', 'expired'].includes(q.status) ? 'bad' : 'ok'}">${esc(t('cr_st_' + q.status))}</span>${q.decided_by ? `<div class="sub">${esc(q.decided_by)}</div>` : ''}</td>
       <td style="white-space:nowrap;">${q.status !== 'pending' ? '' : q.username.toLowerCase() === me.toLowerCase() ? `<span class="muted-text">${esc(t('cr_own'))}</span>` :
         `<button class="btn-sec btn-sm" onclick="cliResetDecide(${q.id}, 'approve', ${jsq(q.username)})">✔ ${esc(t('cr_approve'))}</button> <button class="btn-danger btn-sm" onclick="cliResetDecide(${q.id}, 'reject', ${jsq(q.username)})">✖ ${esc(t('cr_reject'))}</button>`}</td></tr>`).join('');
   box.innerHTML = `<div class="adm-h">🔑 ${esc(t('cr_title'))}</div>

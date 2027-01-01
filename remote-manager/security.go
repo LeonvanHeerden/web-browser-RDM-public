@@ -367,12 +367,11 @@ func clientIP(r *http.Request) string {
 		return hostOnly(r.RemoteAddr)
 	}
 	if len(trustedProxyNets) == 0 { // old mode: the proxy's own header wins
-		if ip := strings.TrimSpace(r.Header.Get("X-Real-IP")); ip != "" {
-			return hostOnly(ip)
-		}
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			parts := strings.Split(xff, ",")
-			return hostOnly(strings.TrimSpace(parts[len(parts)-1]))
+		xff := r.Header.Get("X-Forwarded-For")
+		for _, v := range []string{r.Header.Get("X-Real-IP"), xff[strings.LastIndex(xff, ",")+1:]} {
+			if ip := net.ParseIP(hostOnly(strings.TrimSpace(v))); ip != nil {
+				return ip.String()
+			}
 		}
 		return hostOnly(r.RemoteAddr)
 	}

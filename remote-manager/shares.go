@@ -347,6 +347,7 @@ func resolveShareAccessCtx(share ShareLink, ctx accessCtx) (*ShareAccess, *share
 	if share.expired() {
 		return nil, denied(410, "expired", "This share has expired")
 	}
+	direct := false // a member by name
 	if a.UserID > 0 {
 		var role string
 		err := db.QueryRow(`SELECT role FROM share_members WHERE share_id=? AND user_id=?`, share.ID, a.UserID).Scan(&role)
@@ -357,7 +358,7 @@ func resolveShareAccessCtx(share ShareLink, ctx accessCtx) (*ShareAccess, *share
 			if _, ok := roleRank[role]; !ok || role == RoleOwner {
 				role = RoleOperator
 			}
-			a.Role, a.Member = role, true
+			a.Role, a.Member, direct = role, true, true
 		}
 		// Through a team: the best role of the user's teams in this share, or the direct role
 		// when that is higher.
@@ -413,7 +414,8 @@ func resolveShareAccessCtx(share ShareLink, ctx accessCtx) (*ShareAccess, *share
 	} else if stopped {
 		return nil, denied(403, "owner_disabled", "This share is paused: the account of its owner is not active")
 	}
-	// Per-person override set by the owner or a moderator (role change, ban).
+	// Per-person override set by the owner or a moderator (role change, ban). The role of a
+	// member is the one in share_members, so an override from before must not stay above it.
 	var override string
 	var banned int
 	var pname string
@@ -425,7 +427,7 @@ func resolveShareAccessCtx(share ShareLink, ctx accessCtx) (*ShareAccess, *share
 		if banned == 1 {
 			return nil, denied(403, "banned", "You were removed from this share")
 		}
-		if override != "" && validAssignableRole(override, roleRank[RoleModerator]) {
+		if override != "" && !direct && validAssignableRole(override, roleRank[RoleModerator]) {
 			a.Role = override
 		}
 		if a.Guest && pname != "" {
@@ -728,12 +730,22 @@ func setParticipantRole(shareID int, pkey, role string) error {
 func storeParticipantRole(tx *allOrNothing, shareID int, pkey, role string) {
 	if uid, ok := strings.CutPrefix(pkey, "u:"); ok && role != "" {
 		if tx.count(`UPDATE share_members SET role=? WHERE share_id=? AND user_id=?`, role, shareID, atoiOr(uid, 0)) > 0 {
+			clearRoleOverride(tx, shareID, pkey)
 			return
 		}
 	}
 	tx.Exec(`INSERT INTO share_participants (share_id, pkey, name, role, first_seen, last_seen) VALUES (?,?,?,?,?,?)
 		ON CONFLICT(share_id, pkey) DO UPDATE SET role=excluded.role`, shareID, pkey, "", role, "", "")
 }
+
+// clearRoleOverride drops the override of somebody whose role is in share_members.
+func clearRoleOverride(tx *allOrNothing, shareID int, pkey string) {
+	tx.Exec(`UPDATE share_participants SET role='' WHERE share_id=? AND pkey=?`, shareID, pkey)
+}
+
+// clearMemberRoleOverrides drops the overrides of members that versions before v14.63.7 kept.
+const clearMemberRoleOverrides = `UPDATE share_participants SET role='' WHERE role<>'' AND EXISTS
+	(SELECT 1 FROM share_members m WHERE m.share_id=share_participants.share_id AND 'u:' || m.user_id = share_participants.pkey)`
 
 func setParticipantBanned(shareID int, pkey string, banned bool) error {
 	return inTx(func(tx *allOrNothing) { storeParticipantBanned(tx, shareID, pkey, banned) })
@@ -887,7 +899,7 @@ func applyShareMembers(tx *allOrNothing, shareID, ownerID int, members []memberI
 		keep[uid] = true
 		tx.Exec(`INSERT INTO share_members (share_id, user_id, role, added_at) SELECT ?, id, ?, ? FROM users WHERE id=?
 			ON CONFLICT(share_id, user_id) DO UPDATE SET role=excluded.role`, shareID, m.Role, time.Now().UTC().Format(time.RFC3339), uid)
-		tx.Exec(`UPDATE share_participants SET banned=0 WHERE share_id=? AND pkey=?`, shareID, "u:"+strconv.Itoa(uid))
+		tx.Exec(`UPDATE share_participants SET banned=0, role='' WHERE share_id=? AND pkey=?`, shareID, "u:"+strconv.Itoa(uid))
 	}
 	for _, uid := range tx.ids(`SELECT user_id FROM share_members WHERE share_id=?`, shareID) {
 		if !keep[uid] {
@@ -1311,7 +1323,11 @@ func apiSharesByIDHandler(w http.ResponseWriter, r *http.Request) {
 				jsonError(w, "Invalid role", 400)
 				return
 			}
-			if _, err := db.Exec(`UPDATE share_members SET role=? WHERE share_id=? AND user_id=?`, m.Role, id, uid); err != nil {
+			if err := inTx(func(tx *allOrNothing) {
+				if tx.count(`UPDATE share_members SET role=? WHERE share_id=? AND user_id=?`, m.Role, id, uid) > 0 {
+					clearRoleOverride(tx, id, "u:"+strconv.Itoa(uid))
+				}
+			}); err != nil {
 				unchanged(w, "change the role of a share member", err)
 				return
 			}
@@ -1377,9 +1393,9 @@ func shareParticipants(s ShareLink) []map[string]interface{} {
 		var id, uid, banned int
 		var pkey, name, role, first, last, ip, username, memberRole string
 		rows.Scan(&id, &pkey, &uid, &name, &role, &banned, &first, &last, &ip, &username, &memberRole)
-		effective := role
+		effective := memberRole
 		if effective == "" {
-			effective = memberRole
+			effective = role
 		}
 		if effective == "" {
 			effective = s.GuestRole
