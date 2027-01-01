@@ -282,7 +282,7 @@ test "connections: the storage's refusals answer with Go's messages" {
     }
 }
 
-test "connections: a BMC, desktop options and a quick connection are refused, not dropped; a label with a bad colour is refused" {
+test "connections: a BMC and desktop options are refused, not dropped; a label with a bad colour is refused; a saved quick connection is kept" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let label = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"label\":{\"color\":\"red\"}}")
@@ -301,8 +301,8 @@ test "connections: a BMC, desktop options and a quick connection are refused, no
         assert quick.status == 201
         sql"UPDATE connections SET temp_until = '2026-01-01T00:00:00Z' WHERE id = 2".exec()?
         let saved = conn_put("tok-demo-user", "2", "{\"name\":\"demo-quick\",\"host\":\"192.0.2.13\",\"temporary\":false}")
-        assert saved.status == 400
-        assert (saved.body_text()?).contains("Quick connections are not ported")
+        assert saved.status == 200
+        assert sql"SELECT COUNT(*) FROM connections WHERE id = 2 AND temp_until = '' AND monitor = 1".scalar<i64>()? == 1
         // a folder that stays as stored, and a proxy of none, are not refused
         let same = conn_put("tok-demo-user", "2", "{\"name\":\"demo-quick\",\"host\":\"192.0.2.13\",\"folder_id\":null,\"proxy_id\":-1}")
         assert same.status == 200

@@ -423,6 +423,10 @@ service WrmApi {
     // The SIEM destinations, the jsonl kind only (siem_api.blood; admin_siem_routes.blood, siem.go apiAdminSIEMHandler).
     @http.mount(path: "/api")
     fn siem_api(mut r: http.At<SiemApi.Http.Routes>) -> http.Response
+
+    // The quick connections (quick_api.blood; connections_routes.blood, connections_quick_route).
+    @http.mount(path: "/api")
+    fn quick_api(mut r: http.At<QuickApi.Http.Routes>) -> http.Response
 }
 
 // The layer reads and writes the real database, the same resolution the
@@ -1620,6 +1624,10 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
 
     fn siem_api(mut r: http.At<SiemApi.Http.Routes>) -> http.Response {
         provide { SiemApiLive } { SiemApi.Http.handle(mut r) }
+    }
+
+    fn quick_api(mut r: http.At<QuickApi.Http.Routes>) -> http.Response {
+        provide { QuickApiLive } { QuickApi.Http.handle(mut r) }
     }
 }
 

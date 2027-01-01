@@ -1,0 +1,155 @@
+namespace wrm.quick
+
+// Quick connections (Go's quick.go): a connection made from an address, kept for 24 hours after its last use
+// unless it is saved. A user keeps at most 20 of them. The route is connections_quick_route
+// (connections_routes.blood); the rules, the parsing of the address and the storage steps are here.
+//
+// Deviations, each also in PORTING.md: no timer runs in this build, so the expired ones are removed when a quick
+// connection is made and when the connections are listed. "In use" is not tracked (this build keeps no
+// connection open), so an expired one is removed whatever its use. The URL form of the address is split as
+// text, not by url.Parse: the host and port characters are not checked here (the storage checks the host).
+
+pub const QUICK_TTL_SECONDS: i64 = 86400i64
+pub const QUICK_MAX_PER_USER: i64 = 20i64
+
+// One row of a query over the quick connections: the connection's id and its owner.
+@derive(sql.Row)
+pub struct QuickRow {
+    id: i64,
+    user_id: i64,
+}
+
+// protocolAliases (inventory.go): the protocol a URL scheme names, "" when it names none.
+pub fn protocol_of_scheme(scheme: str) -> str {
+    let s = std.text.lower(scheme)
+    if s == "ssh" || s == "ssh2" || s == "putty" {
+        return "SSH"
+    }
+    if s == "sftp" || s == "scp" {
+        return "SFTP"
+    }
+    if s == "rdp" || s == "remotedesktop" || s == "mstsc" {
+        return "RDP"
+    }
+    if s == "vnc" {
+        return "VNC"
+    }
+    if s == "telnet" {
+        return "TELNET"
+    }
+    if s == "ftp" {
+        return "FTP"
+    }
+    if s == "ftps" {
+        return "FTPS"
+    }
+    if s == "http" {
+        return "HTTP"
+    }
+    if s == "https" || s == "web" {
+        return "HTTPS"
+    }
+    ""
+}
+
+// net.ParseIP of a text: an IPv4 or an IPv6 address, with no zone and no port.
+pub fn is_ip(text: str) -> bool {
+    match http.parse_ip(text) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+priv fn is_v4(text: str) -> bool {
+    match http.parse_ip(text) {
+        .Some(http.Ip.V4 { .. }) => true,
+        _ => false,
+    }
+}
+
+// strings.Join of the parts from index `from` on.
+priv fn tail_join(parts: Vec<str>, from: u64, sep: str) -> str {
+    let rest: Vec<str> = Vec.new<str>()
+    for i in from..parts.len() {
+        rest.push(parts[i].clone())
+    }
+    std.text.join(rest, sep)
+}
+
+// strings.Join of the parts before index `to`.
+priv fn head_join(parts: Vec<str>, to: u64, sep: str) -> str {
+    let head: Vec<str> = Vec.new<str>()
+    for i in 0..to {
+        head.push(parts[i].clone())
+    }
+    std.text.join(head, sep)
+}
+
+// splitHostField (inventory.go). It reads "user@host:port", a prefix of an IP with a path ("10.0.0.5/24"),
+// an IPv6 address (bracketed when it has none), and a URL "scheme://user@host:port/path". The result is
+// (host, user, protocol, path): the protocol is "" when the scheme names none, the path is "" when there is none
+// (or it is "/").
+pub fn split_host_field(text: str) -> (str, str, str, str) {
+    let v = wrm.snippets.go_trim(text)
+    if v.contains("://") {
+        let parts = v.split("://")
+        if parts.len() >= 2 && parts[0].len() > 0 {
+            let scheme = parts[0].clone()
+            let rest = tail_join(parts, 1, "://")
+            let segs = rest.split("/")
+            let before_query = segs[0].split("?")
+            let before_frag = before_query[0].split("#")
+            let authority = before_frag[0].clone()
+            let path_tail = if segs.len() >= 2 { tail_join(segs, 1, "/") } else { "" }
+            let raw_path = if segs.len() >= 2 { "/${path_tail}" } else { "" }
+            let path_query = raw_path.split("?")
+            let path_frag = path_query[0].split("#")
+            let path = path_frag[0].clone()
+            let path_out = if path == "/" { "" } else { path.clone() }
+            let ats = authority.split("@")
+            let user_full = if ats.len() >= 2 { head_join(ats, ats.len() - 1, "@") } else { "" }
+            let host = ats[ats.len() - 1].clone()
+            let user_colon = user_full.split(":")
+            let user = user_colon[0].clone()
+            if host.len() > 0 {
+                return (host, user, protocol_of_scheme(scheme), path_out)
+            }
+        }
+    }
+    let ats = v.split("@")
+    let has_user = ats.len() >= 2 && ats[0].len() > 0
+    let user = if has_user { head_join(ats, ats.len() - 1, "@") } else { "" }
+    let rest = if has_user { ats[ats.len() - 1].clone() } else { v.clone() }
+    let slashed = rest.split("/")
+    let host1 = if slashed.len() >= 2 && slashed[0].len() > 0 && is_ip(slashed[0]) { slashed[0].clone() } else { rest.clone() }
+    let host = if is_ip(host1.clone()) && !is_v4(host1.clone()) { "[${host1}]" } else { host1.clone() }
+    (host, user, "", "")
+}
+
+// The cap (Go's DELETE before an insert): the user's quick connections beyond the newest 19 are removed.
+pub fn trim_for_new(user_id: i64) needs { sql.Db } fails { sql.Error, wrm.connections.ConnectionError } {
+    let keep = QUICK_MAX_PER_USER - 1i64
+    let rows = sql"SELECT id AS id, user_id AS user_id FROM connections WHERE user_id = $user_id AND temp_until <> '' ORDER BY temp_until DESC LIMIT -1 OFFSET $keep".query_as<QuickRow>()?
+    for r in rows {
+        wrm.connections.delete(user_id, r.id)?
+    }
+}
+
+// cleanupQuickConnections: every expired quick connection (temp_until before now) is removed with its rows.
+pub fn cleanup_expired(now: str) needs { sql.Db } fails { sql.Error, wrm.connections.ConnectionError } {
+    let rows = sql"SELECT id AS id, user_id AS user_id FROM connections WHERE temp_until <> '' AND temp_until < $now AND user_id IS NOT NULL".query_as<QuickRow>()?
+    for r in rows {
+        wrm.connections.delete(r.user_id, r.id)?
+    }
+}
+
+// The expiry of a quick connection that was just made or used: it lives QUICK_TTL_SECONDS more.
+pub fn mark_temporary(user_id: i64, id: i64, until: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE connections SET temp_until = $until WHERE id = $id AND user_id = $user_id".exec()?
+}
+
+// Save (Go's PUT with temporary false): a quick connection becomes a normal, monitored one. True when it was quick.
+pub fn save(user_id: i64, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql"UPDATE connections SET temp_until = '', monitor = 1 WHERE id = $id AND user_id = $user_id AND temp_until <> ''".exec()?
+    n > 0
+}

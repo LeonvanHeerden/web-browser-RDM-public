@@ -38,7 +38,6 @@ pub const CONN_NOTES_LIMIT: str = "notes are limited to 20000 characters"
 pub const CONN_TAG_INVALID: str = "a tag may use only lowercase letters, digits, _ . : and -, begin and end with a letter or a digit, and be at most 64 bytes"
 pub const CONN_BMC_NOT_PORTED: str = "Out-of-band management (BMC) is not ported to this build yet: change it in WRM PRO."
 pub const CONN_OPTIONS_NOT_PORTED: str = "Remote desktop options are not ported to this build yet: change them in WRM PRO."
-pub const CONN_QUICK_NOT_PORTED: str = "Quick connections are not ported to this build yet: save them in WRM PRO."
 pub const CONN_PROXY_NOT_PORTED: str = "Proxies are not ported to this build yet: keep the proxy of the connection, or change it in WRM PRO."
 pub const CONN_VAULT_NOT_PORTED: str = "The SSH key store, the credentials vault and Bitwarden logins are not ported to this build yet: keep the login of the connection, or change it in WRM PRO."
 pub const CONN_CERT_NOT_PORTED: str = "WRM SSH certificates are not ported to this build yet: change the login in WRM PRO."
@@ -560,9 +559,6 @@ priv fn conn_write(req: http.Request, user_id: i64, move body: ConnBody, root: s
     if options_refused(body.options, stored_options(c.options)) {
         fail http.Answered { answer: json_error(400, CONN_OPTIONS_NOT_PORTED) }
     }
-    if !(body.temporary ?? true) && c.temp_until.len() > 0 {
-        fail http.Answered { answer: json_error(400, CONN_QUICK_NOT_PORTED) }
-    }
     let norm = wrm.connections.normalize(input_of(move body, root, c, tags, folder))?
 
     let role = role_of_user(user_id)?
@@ -805,7 +801,7 @@ priv fn deleted_details(row: wrm.connections.ConnectionRow) -> str {
 // The fields an update changed, from the stored values before and after (their order is
 // fixed; Go's is map order). The secrets are compared as plain text, which is what Go
 // compares too.
-priv fn changed_fields(was: wrm.connections.ConnectionRow, now: wrm.connections.ConnectionRow, was_s: wrm.connections.ConnectionSecrets, now_s: wrm.connections.ConnectionSecrets, was_notes: str, now_notes: str, label_changed: bool) -> Vec<str> {
+priv fn changed_fields(was: wrm.connections.ConnectionRow, now: wrm.connections.ConnectionRow, was_s: wrm.connections.ConnectionSecrets, now_s: wrm.connections.ConnectionSecrets, was_notes: str, now_notes: str, label_changed: bool, mon_changed: bool, saved: bool) -> Vec<str> {
     let f: Vec<str> = Vec.new<str>()
     if was_s.password != now_s.password {
         f.push("password")
@@ -852,7 +848,7 @@ priv fn changed_fields(was: wrm.connections.ConnectionRow, now: wrm.connections.
     if num_of(was.folder_id) != num_of(now.folder_id) {
         f.push("folder")
     }
-    if was.monitor != now.monitor {
+    if mon_changed {
         f.push("monitor")
     }
     if label_changed {
@@ -861,12 +857,15 @@ priv fn changed_fields(was: wrm.connections.ConnectionRow, now: wrm.connections.
     if was_notes != now_notes {
         f.push("notes")
     }
+    if saved {
+        f.push("saved")
+    }
     f
 }
 
 // connection.updated: {"changed","folder_before","folder_id","id","monitor","tags",
 // "tags_before"}, the keys sorted and the optional ones only when they changed.
-priv fn updated_details(id: i64, was: wrm.connections.ConnectionRow, now: wrm.connections.ConnectionRow, changed: Vec<str>) -> str {
+priv fn updated_details(id: i64, was: wrm.connections.ConnectionRow, now: wrm.connections.ConnectionRow, changed: Vec<str>, mon_changed: bool) -> str {
     let e: Vec<str> = Vec.new<str>()
     let names: Vec<str> = Vec.new<str>()
     for i in 0..changed.len() {
@@ -878,7 +877,7 @@ priv fn updated_details(id: i64, was: wrm.connections.ConnectionRow, now: wrm.co
         e.push("\"folder_id\":${num_of(now.folder_id)}")
     }
     e.push("\"id\":${id}")
-    if was.monitor != now.monitor {
+    if mon_changed {
         let mon = if now.monitor == 1 { "true" } else { "false" }
         e.push("\"monitor\":${mon}")
     }
@@ -915,6 +914,7 @@ pub fn connections_list_route(req: http.Request) -> http.Response needs { sql.Db
     let out = try {
         let user = session_user(req)?
         wrm.connections.ensure_schema()?
+        wrm.quick.cleanup_expired(std.time.format_rfc3339(std.sys.Clock.wall()))?
         let rows = wrm.connections.list_for_user(user)?
         let items = std.buf.new<std.json.Value>()
         for r in rows {
@@ -1007,6 +1007,158 @@ pub fn connections_create_route(req: http.Request) -> http.Response needs { sql.
     out
 }
 
+// The body of POST /api/connections/quick: the address and the login of a quick connection (Go's quick
+// connect body, quick.go apiQuickConnectHandler). Each field is Option, as in ConnBody.
+@derive(std.Json)
+pub struct QuickBody {
+    target: Option<str>,
+    protocol: Option<str>,
+    password: Option<str>,
+    credential_id: Option<i64>,
+    key_id: Option<i64>,
+    jump_id: Option<i64>,
+}
+
+priv fn decode_quick(bytes: [u8]) -> Option<QuickBody> {
+    let out = try {
+        let q: QuickBody = std.json.decode_bytes<QuickBody>(bytes)?
+        .Some(q)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    out
+}
+
+// Go's messages of the quick connect's address and serial port (quick.go).
+pub const QUICK_NEED_TARGET: str = "Enter user@host:port"
+pub const QUICK_ONE_ADDRESS: str = "One address without spaces, e.g. root@10.0.0.5:22"
+pub const QUICK_SERIAL: str = "Serial ports need a saved connection"
+
+// The connection body the quick route hands to conn_write: the same fields a create sends, with the monitor
+// off (Go's quick insert writes monitor 0).
+priv fn quick_body_text(name: str, host: str, user: str, proto: str, auth: str, password: str, key_id: i64, cred_id: i64, jump: i64, path: str) -> str {
+    let e: Vec<str> = Vec.new<str>()
+    e.push("\"name\":${jstr(name)}")
+    e.push("\"protocol\":${jstr(proto)}")
+    e.push("\"host\":${jstr(host)}")
+    e.push("\"username\":${jstr(user)}")
+    e.push("\"auth_method\":${jstr(auth)}")
+    e.push("\"password\":${jstr(password)}")
+    if key_id > 0 {
+        e.push("\"key_id\":${key_id}")
+    }
+    if cred_id > 0 {
+        e.push("\"credential_id\":${cred_id}")
+    }
+    if jump > 0 {
+        e.push("\"jump_id\":${jump}")
+    }
+    e.push("\"web_path\":${jstr(path)}")
+    e.push("\"monitor\":false")
+    "{${join_entries(e)}}"
+}
+
+// connection.quick: {"host","protocol","route"} (Go's audit details, sorted keys).
+priv fn quick_details(row: wrm.connections.ConnectionRow, route: str) -> str {
+    let e: Vec<str> = Vec.new<str>()
+    e.push("\"host\":${jstr(row.host)}")
+    e.push("\"protocol\":${jstr(row.protocol)}")
+    e.push("\"route\":${jstr(route)}")
+    "{${join_entries(e)}}"
+}
+
+// POST /api/connections/quick (apiQuickConnectHandler, quick.go): a temporary connection made from an
+// address, kept 24 hours after its last use. The address is read as Go reads it (wrm.quick.split_host_field),
+// then the create route's checks run (conn_write), so the refusals and their messages are the create's.
+// 200 with the connection's view, as Go's jsonOK. Deviations: see quick.blood.
+pub fn connections_quick_route(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let out = try {
+        let user = session_user(req)?
+        let .Some(q) = decode_quick(req.body_bytes()) else {
+            return json_error(400, CONN_BAD_JSON)
+        }
+        let target = std.text.trim(text_or_empty(q.target))
+        if target.len() == 0 {
+            return json_error(400, QUICK_NEED_TARGET)
+        }
+        if target.contains(" ") || target.contains("\t") || target.contains("\r") || target.contains("\n") {
+            return json_error(400, QUICK_ONE_ADDRESS)
+        }
+        let (host, who, scheme_proto, path) = wrm.quick.split_host_field(target)
+        let asked = std.text.upper(std.text.trim(text_or_empty(q.protocol)))
+        let proto0 = if scheme_proto.len() > 0 { scheme_proto } else { asked }
+        let proto = if proto0.len() > 0 { proto0 } else { "SSH" }
+        if proto == "SERIAL" {
+            return json_error(400, QUICK_SERIAL)
+        }
+        let cred_id: i64 = match q.credential_id {
+            .Some(n) => n,
+            .None => 0i64,
+        }
+        let key_id: i64 = match q.key_id {
+            .Some(n) => n,
+            .None => 0i64,
+        }
+        let jump: i64 = match q.jump_id {
+            .Some(n) => n,
+            .None => 0i64,
+        }
+        let auth = if cred_id > 0 { "CREDENTIAL" } else if key_id > 0 { "KEY_REF" } else { "PASSWORD" }
+        let password = if cred_id > 0 || key_id > 0 { "" } else { text_or_empty(q.password) }
+        // Go's label: hostOnly of the host, with the user before it; "⚡ " in front, cut to 120 bytes.
+        let label = wrm.users.host_only(host)
+        let shown = if who.len() > 0 { "${who}@${label}" } else { label }
+        let name = wrm.users.truncate_str("⚡ ${shown}", 120)
+        let body_text = quick_body_text(name, host, who, proto, auth, password, key_id, cred_id, jump, path)
+        wrm.store.ensure_schema()?
+        wrm.connections.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let .Some((body, root)) = decode_conn(std.bytes.of_str(body_text).view_of()) else {
+            return json_error(400, CONN_BAD_JSON)
+        }
+        let w = conn_write(req, user, body, root, empty_row(), false, stored, env)?
+        // The cap and the cleanup run before the insert, as Go's handler runs them.
+        wrm.quick.cleanup_expired(std.time.format_rfc3339(std.sys.Clock.wall()))?
+        wrm.quick.trim_for_new(user)?
+        let key = data_key_of(env)?
+        let pw = text_of(w.password)
+        let pk = text_of(w.private_key)
+        let id = wrm.connections.create(user, w.input, pw, pk, key.view_of())?
+        let clock_now = std.sys.Clock.wall()
+        let until = std.time.format_rfc3339(std.time.add(clock_now, std.time.seconds(wrm.quick.QUICK_TTL_SECONDS)) ?? clock_now)
+        wrm.quick.mark_temporary(user, id, until)?
+        let row = wrm.connections.get(user, id)?
+        let route = route_of(user, num_of(row.jump_conn_id))?
+        let ip = ip_of(req, stored, env)
+        let username = username_of(user)
+        audit_write_ref(stored, env, ip, username, user, "connection.quick", row.name, quick_details(row, route), id)
+        json_ok(view_of(user, row, "", false)?)
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        wrm.connections.ConnectionError.NameRequired => fail http.Answered { answer: json_error(400, CONN_NAME_REQUIRED) },
+        wrm.connections.ConnectionError.BadHost => fail http.Answered { answer: json_error(400, CONN_BAD_HOST) },
+        wrm.connections.ConnectionError.BadProtocol => fail http.Answered { answer: json_error(400, CONN_BAD_PROTOCOL) },
+        wrm.connections.ConnectionError.BadAuthMethod => fail http.Answered { answer: json_error(400, CONN_BAD_AUTH) },
+        wrm.connections.ConnectionError.CertNeedsSsh => fail http.Answered { answer: json_error(400, CONN_CERT_NEEDS_SSH) },
+        wrm.connections.ConnectionError.SerialName => fail http.Answered { answer: json_error(400, CONN_SERIAL_NAME) },
+        wrm.connections.ConnectionError.DesktopAuth => fail http.Answered { answer: json_error(400, CONN_DESKTOP_AUTH) },
+        wrm.connections.ConnectionError.BadWebPath => fail http.Answered { answer: json_error(400, CONN_BAD_WEB_PATH) },
+        wrm.connections.ConnectionError.JumpSelf => fail http.Answered { answer: json_error(400, CONN_JUMP_SELF) },
+        wrm.connections.ConnectionError.JumpNotFound => fail http.Answered { answer: json_error(400, CONN_JUMP_NOT_FOUND) },
+        wrm.connections.ConnectionError.JumpNotSsh => fail http.Answered { answer: json_error(400, CONN_JUMP_NOT_SSH) },
+        wrm.connections.ConnectionError.JumpLoop => fail http.Answered { answer: json_error(400, CONN_JUMP_LOOP) },
+        wrm.connections.ConnectionError.JumpDepth => fail http.Answered { answer: json_error(400, CONN_JUMP_DEPTH) },
+        wrm.connections.ConnectionError.NotFound => fail http.Answered { answer: json_error(404, CONN_NOT_FOUND) },
+        sql.Error.Busy | sql.Error.Timeout => fail http.Answered { answer: json_error(503, CONN_BUSY) },
+        _ => fail http.Answered { answer: json_error(503, CONN_DB_DOWN) },
+    }
+    out
+}
+
 // PUT /api/connections/{id} (apiConnectionByIDHandler, PUT): the CSRF rule, the sign-in,
 // the id, the owner ("Not found"), the body, the checks of conn_write, then the update
 // and the audit entry when something changed. 200 with {"ok": true}.
@@ -1027,6 +1179,11 @@ pub fn connections_update_route(id: str, req: http.Request) -> http.Response nee
         let .Some((body, root)) = decode_conn(req.body_bytes()) else {
             return json_error(400, CONN_BAD_JSON)
         }
+        let save_asked = match body.temporary {
+            .Some(t) => !t,
+            .None => false,
+        }
+        let monitor_sent = body.monitor.is_some()
         let w = conn_write(req, user, body, root, was, true, stored, env)?
         let key = data_key_of(env)?
         let was_secrets = wrm.connections.secrets_of(user, cid, key.view_of())?
@@ -1049,16 +1206,19 @@ pub fn connections_update_route(id: str, req: http.Request) -> http.Response nee
         if has_label {
             wrm.visual_labels.save_connection(user, cid, label_colour.clone(), label_icon.clone())?
         }
+        // Save (temporary false) of a quick connection: it becomes a normal, monitored one (Go's update).
+        let saved = if save_asked { wrm.quick.save(user, cid)? } else { false }
         let label_changed = has_label && (was_colour != label_colour || was_icon != label_icon)
         let now = wrm.connections.get(user, cid)?
+        let mon_changed = monitor_sent && was.monitor != now.monitor
         let now_secrets = wrm.connections.secrets_of(user, cid, key.view_of())?
         let now_notes = wrm.connections.read_notes(user, cid)?
-        let changed = changed_fields(was, now, was_secrets, now_secrets, was_notes, now_notes, label_changed)
+        let changed = changed_fields(was, now, was_secrets, now_secrets, was_notes, now_notes, label_changed, mon_changed, saved)
         if changed.len() > 0 {
             let ip = ip_of(req, stored, env)
             let username = username_of(user)
             let target = now.name.clone()
-            audit_write_ref(stored, env, ip, username, user, "connection.updated", target, updated_details(cid, was, now, changed), cid)
+            audit_write_ref(stored, env, ip, username, user, "connection.updated", target, updated_details(cid, was, now, changed, mon_changed), cid)
         }
         json_ok(ok_value())
     } catch {

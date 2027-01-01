@@ -1,0 +1,18 @@
+namespace wrm.serve
+
+// The quick connections as their own service (connections_routes.blood, connections_quick_route; quick.go
+// apiQuickConnectHandler). WrmApi is at the derive's method limit, so the route lives here and WrmApi mounts it
+// under /api (serve.blood, quick_api). The path below is relative to that mount. The handler checks the sign-in,
+// the CSRF rule and the refusals itself.
+@derive(http.Api)
+service QuickApi {
+    @http.post(path: "/connections/quick")
+    @http.request(req)
+    fn connections_quick(req: http.Request) -> http.Response fails { http.Answered }
+}
+
+priv layer QuickApiLive: QuickApi needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    fn connections_quick(req: http.Request) -> http.Response fails { http.Answered } {
+        connections_quick_route(req)?
+    }
+}
