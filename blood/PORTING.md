@@ -459,6 +459,15 @@ delete fails); a wrong method is answered after the sign-in gate (401 first, as 
 authGate; the catch-all item below). These routes write no audit entries in Go. Tests: 12 route tests, 2
 storage tests and 6 payload tests; a cross-check with the Go binary (it starts on
 a Blood-written database and reads and writes the sessions) was done by hand.
+**Scripted cross-check (`tools/blood/compare_sessions.py`, 2027-01-01).** The same 39
+requests run on the Go binary and the Blood binary, each on its own database seeded
+with the same users and connections (invented names only). The script compares the
+status, the normalised body and the final `sessions` rows. On `origin/main` 59ae074,
+built with Blood 0.0.30: 38 of 39 responses are the same, and the final rows are the
+same. The one difference is the deviation above: `GET /api/sessions` omits
+`pane1_conn_name` (Go returns `demo-connection`). Run it from a directory that holds
+both binaries and the UI tree: `GO_BIN=… BLOOD_BIN=… STATIC_DIR=… WORK_DIR=… python3 -I
+tools/blood/compare_sessions.py`.
 
 **P4, sixth increment — the auth routes write their audit entries (`serve.blood`,
 `audit_append.blood`, `audit_route_test.blood`).** The sign-in, sign-out and
