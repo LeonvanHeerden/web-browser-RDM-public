@@ -22,16 +22,18 @@ Open an **SSH** connection you own and expand **Sudo access**. It is hidden for 
   - **No password** — the servers' sudo needs no password (for example a `NOPASSWD` rule); WRM runs the privileged command as is.
 - **Facilities** choose what may use sudo on this connection:
   - **AI assistant commands** — a command the AI wrote that itself calls `sudo`;
-  - **Terminal** — the terminal answers the server's sudo prompt for you (see below);
+  - **Terminal** — the terminal shows a hint when a command says it needs root (see below);
   - **Security checks** — installing the WRM SSH certificate authority helper;
   - **Software installations** — creating and enabling service units during a Git workspace install;
   - **System changes** — restarting services after a Git deploy;
   - **Monitoring checks** — the monitoring polls that read privileged state.
   The file manager uses the stored credentials for privileged file operations (like `chmod` on a file you do not own) whenever sudo is enabled, as long as you have the right.
-- **Operating system family** tells WRM which prompts to expect. **Auto** works for the wrapped flows; the terminal helper needs a family chosen (Linux, macOS, FreeBSD or Windows) so it only answers prompts that belong to that system and never guesses on another. With **Windows** sudo is never used.
+- **Operating system family** tells WRM which "needs root" messages to expect in the terminal. **Auto** works for the wrapped flows; the terminal hint needs a family chosen (Linux, macOS, FreeBSD or Windows). With **Windows** sudo is never used.
 
 ## What happens in the terminal
-With the *Terminal* facility on and a family chosen, WRM watches the terminal output. When the server shows its own sudo password prompt — for example `[sudo] password for ana:` on Linux or macOS, or the `==== AUTHENTICATING FOR` banner of `pkexec` on Linux — WRM answers it with the stored password, up to three times per session and with a pause between answers. A bare `Password:` is **not** answered: too many things ask that. When a command only says that root is needed (for example *you cannot perform this operation unless you are root*), WRM shows a hint instead of typing anything. The password you type yourself is never replaced, recorded or shown.
+WRM never types the stored password into a terminal. A program on the server cannot make it do so, because the terminal does not answer any password prompt. When a command says that root is needed (for example *you cannot perform this operation unless you are root*), WRM shows a hint once per session. To run a command as root from the terminal, type `sudo` yourself and answer the prompt with your own password.
+
+The stored password is used only by WRM's own flows (AI commands, file-manager permissions, scripts and the other facilities above). It is passed to `sudo` alone, and only when `sudo` asks for it. A script never receives it.
 
 ## Security
 - The specific password is encrypted on the server (the same store as every other secret) and is never returned to the browser; the interface only knows whether one is stored.

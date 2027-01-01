@@ -22,16 +22,18 @@ Otvorite **SSH** vezu koju posjedujete i proširite **Sudo pristup**. Polje je s
   - **Bez lozinke (sudo -n)** — sudo na poslužitelju ne traži lozinku (na primjer `NOPASSWD` pravilo); WRM pokreće privilegiranu naredbu kakva jest.
 - **Sustavi koji smiju koristiti sudo** određuju što se na vezi smije koristiti sudo:
   - **Nalozi AI asistenta** — naredba koju je AI napisao, a sama poziva `sudo`;
-  - **Terminal (odgovara na sudo upite)** — terminal odgovara na sudo upit poslužitelja umjesto vas (vidi dolje);
+  - **Terminal (savjet za root)** — terminal prikaže savjet kad naredba kaže da treba root (vidi dolje);
   - **Sigurnosne provjere** — postavljanje pomoćnika za WRM certifikatni autoritet (CA);
   - **Instalacije softvera** — stvaranje i uključivanje systemd jedinica pri instalaciji Git workspacea;
   - **Sistemske promjene** — ponovno pokretanje servisa nakon Git deploya;
   - **Monitoring provjere** — monitoring provjere koje čitaju privilegirano stanje.
   Upravitelj datoteka koristi spremljene podatke za privilegirane operacije nad datotekama (poput `chmod` na datoteku koju ne posjedujete) dok je sudo uključen, ako pravo imate.
-- **Porodica operativnog sustava** govori WRM-u koje će upite očekivati. **Auto (detekcija)** radi za automatske tokove; terminalski pomoćnik traži odabranu porodicu (Linux, macOS, FreeBSD ili Windows) da odgovara samo na upite koji pripadaju tom sustavu i ne pogađa na drugome. Uz **Windows** sudo se nikad ne koristi.
+- **Porodica operativnog sustava** govori WRM-u koje poruke o potrebi za rootom očekivati u terminalu. **Auto (detekcija)** radi za automatske tokove; terminalski savjet traži odabranu porodicu (Linux, macOS, FreeBSD ili Windows). Uz **Windows** sudo se nikad ne koristi.
 
 ## Što se događa u terminalu
-Uz sustav *Terminal* i odabranu porodicu, WRM prati izlaz terminala. Kad poslužitelj pokaže svoj upit za sudo lozinku — na primjer `[sudo] password for ana:` na Linuxu ili macOS-u ili natpis `==== AUTHENTICATING FOR` alata `pkexec` na Linuxu — WRM odgovara spremljenom lozinkom, najviše tri puta po sesiji i s razmakom između odgovora. Golo `Password:` se **ne** odgovara: pita ga puno stvari. Kad naredba samo kaže da treba root (na primjer *you cannot perform this operation unless you are root*), WRM prikaže savjet umjesto da nešto upisuje. Lozinku koju sami upišete WRM nikad ne zamjenjuje, ne zapisuje i ne prikazuje.
+WRM nikad ne upisuje spremljenu lozinku u terminal. Program na poslužitelju ne može to natjerati, jer terminal ne odgovara ni na jedan upit za lozinku. Kad naredba kaže da treba root (na primjer *you cannot perform this operation unless you are root*), WRM jednom po sesiji prikaže savjet. Za naredbu kao root u terminalu upišite `sudo` sami i odgovorite na upit vlastitom lozinkom.
+
+Spremljenu lozinku koriste samo WRM-ovi tokovi (AI naredbe, dopuštenja u upravitelju datoteka, skripte i ostale mogućnosti iznad). Šalje se samo `sudo`-u i to samo kad ga on traži. Skripta je nikad ne dobije.
 
 ## Sigurnost
 - Specifična lozinka šifrirana je na poslužitelju (isto spremište kao i sve ostale tajne) i nikad se ne vraća u preglednik; sučelje zna samo je li spremljena.
