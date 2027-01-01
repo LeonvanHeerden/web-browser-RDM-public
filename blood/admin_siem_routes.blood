@@ -55,6 +55,7 @@ pub struct SiemBody {
     enabled: Option<bool>,
     start_from: str,
     actions: Option<Vec<str>>,
+    cert_sent: bool,
 }
 
 // ─── Pure helpers ────────────────────────────────────
@@ -73,7 +74,7 @@ priv fn siem_kind_known(kind: str) -> bool {
 // that is not an object, a field of the wrong type, or a body longer than the cap is None (Bad JSON).
 priv fn siem_body(bytes: [u8]) -> Option<SiemBody> {
     if bytes.len() == 0 {
-        return .Some(SiemBody { name: .None, kind: .None, url: .None, enabled: .None, start_from: "", actions: .None })
+        return .Some(SiemBody { name: .None, kind: .None, url: .None, enabled: .None, start_from: "", actions: .None, cert_sent: false })
     }
     if bytes.len() > SIEM_BODY_CAP {
         return .None
@@ -85,6 +86,7 @@ priv fn siem_body(bytes: [u8]) -> Option<SiemBody> {
     let enabled: Option<bool> = .None
     let start_from = ""
     let actions: Option<Vec<str>> = .None
+    let cert_sent = false
     let bad = false
     match root {
         std.json.Value.Null => {},
@@ -125,7 +127,16 @@ priv fn siem_body(bytes: [u8]) -> Option<SiemBody> {
                         std.json.Value.Object { keys: ck, values: cv } => {
                             let list = Vec.new<str>()
                             for j in 0..ck.len() {
-                                if ck[j] == "actions" {
+                                if ck[j] == "ca_pem" || ck[j] == "client_cert" {
+                                    match cv[j].clone() {
+                                        std.json.Value.Str { value } => {
+                                            if value.len() > 0 {
+                                                cert_sent = true
+                                            }
+                                        },
+                                        _ => {},
+                                    }
+                                } else if ck[j] == "actions" {
                                     match cv[j].clone() {
                                         std.json.Value.List { items } => {
                                             for x in 0..items.len() {
@@ -153,7 +164,7 @@ priv fn siem_body(bytes: [u8]) -> Option<SiemBody> {
     if bad {
         return .None
     }
-    .Some(SiemBody { name: name, kind: kind, url: url, enabled: enabled, start_from: start_from, actions: actions })
+    .Some(SiemBody { name: name, kind: kind, url: url, enabled: enabled, start_from: start_from, actions: actions, cert_sent: cert_sent })
 }
 
 // Go's apply on the name and the address: trimmed, then cut to 60 and 500 bytes.
@@ -163,6 +174,40 @@ priv fn siem_name(raw: str) -> str {
 
 priv fn siem_path(raw: str) -> str {
     wrm.users.truncate_str(std.text.trim(raw), 500u64)
+}
+
+pub const SYSLOG_ADDRESS_MESSAGE: str = "enter the syslog server as host:port, for example siem.example.com:6514 (TLS)"
+pub const SYSLOG_CERT_MESSAGE: str = "a syslog certificate cannot be checked in this build (it has no X.509 parser): remove the CA and client certificates, or make this change in WRM PRO."
+
+// Go's net.SplitHostPort on the syslog address: host:port, the host in brackets when it has colons. Any other
+// form, or an empty port, is refused with Go's text.
+priv fn syslog_address_ok(addr: str) -> bool {
+    let parts = addr.split(":")
+    let last = parts[parts.len() - 1]
+    if last.len() == 0 || last.split("]").len() != 1 {
+        return false
+    }
+    if addr.starts_with("[") {
+        if addr.split("]").len() != 2 || parts.len() < 2 {
+            return false
+        }
+        // the colon before the port follows the closing bracket: the text before it ends with "]"
+        let close = parts[parts.len() - 2].split("]")
+        return close[close.len() - 1].len() == 0
+    }
+    parts.len() == 2 && !addr.contains("]")
+}
+
+// The checks Go makes of a syslog destination before it stores one (apply: the address, then the certificates).
+// None when they pass; the caller then refuses the kind, since this build sends no syslog.
+priv fn syslog_problem(addr: str, cert_sent: bool) -> Option<str> {
+    if !syslog_address_ok(addr) {
+        return .Some(SYSLOG_ADDRESS_MESSAGE)
+    }
+    if cert_sent {
+        return .Some(SYSLOG_CERT_MESSAGE)
+    }
+    .None
 }
 
 // Go's apply on the actions: each one trimmed, an empty one left out, at most 50 kept, each cut to 60 bytes.
@@ -345,6 +390,12 @@ pub fn admin_siem_create_route(req: http.Request) -> http.Response needs { sql.D
         if !siem_kind_known(kind) {
             return json_error(400, SIEM_UNKNOWN_KIND)
         }
+        if kind == "syslog" {
+            match syslog_problem(path.clone(), body.cert_sent) {
+                .Some(m) => return json_error(400, m),
+                .None => {},
+            }
+        }
         let enabled = body.enabled ?? true
         let start_from = body.start_from.clone()
         let actions = siem_actions(body.actions.clone() ?? Vec.new<str>())
@@ -400,6 +451,12 @@ pub fn admin_siem_update_route(id: str, req: http.Request) -> http.Response need
         let kind = std.text.trim(body.kind.clone() ?? row.kind)
         if !siem_kind_known(kind) {
             return json_error(400, SIEM_UNKNOWN_KIND)
+        }
+        if kind == "syslog" {
+            match syslog_problem(siem_path(body.url.clone() ?? row.url.clone()), body.cert_sent) {
+                .Some(m) => return json_error(400, m),
+                .None => {},
+            }
         }
         if kind != "jsonl" {
             return json_error(400, wrm.siem_jsonl.refused_kind(kind))

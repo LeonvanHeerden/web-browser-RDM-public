@@ -346,3 +346,45 @@ test "siem admin: a SIEM path no route takes is refused by the sign-in and the a
         assert (no_header.body_text()?).contains("CSRF protection")
     }
 }
+
+// ─── Syslog checks (Go's apply: the address, then the certificates) ───
+
+test "siem admin: a syslog destination is checked for its address and certificates before it is refused, and nothing is stored" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        siem_accounts()?
+        wrm.store.ensure_schema()?
+        // an address with no port, an empty port, a bracket with no port and too many colons: Go's address text
+        let bad = ["192.0.2.10", "192.0.2.10:", "[::1]", "a:b:c", "[a]b:6514", "[::1]:6514:7"]
+        for i in 0..bad.len() {
+            let r = siem_post("tok-demo-root", "{\"name\":\"demo-syslog\",\"kind\":\"syslog\",\"url\":\"${bad[i]}\"}")
+            assert r.status == 400
+            assert (r.body_text()?).contains("enter the syslog server as host:port")
+        }
+        // a valid address (an IPv6 one in brackets too) passes the checks and gets the off-machine refusal
+        let good = siem_post("tok-demo-root", "{\"name\":\"demo-syslog\",\"kind\":\"syslog\",\"url\":\"[::1]:6514\"}")
+        assert good.status == 400
+        assert (good.body_text()?).contains("sends the audit entries off this machine")
+        // a certificate the build cannot check is refused with its own text
+        let cert = siem_post("tok-demo-root", "{\"name\":\"demo-syslog\",\"kind\":\"syslog\",\"url\":\"192.0.2.10:6514\",\"config\":{\"ca_pem\":\"-----BEGIN CERTIFICATE-----\"}}")
+        assert cert.status == 400
+        assert (cert.body_text()?).contains("a syslog certificate cannot be checked")
+        assert siem_rows("demo-syslog")? == 0
+        assert adm_count("siem.destination_created", "demo-syslog")? == 0
+    }
+}
+
+test "siem admin: an update that turns a jsonl destination into syslog is checked the same way, and the row stays" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        siem_accounts()?
+        wrm.store.ensure_schema()?
+        let _ = sql"INSERT INTO siem_destinations (name, kind, url, enabled, cursor) VALUES ('demo-file', 'jsonl', '/var/log/wrm/audit.jsonl', 1, 0)".exec()?
+        let sid = sql"SELECT id FROM siem_destinations WHERE name = 'demo-file'".scalar<i64>()?
+        let put = siem_put("tok-demo-root", sid, "{\"kind\":\"syslog\",\"url\":\"192.0.2.10\"}")
+        assert put.status == 400
+        assert (put.body_text()?).contains("enter the syslog server as host:port")
+        let ok_addr = siem_put("tok-demo-root", sid, "{\"kind\":\"syslog\",\"url\":\"192.0.2.10:6514\"}")
+        assert ok_addr.status == 400
+        assert (ok_addr.body_text()?).contains("sends the audit entries off this machine")
+        assert sql"SELECT COUNT(*) FROM siem_destinations WHERE name = 'demo-file' AND kind = 'jsonl'".scalar<i64>()? == 1
+    }
+}
