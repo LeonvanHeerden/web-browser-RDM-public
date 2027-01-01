@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 701 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
+| Tests | 709 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
 | Build | `blood check`, `blood lint` (0 warnings; advice lines remain), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -1574,7 +1574,7 @@ A malformed address text is a parse error for the caller, not an input here (Go'
 | 4 | The rule and request routes: `/api/admin/access-rules`, `/api/access/*` (create, list, pending, grants) | the caller reads the approver's team names (`wrm.teams.teams_of_user`; the teams module is ported); the notification channels for approvers, or in-app only first |
 | 5 | The decisions: approve, deny, cancel, revoke, and their step-up and lockdown checks | step-up (ported) and lockdown (ported); slice 4 |
 | 6 | Expiry and session ending: `jitLoop`, `jitExpireDue`, `jitEndGrantSessions`, the early revoke | live sessions and tunnels (not ported) |
-| 7 | Break-glass (the reason, the audit entry, the alert, the notices), the other call sites (tunnels, web open, secrets, BMC, SSH keys, shares, folder routes through `jitGuarded`) | vault, proxies, BMC, notification channels, folder routes |
+| 7 | Break-glass (the reason, the audit entry, the alert, the notices), the other call sites (tunnels, web open, secrets, BMC, SSH keys, shares) | vault, proxies, BMC, notification channels |
 
 - `access_index.blood`: the matching index, as `jitIndex` builds it: the server name of a
   connection (`normalize_hostport`, `ensure_port`, `host_only`, `is_loopback_host`, the jump-host
@@ -1624,7 +1624,8 @@ rule that covers it), with the state before the change, as Go does. A change tha
 The index after the change is the index with the connection replaced: `changed_conn` takes the new address,
 protocol, jump host (the folder's when the input gives none; none when it is negative or SERIAL) and tags, and
 `with_conn` takes a deleted connection out (Go's `delete(ix.conns, id)`). Create is not gated, as in Go.
-`jit_blocks` and `CONN_JIT_NOT_PORTED` are removed: no route uses them any more.
+`jit_blocks` and `CONN_JIT_NOT_PORTED` are removed: no connection route uses them any more. The folder routes use the
+folder guard (`guard_folder_move`, `guard_folder_delete`, see the folder paragraph).
 
 Break-glass is not ported as a path, and that is a change from owner decision (e). In Go the bypass is reached
 only through `jitCheckReq` on the connect paths. A break-glass account is always an administrator
@@ -1662,7 +1663,7 @@ equal in order (`connection.updated` x3, `access.request`, `access.approve`, `ac
     change. Go logs the error of the `access.use` write and goes on; here that write's error is a 503 too.
   - A folder move, a folder route, an import and a share do not reach the guard: this build has none of them.
 
-**Split of the rule routes (after slice 4).** `@derive(http.Api)` refused `WrmApi` once it had 103 methods (main: 89), with "plan wired visit limit"; removing the 14 new methods made the check pass, so the limit is on methods per service. The rule routes moved to `jit_api.blood` (`service JitApi`, its own layer `JitApiLive`), and `WrmApi` mounts it under `/api` (`@http.mount(path: "/api")`, `jit_api`). Paths, methods, checks and audit entries are unchanged; `access_rules_route_test.blood` (21 references to the rule paths) passes. Folder routes keep their refusal (`FOLDER_JIT_NOT_PORTED`), with the same condition as before: a non-administrator while `jit_enabled` is on, because `jit_blocks` was removed with the connection refusal in slice 4.
+**Split of the rule routes (after slice 4).** `@derive(http.Api)` refused `WrmApi` once it had 103 methods (main: 89), with "plan wired visit limit"; removing the 14 new methods made the check pass, so the limit is on methods per service. The rule routes moved to `jit_api.blood` (`service JitApi`, its own layer `JitApiLive`), and `WrmApi` mounts it under `/api` (`@http.mount(path: "/api")`, `jit_api`). Paths, methods, checks and audit entries are unchanged; `access_rules_route_test.blood` (21 references to the rule paths) passes. (The folder refusal that this paragraph describes was replaced by the folder guard; see the folder routes.)
 
 **Still open after slice 4.**
 
@@ -1740,11 +1741,11 @@ as of 2026-12-30.
   refusal, the audit entries and the subtree rule on delete). A Go comparison (below) ran the same
   scenario against both binaries on the same seeded database.
   Not ported, each refused (a 403 or 400 with a text that says so) or a documented no-op:
-  - **Just-in-time (`jitGuarded`, jit_scope.go:759).** A non-administrator's update, reorder or
-    delete is refused 403 `CONN_JIT_NOT_PORTED` while `jit_enabled` is on. Go's guard decides by the
-    just-in-time rules, which this build does not read, so this refusal is stricter than Go: in the
-    comparison, with no just-in-time rules, Go let the same three changes through. The create is not
-    guarded in Go and is not refused here.
+  - **Just-in-time (`jitGuarded`, jit_scope.go:759): ported.** The update, the reorder and the delete run
+    `guard_folder_move` and `guard_folder_delete` (access_gate.blood) before they write, as Go does: a change that
+    takes a connection a rule covers out of the rule's folder, or deletes it, needs a grant, else 403 with the
+    rule's text. With no rule, or with `jit_enabled` off, or for an administrator, nothing is checked. The create is
+    not guarded in Go and is not refused here. Tests: `folder_jit_test.blood` (4 tests).
   - **The password step-up (`movedPasswords`, `confirmSavedSecretMove`, secret_moves.go).** A change
     of a folder's default jump host or proxy is refused 403 `FOLDER_MOVE_NOT_PORTED` when an
     inheriting connection is reached through a jump host by a connection with a saved password, a

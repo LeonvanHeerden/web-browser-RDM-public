@@ -598,3 +598,30 @@ priv fn is_dotted_quad(h: str) -> bool {
     }
     true
 }
+
+// The index after a folder moves under another parent (jitGuardChange with moveFolder): the folder's parent
+// is replaced, the connections stay where they are. parent 0 is the top level.
+pub fn with_folder_parent(ix: Index, id: i64, parent: i64) -> Index {
+    let folders = Vec.new<wrm.access_policy.FolderNode>()
+    for f in ix.folders.clone() {
+        if f.id == id {
+            folders.push(wrm.access_policy.FolderNode { id: f.id, owner: f.owner, parent: parent })
+        } else {
+            folders.push(f)
+        }
+    }
+    Index { rules: ix.rules.clone(), conns: ix.conns.clone(), folders: folders, host_keys: ix.host_keys.clone(), bmc_any: ix.bmc_any }
+}
+
+// The index after a folder and its subfolders are deleted (jitGuardChange with the connections of the folder
+// removed, inFolder): a connection in the folder or below it is gone from the index.
+pub fn without_folder_conns(ix: Index, id: i64) -> Index {
+    let conns = Vec.new<IdxConn>()
+    let folders = ix.folders.clone()
+    for c in ix.conns.clone() {
+        if !wrm.access_policy.in_folder(folders, meta_of(c.clone()), id) {
+            conns.push(c.clone())
+        }
+    }
+    Index { rules: ix.rules.clone(), conns: conns, folders: ix.folders.clone(), host_keys: ix.host_keys.clone(), bmc_any: ix.bmc_any }
+}

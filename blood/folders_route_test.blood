@@ -176,22 +176,6 @@ test "folders: a route change that would move a saved password is refused, and n
     }
 }
 
-test "folders: with just-in-time access on, a non-administrator cannot change a folder" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
-        fl_accounts()?
-        assert fl_folder("demo-a", 0).status == 201
-        sql"INSERT INTO app_settings (key, value) VALUES ('jit_enabled', '1')".exec()?
-        let put = fl_put("tok-demo-user", "/api/folders/1", "{\"name\":\"demo-a2\"}")
-        assert put.status == 403
-        assert (put.body_text()?).contains("Just-in-time access is on")
-        let order = fl_post("tok-demo-user", "/api/folders/reorder", "{\"id\":1}")
-        assert order.status == 403
-        let del = fl_del("tok-demo-user", "/api/folders/1")
-        assert del.status == 403
-        assert sql"SELECT COUNT(*) FROM folders WHERE id = 1 AND name = 'demo-a'".scalar<i64>()? == 1
-    }
-}
-
 // ─── Reorder ─────────────────────────────────────────
 
 test "folders: a reorder moves a folder before or after a sibling, and refuses a bad order, a foreign anchor and a missing folder" {
