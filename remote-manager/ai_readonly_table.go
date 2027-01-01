@@ -46,6 +46,36 @@ func roFirstOf(allowEmpty bool, list string) func(*roState, *roCall) string {
 	}
 }
 
+// roUnitEnv: systemctl show and show-environment print variables, which the rest of the line must
+// not take apart: systemctl show-environment | cut -d= -f2.
+func roUnitEnv(then func(*roState, *roCall) string) func(*roState, *roCall) string {
+	return func(st *roState, c *roCall) string {
+		props := strings.ToLower(strings.Join(c.vals("-p", "--property", "-P"), ","))
+		shows := c.pos(0) == "show-environment" || c.pos(0) == "show" && (props == "" || strings.Contains(props, "env"))
+		if shows && !st.namesStay() {
+			return "variables may hold secrets, and WRM cannot recognise them without their names"
+		}
+		if shows && c.has("-P") {
+			return "the value is shown without its name"
+		}
+		return then(st, c)
+	}
+}
+
+// jqPath reports whether the output goes only through jq with a plain path (jq '.[0].State'),
+// which leaves the text of a value whole.
+func (st *roState) jqPath() bool {
+	if len(st.sinks) != 1 || len(st.sinks[0].Words) == 0 || st.sinks[0].Words[0] != "jq" {
+		return false
+	}
+	for _, w := range st.sinks[0].Words[1:] {
+		if !oneOf(w, "-r", "-c", "-C", "-M", "-S") && !reJQPath.MatchString(w) {
+			return false
+		}
+	}
+	return true
+}
+
 // roNeeds asks for at least one of the options.
 func roNeeds(why string, options ...string) func(*roState, *roCall) string {
 	return func(_ *roState, c *roCall) string {
@@ -340,7 +370,7 @@ func init() {
 	add("networkctl", noPager+" -s --stats", roWords, roFirstOf(true, "list status lldp label"))
 	add("resolvectl", noPager+" -46 -c: -i: --interface= --class= --cname= --search= --protocol= --cache=", roWords, roLookup(1, false, roFirstOf(true, "status query statistics show-cache show-server-state")))
 	add("systemctl", noPager+" -r -P: --failed --user --system --global --plain --reverse --after --before --with-dependencies --recursive --show-types --show-transaction --state= --timestamp= --no-ask-password --no-warn", roWords,
-		roFirstOf(true, "status show cat list-units list-unit-files list-timers list-sockets list-dependencies list-jobs list-machines list-automounts list-paths is-active is-enabled is-failed is-system-running get-default show-environment help"))
+		roUnitEnv(roFirstOf(true, "status show cat list-units list-unit-files list-timers list-sockets list-dependencies list-jobs list-machines list-automounts list-paths is-active is-enabled is-failed is-system-running get-default show-environment help")))
 	add("systemd-analyze", "--no-pager --user --system --global --order --require --fuzz= --iterations= --base-time= --json= --man=? --threshold= --offline=? --quiet -q", roWords,
 		roFirstOf(true, "time blame critical-chain security calendar timespan timestamp verify unit-paths"))
 	add("journalctl", "-aelmqrxkN -n~ -b~ -c: -D: -F: -g: -o: -p: -S: -t: -T: -u: -U: --unit= --user-unit= --user --system --lines=? --boot=? --list-boots --since= --until= --priority= --facility= --identifier= --exclude-identifier= "+
@@ -543,11 +573,16 @@ func init() {
 var (
 	reNftWord     = regexp.MustCompile(`^[A-Za-z0-9_.@-]+$`)
 	reAwkIndirect = regexp.MustCompile(`@\s*([A-Za-z_][A-Za-z0-9_:]*\s*\(|include\b|load\b|namespace\b)`)
-	reCutsText    = regexp.MustCompile(`\b(slice|split|truncate|printf)\b`)
-	reJQModule    = regexp.MustCompile(`\b(import|include)\b`)
+	// the whole object, its configuration or the variables: {{json .}}, {{.Config}}, .Config.Env
+	reShowsEnv = regexp.MustCompile(`(?i)env|\.Config\b[^.]|[\s{(]\.[\s})]`)
+	// jsonpath {..env[*].*} and {{range $k, $v := .}} print values without names
+	reAllFields = regexp.MustCompile(`(?i)\benv\b|\.\*|:=|\[\*\]\[\*\]`)
+	reJQPath    = regexp.MustCompile(`^(\.\[\d*\]|\.)?(\.?[A-Za-z]\w*(\[\d*\])?)?(\.[A-Za-z]\w*(\[\d*\])?)*$`)
+	reCutsText  = regexp.MustCompile(`\b(slice|split|truncate|printf|js|html|urlquery)\b`)
+	reJQModule  = regexp.MustCompile(`\b(import|include)\b`)
 	// the variables, not a key called env: .spec.containers[].env
 	reJQEnv  = regexp.MustCompile(`\$\s*ENV\b|(^|[^.\w"$])env\b`)
-	reYQFile = regexp.MustCompile(`^[\w./~-]+\.(ya?ml|json|toml|xml|properties)$`)
+	reYQFile = regexp.MustCompile(`^(\.{0,2}/|~/)?[\w-][\w.-]*(/[\w.-]+)*\.(ya?ml|json|toml|xml|properties)$`)
 	reYQEnv  = regexp.MustCompile(`\b(str)?env\s*\(|\benvsubst\b`)
 	reYQEval = regexp.MustCompile(`\b(eval|system)\s*\(`)
 )
@@ -640,6 +675,9 @@ func roGrep(st *roState, c *roCall) string {
 	if !c.has("-e", "-f", "--regexp", "--file") {
 		if len(files) == 0 {
 			return "a pattern is required"
+		}
+		if files[0].globbed() { // grep .* reads .env
+			return severalWords(files[0])
 		}
 		files = files[1:]
 	}
@@ -754,6 +792,9 @@ func roJQ(st *roState, c *roCall) string {
 	if reJQModule.MatchString(c.pos(0)) {
 		return "the program loads another file"
 	}
+	if c.Pos[0].globbed() {
+		return severalWords(c.Pos[0])
+	}
 	if reJQEnv.MatchString(c.pos(0)) {
 		return "env shows a variable without its name, and it may be a secret"
 	}
@@ -761,11 +802,14 @@ func roJQ(st *roState, c *roCall) string {
 }
 
 func roYQ(st *roState, c *roCall) string {
-	for _, p := range c.Pos {
+	for i, p := range c.Pos {
+		if p.globbed() && i == 0 {
+			return severalWords(p)
+		}
 		if strings.Contains(p.Text, "load") || reJQModule.MatchString(p.Text) || reYQEval.MatchString(p.Text) {
 			return "the expression may load another file"
 		}
-		if !reYQFile.MatchString(p.Text) && reJQEnv.MatchString(p.Text) || reYQEnv.MatchString(p.Text) {
+		if !(i > 0 && reYQFile.MatchString(p.Text)) && reJQEnv.MatchString(p.Text) || reYQEnv.MatchString(p.Text) {
 			return "env shows a variable without its name, and it may be a secret"
 		}
 	}
@@ -872,8 +916,8 @@ func roPs(_ *roState, c *roCall) string {
 }
 
 // psReadsBSD reports whether ps may read the line in the BSD way and show the environment. It does
-// that when the words make no sense in the other way: with a letter only BSD has (-x, -S, -v, -X)
-// or a tree of processes together with threads (-eHm). "ps -ax -ue" is then "ps ax ue".
+// that when the words make no sense in the other way: with a letter only BSD has (-x, -S, -v, -X, -k),
+// a tree of processes together with threads (-eHm) or two formats (-ef -o args). "ps -ax -ue" is then "ps ax ue".
 func psReadsBSD(c *roCall) bool {
 	// the letters of a word before one that takes the rest of it as its value
 	letters := func(w string) string {
@@ -882,7 +926,7 @@ func psReadsBSD(c *roCall) bool {
 		}
 		return w
 	}
-	x, e, h, m := false, false, c.has("--forest"), false
+	x, e, h, m := c.has("-k"), false, c.has("--forest"), false
 	for _, a := range c.Args {
 		if w := a.Text; len(w) > 1 && w[0] == '-' && w[1] != '-' {
 			x = x || strings.ContainsAny(letters(w[1:]), "xXSvr")
@@ -894,7 +938,9 @@ func psReadsBSD(c *roCall) bool {
 	for _, v := range c.vals("-u", "-g", "-G", "-s", "-C") {
 		e = e || strings.Trim(v, "aAcCfghHjlLmnrsSTuvwxXZe") == "" && strings.Contains(v, "e")
 	}
-	return e && (x || h && m)
+	// own columns beside a ready-made format (ps -ef -o args) are no good words either
+	columns := c.has("-o", "-O", "--format", "--context") && c.has("-f", "-F", "-c", "-l", "-j", "-y", "-M", "-Z", "-P")
+	return e && (x || h && m || columns)
 }
 
 // roUnzip: unzip reads its options before the archive. After it come the files to unpack, and
@@ -1004,7 +1050,11 @@ func partedOnlyPrints(pos []roWord) bool {
 
 func roDocker() *roSpec {
 	ls := ro("-aqlsHp -n: -f: --all --quiet --last= --latest --size --filter= --format= --no-trunc --digests --tree --pod --sort= --noheading --ns --no-resolve --human=?", roWords, nil)
-	inspect := ro("+inert -s -v -f: --format= --size --type= --verbose --pretty", roWords, func(_ *roState, c *roCall) string {
+	inspect := ro("+inert -s -v -f: --format= --size --type= --verbose --pretty", roWords, func(st *roState, c *roCall) string {
+		formats := strings.Join(c.vals("-f", "--format"), " ")
+		if (formats == "" || reShowsEnv.MatchString(formats)) && !st.namesStay() && !st.jqPath() {
+			return "the variables of a container may hold secrets, and WRM cannot recognise them without their names"
+		}
 		for _, f := range c.vals("-f", "--format") {
 			if reCutsText.MatchString(f) || strings.Contains(strings.ToLower(f), "env") && strings.Contains(f, "index") {
 				return "the format may show the value of a variable without its name, and it may be a secret"
@@ -1072,7 +1122,7 @@ func roKubectl(_ *roState, c *roCall) string {
 	}
 	for _, o := range c.vals("-o", "--output", "--template") {
 		// jsonpath={..env[*].value} prints values alone; -o json and yaml print the names too
-		if strings.ContainsAny(o, "={") && (strings.Contains(strings.ToLower(o), "value") || reCutsText.MatchString(o) || reSecretName.MatchString(o)) {
+		if strings.ContainsAny(o, "={") && (reAllFields.MatchString(o) || strings.Contains(strings.ToLower(o), "value") || reCutsText.MatchString(o) || reSecretName.MatchString(o)) {
 			return "the output may show a value without its name, and it may be a secret: use -o yaml"
 		}
 	}
