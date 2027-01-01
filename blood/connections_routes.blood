@@ -36,7 +36,6 @@ pub const CONN_SERVER_KEYS: str = "Key files on the WRM server can only be used 
 pub const CONN_SERIAL_DENIED: str = "Serial ports of the WRM server are not allowed for this account (policy serial_ports)"
 pub const CONN_NOTES_LIMIT: str = "notes are limited to 20000 characters"
 pub const CONN_TAG_INVALID: str = "a tag may use only lowercase letters, digits, _ . : and -, begin and end with a letter or a digit, and be at most 64 bytes"
-pub const CONN_LABEL_NOT_PORTED: str = "Visual labels are not ported to this build yet: change them in WRM PRO."
 pub const CONN_BMC_NOT_PORTED: str = "Out-of-band management (BMC) is not ported to this build yet: change it in WRM PRO."
 pub const CONN_OPTIONS_NOT_PORTED: str = "Remote desktop options are not ported to this build yet: change them in WRM PRO."
 pub const CONN_QUICK_NOT_PORTED: str = "Quick connections are not ported to this build yet: save them in WRM PRO."
@@ -89,6 +88,7 @@ pub struct ConnBody {
     clear_password: Option<bool>,
     clear_private_key: Option<bool>,
     temporary: Option<bool>,
+    label: Option<FolderLabelBody>,
 }
 
 // The typed body and the whole object, read from one request. A body that is not an
@@ -484,6 +484,9 @@ pub struct ConnWrite {
     input: wrm.connections.ConnectionInput,
     password: Option<str>,
     private_key: Option<str>,
+    has_label: bool,
+    label_colour: str,
+    label_icon: str,
 }
 
 // Whether a connection of the user's with a saved password or BMC reaches the stored
@@ -525,14 +528,21 @@ priv fn jump_of(rows: Vec<wrm.connections.ConnectionRow>, id: i64) -> i64 {
 // the storage's refusals pass through as ConnectionError.
 priv fn conn_write(req: http.Request, user_id: i64, move body: ConnBody, root: std.json.Value, c: wrm.connections.ConnectionRow, has_cur: bool, stored: Map<str, str>, env: Map<str, str>) -> ConnWrite needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered, sql.Error, wrm.connections.ConnectionError } {
     let tags = tags_field(body.tags)?
-    if value_given(root, "label") {
-        fail http.Answered { answer: json_error(400, CONN_LABEL_NOT_PORTED) }
-    }
     if value_given(root, "bmc") {
         fail http.Answered { answer: json_error(400, CONN_BMC_NOT_PORTED) }
     }
     if text_len(body.notes) > 20000 {
         fail http.Answered { answer: json_error(400, CONN_NOTES_LIMIT) }
+    }
+    // The label as Go's checkNotesAndLabel checks it (validateVisualLabel), before anything is stored.
+    let has_label = body.label.is_some()
+    let label_colour = label_part(body.label.clone(), true)
+    let label_icon = label_part(body.label.clone(), false)
+    if has_label {
+        match wrm.visual_labels.problem(label_colour.clone(), label_icon.clone()) {
+            .Some(m) => fail http.Answered { answer: json_error(400, m) },
+            .None => {},
+        }
     }
     let clear_pw = body.clear_password ?? false
     let clear_pk = body.clear_private_key ?? false
@@ -601,6 +611,9 @@ priv fn conn_write(req: http.Request, user_id: i64, move body: ConnBody, root: s
         input: norm,
         password: pw,
         private_key: pk,
+        has_label: has_label,
+        label_colour: label_colour,
+        label_icon: label_icon,
     }
 }
 
@@ -676,8 +689,13 @@ priv fn tunnel_count(id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
 // just-in-time fields. jump_id and proxy_id show the stored choice (a number above
 // zero), and the choices as stored are shown as jump_choice and proxy_choice.
 // with_notes is for get (the notes are sent only there, as Go does).
-priv fn conn_view(row: wrm.connections.ConnectionRow, route: str, notes: str, with_notes: bool, tunnels: i64) -> std.json.Value {
+priv fn conn_view(row: wrm.connections.ConnectionRow, route: str, notes: str, with_notes: bool, tunnels: i64, move label: Option<wrm.visual_labels.LabelRow>) -> std.json.Value {
     let o = std.json.object()
+    // Go's connView puts the label first, and leaves it out when there is none (omitempty).
+    match label {
+        .Some(l) => o.push("label", label_value(l)),
+        .None => {},
+    }
     o.push("id", std.json.Value.from_i64(row.id))
     o.push("name", str_value(row.name))
     o.push("protocol", str_value(row.protocol))
@@ -742,7 +760,8 @@ priv fn conn_view(row: wrm.connections.ConnectionRow, route: str, notes: str, wi
 priv fn view_of(user_id: i64, row: wrm.connections.ConnectionRow, notes: str, with_notes: bool) -> std.json.Value needs { sql.Db } fails { sql.Error, wrm.connections.ConnectionError } {
     let route = route_of(user_id, num_of(row.jump_conn_id))?
     let tunnels = tunnel_count(row.id)?
-    conn_view(row, route, notes, with_notes, tunnels)
+    let label = wrm.visual_labels.connection_label(row.id)?
+    conn_view(row, route, notes, with_notes, tunnels, label)
 }
 
 // ─── Audit details (auditLogRef's map, marshalled with its keys sorted) ───
@@ -786,7 +805,7 @@ priv fn deleted_details(row: wrm.connections.ConnectionRow) -> str {
 // The fields an update changed, from the stored values before and after (their order is
 // fixed; Go's is map order). The secrets are compared as plain text, which is what Go
 // compares too.
-priv fn changed_fields(was: wrm.connections.ConnectionRow, now: wrm.connections.ConnectionRow, was_s: wrm.connections.ConnectionSecrets, now_s: wrm.connections.ConnectionSecrets, was_notes: str, now_notes: str) -> Vec<str> {
+priv fn changed_fields(was: wrm.connections.ConnectionRow, now: wrm.connections.ConnectionRow, was_s: wrm.connections.ConnectionSecrets, now_s: wrm.connections.ConnectionSecrets, was_notes: str, now_notes: str, label_changed: bool) -> Vec<str> {
     let f: Vec<str> = Vec.new<str>()
     if was_s.password != now_s.password {
         f.push("password")
@@ -835,6 +854,9 @@ priv fn changed_fields(was: wrm.connections.ConnectionRow, now: wrm.connections.
     }
     if was.monitor != now.monitor {
         f.push("monitor")
+    }
+    if label_changed {
+        f.push("label")
     }
     if was_notes != now_notes {
         f.push("notes")
@@ -948,14 +970,21 @@ pub fn connections_create_route(req: http.Request) -> http.Response needs { sql.
         let key = data_key_of(env)?
         let pw = text_of(w.password)
         let pk = text_of(w.private_key)
+        let has_label = w.has_label
+        let label_colour = w.label_colour.clone()
+        let label_icon = w.label_icon.clone()
         let id = wrm.connections.create(user, w.input, pw, pk, key.view_of())?
+        if has_label {
+            wrm.visual_labels.save_connection(user, id, label_colour, label_icon)?
+        }
         let row = wrm.connections.get(user, id)?
         let route = route_of(user, num_of(row.jump_conn_id))?
         let tunnels = tunnel_count(id)?
+        let label = wrm.visual_labels.connection_label(id)?
         let ip = ip_of(req, stored, env)
         let username = username_of(user)
         audit_write_ref(stored, env, ip, username, user, "connection.created", row.name, created_details(row, route), id)
-        http.Response.json(201, conn_view(row, route, "", false, tunnels))
+        http.Response.json(201, conn_view(row, route, "", false, tunnels, label))
     } catch {
         http.Answered { answer: a } => fail http.Answered { answer: a },
         wrm.connections.ConnectionError.NameRequired => fail http.Answered { answer: json_error(400, CONN_NAME_REQUIRED) },
@@ -1002,13 +1031,29 @@ pub fn connections_update_route(id: str, req: http.Request) -> http.Response nee
         let key = data_key_of(env)?
         let was_secrets = wrm.connections.secrets_of(user, cid, key.view_of())?
         let was_notes = wrm.connections.read_notes(user, cid)?
+        let was_label = wrm.visual_labels.connection_label(cid)?
+        let was_colour = match was_label.clone() {
+            .Some(l) => l.color,
+            .None => "",
+        }
+        let was_icon = match was_label {
+            .Some(l) => l.icon,
+            .None => "",
+        }
         let pw = w.password
         let pk = w.private_key
+        let has_label = w.has_label
+        let label_colour = w.label_colour.clone()
+        let label_icon = w.label_icon.clone()
         wrm.connections.update(user, cid, w.input, pw, pk, key.view_of())?
+        if has_label {
+            wrm.visual_labels.save_connection(user, cid, label_colour.clone(), label_icon.clone())?
+        }
+        let label_changed = has_label && (was_colour != label_colour || was_icon != label_icon)
         let now = wrm.connections.get(user, cid)?
         let now_secrets = wrm.connections.secrets_of(user, cid, key.view_of())?
         let now_notes = wrm.connections.read_notes(user, cid)?
-        let changed = changed_fields(was, now, was_secrets, now_secrets, was_notes, now_notes)
+        let changed = changed_fields(was, now, was_secrets, now_secrets, was_notes, now_notes, label_changed)
         if changed.len() > 0 {
             let ip = ip_of(req, stored, env)
             let username = username_of(user)

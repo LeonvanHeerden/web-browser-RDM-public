@@ -3,8 +3,8 @@ namespace wrm.visual_labels
 // Blood port of the visual labels (remote-manager/visual_labels.go and the table that
 // initVisualLabels creates in main.go): one colour and one icon per folder, kind 'folder'.
 // The rules are validateVisualLabel's: the colour is empty or #RRGGBB, the icon is empty or
-// one of the icon names. Only the folder kind is read and written here. A connection's label
-// stays refused by the connections API (CONN_LABEL_NOT_PORTED), so no connection row is read.
+// one of the icon names. Two kinds: 'folder' (the folders API) and 'connection' (the connections API,
+// its create and update, and the views of a connection).
 //
 // Additive: CREATE TABLE IF NOT EXISTS, the statement Go's ensureTable runs.
 
@@ -60,6 +60,25 @@ priv fn hex_color(c: str) -> bool {
 // visualLabelsFor("folder"): every folder label row, read whole as Go reads the table.
 pub fn folder_labels() -> Vec<LabelRow> needs { sql.Db } fails { sql.Error } {
     sql"SELECT ref_id AS ref_id, COALESCE(color, '') AS color, COALESCE(icon, '') AS icon FROM visual_labels WHERE kind = 'folder'".query_as<LabelRow>()?
+}
+
+// loadVisualLabel("connection", id): the connection's row, or None when it has none.
+pub fn connection_label(id: i64) -> Option<LabelRow> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT ref_id AS ref_id, COALESCE(color, '') AS color, COALESCE(icon, '') AS icon FROM visual_labels WHERE kind = 'connection' AND ref_id = $id".query_as<LabelRow>()?
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(rows[0].clone())
+}
+
+// visualLabelsFor("connection"): every connection label row, for the list.
+pub fn connection_labels() -> Vec<LabelRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT ref_id AS ref_id, COALESCE(color, '') AS color, COALESCE(icon, '') AS icon FROM visual_labels WHERE kind = 'connection'".query_as<LabelRow>()?
+}
+
+// saveVisualLabel for a connection: a new row, or the colour, the icon and the owner of the row that is there.
+pub fn save_connection(user_id: i64, conn_id: i64, color: str, icon: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO visual_labels (kind, ref_id, user_id, color, icon) VALUES ('connection', $conn_id, $user_id, $color, $icon) ON CONFLICT(kind, ref_id) DO UPDATE SET color = excluded.color, icon = excluded.icon, user_id = excluded.user_id".exec()?
 }
 
 // saveVisualLabel for a folder: a new row, or the colour, the icon and the owner of the row that is there.
