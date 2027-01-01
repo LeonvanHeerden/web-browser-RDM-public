@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -108,6 +109,35 @@ func TestV14636NotReadOnly(t *testing.T) {
 		`kubectl get pods -o jsonpath='{..env[*].value}'`,
 		`kubectl get cm app -o jsonpath='{.data.DB_PASSWORD}'`,
 		`flatpak --arch uninstall list --all`,
+		`date 010112002030>/dev/null`,
+		`sudo -n date 010112002030</dev/null`,
+		`uniq a 12>/dev/null`,
+		`cat /etc/shado[w"]"]`,
+		`cat /etc/shado[w\]]`,
+		`cat ~/.ss[h"]"]/id_rs[a"]"]`,
+		`grep .*`,
+		`grep -e .*`,
+		`grep -v .[a-z]*`,
+		`cut -d .* -f1-`,
+		`jq -R .*`,
+		`jq --arg a .* . f`,
+		`yq .*`,
+		`ps -ef -o args -p 1`,
+		`ps -ef -O pid`,
+		`ps -e -o args -c`,
+		`ps -ef --context`,
+		`ps -e -k pid`,
+		`kubectl get pods -o jsonpath='{..env[*].*}'`,
+		`kubectl get pods -o go-template='{{range .items}}{{range $k,$v := .}}{{$v}}{{end}}{{end}}'`,
+		`docker inspect -f '{{range .Config.Env}}{{js .}}{{end}}' web`,
+		`docker inspect web | grep -o '=.*'`,
+		`docker inspect -f '{{json .Config.Env}}' web | cut -d= -f2`,
+		`docker inspect web | jq -r '.[0].Config.Env[]|split("=")[1]'`,
+		`systemctl show-environment | cut -d= -f2`,
+		`systemctl show -p Environment --value x | cut -d= -f2`,
+		`yq null//env.DB_PASSWORD//.json f.yml`,
+		`yq env.DB.json f.yml`,
+		`uniq a \`,
 	} {
 		v14636Decides(t, c, false)
 	}
@@ -132,6 +162,23 @@ func TestV14636StillReadOnly(t *testing.T) {
 		`find /var/log -name '*.log' -mtime -1`,
 		`ls -la /srv/*.conf`,
 		`head -n 5 /var/log/app/*.log`,
+		`uptime 2>/dev/null`,
+		`df -h 2>&1`,
+		`docker inspect web`,
+		`docker inspect web | grep -i status`,
+		`docker inspect web | jq '.[0].State'`,
+		`docker inspect web | jq -r '.[].NetworkSettings.Networks'`,
+		`docker inspect -f '{{.Config.Image}}' web | sort | uniq -c`,
+		`docker inspect -f '{{.Name}} {{.HostConfig.RestartPolicy.Name}}' web | awk '{print $1}'`,
+		`systemctl show nginx -p ActiveState --value | tr a-z A-Z`,
+		`systemctl show nginx`,
+		`systemctl status nginx | head -20`,
+		`systemctl list-units --failed | awk '{print $2}'`,
+		`[ -f /srv/a.conf ]`,
+		`grep "[0-9]" /srv/a.conf`,
+		`ls /srv/[a-c]*`,
+		`ps -ef --sort=-pcpu`,
+		`ps -eo pid,args --sort=-rss`,
 		`docker ps --filter 'name=web*'`,
 		`docker inspect -f '{{.State.Status}}' web`,
 		`docker inspect -f '{{json .Config.Env}}' web`,
@@ -234,6 +281,58 @@ func TestV14636ProfileNoDelete(t *testing.T) {
 	} {
 		if got := aiCommandDeletes(c); got != want {
 			t.Errorf("%s: deletes %v, want %v", c, got, want)
+		}
+	}
+}
+
+// A command on the allow list does not run what another folder holds.
+func TestV14636AllowListAndFolders(t *testing.T) {
+	allow := []string{"./deploy.sh", "make build", "systemctl restart nginx", "make test", "cd /srv/app && make test", "/srv/app/run.sh *", "docker *", "./tool.sh *"}
+	guardDecides(t, allow, aiApprove, `
+cd /tmp/x && ./deploy.sh
+cd /tmp/x && make build
+cd /tmp/x; sudo -n make build
+cd /tmp && cd x && make build
+cd /tmp/x && make test
+cd /tmp/x && ./tool.sh a`)
+	guardDecides(t, allow, aiAllow, `
+./deploy.sh
+make build
+cd /srv/app && make test
+cd /tmp/x && systemctl restart nginx
+cd /tmp/x && /srv/app/run.sh now
+cd /srv/app && docker compose up -d
+uptime && make build`)
+	guardDecides(t, []string{"*"}, aiAllow, `
+cd /srv/app && make build
+cd /srv/app && ./deploy.sh`)
+	guardDecides(t, []string{"*"}, aiDeny, "systemctl\x00 restart nginx")
+}
+
+// Secrets whose name and value stand apart.
+func TestV14636RedactPairs(t *testing.T) {
+	const secret = "Zx9!hunter two"
+	for _, s := range []string{
+		"env:\n  - name: DB_PASSWORD\n    value: " + secret + "\n",
+		"- name: 'DB_PASSWORD'\n  value: '" + secret + "'\n",
+		`{"name":"DB_PASSWORD","value":"` + secret + `"}`,
+		"{\n  \"name\": \"API_TOKEN\",\n  \"value\": \"" + secret + "\"\n}",
+		"Name  : DB_PASSWORD\r\nValue : " + secret + "\r\n",
+		"\"Name\",\"Value\"\r\n\"DB_PASSWORD\",\"" + secret + "\"\r\n",
+		"\nName                           Value\n----                           -----\nPATH                           C:\\x\nDB_PASSWORD                    " + secret + "\n",
+	} {
+		if out, n := redactSecrets(s); n == 0 || strings.Contains(out, "hunter") {
+			t.Errorf("not hidden: %q", out)
+		}
+	}
+	for _, s := range []string{
+		"password  required  pam_unix.so sha512\n",
+		"- name: LOG_LEVEL\n  value: debug\n",
+		"- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef:\n",
+		"Name   Value\n----   -----\nPATH   C:\\x\n",
+	} {
+		if out, n := redactSecrets(s); n != 0 {
+			t.Errorf("changed without need: %q", out)
 		}
 	}
 }

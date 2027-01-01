@@ -115,6 +115,36 @@ func shCommand(script string) string {
 	return b.String()
 }
 
+// shQuoteInBracket finds a quoted character in an unquoted bracket: shado[w"]"] is shadow or
+// shado], and without its quotes the word reads differently.
+func shQuoteInBracket(raw []rune) bool {
+	quote, open := rune(0), false
+	for i := 0; i < len(raw); i++ {
+		switch c := raw[i]; {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else if c == '\\' && quote == '"' {
+				i++
+			}
+		case c == '\\' || c == '\'' || c == '"':
+			if open {
+				return true
+			}
+			if c == '\\' {
+				i++
+			} else {
+				quote = c
+			}
+		case c == '[':
+			open = true
+		case c == ']':
+			open = false
+		}
+	}
+	return false
+}
+
 const shErrJoined = "a backslash at the end of a line joins two halves of a word: write it on one line"
 
 // shJoinsWord reports whether the line continuation at i (a backslash and a newline) has a word
@@ -174,6 +204,9 @@ func shParse(cmd string) shParsed {
 			pendingRedir = ""
 			return
 		}
+		if shQuoteInBracket(rs[start:pos]) {
+			p.Err = "a quote inside […] hides which files match"
+		}
 		seg.Words = append(seg.Words, w)
 		seg.Raw = append(seg.Raw, string(rs[start:pos]))
 		seg.Wild = append(seg.Wild, isWild)
@@ -195,6 +228,9 @@ func shParse(cmd string) shParsed {
 	startRedir := func(op string) {
 		// a word made only of digits right before > or < is the descriptor ("2>")
 		if inWord && !quotedWord && isAllDigits(word.String()) {
+			if word.Len() > 1 { // for dash the 12 in "uniq a 12>x" is a word of its own
+				p.Err = "a descriptor with more than one digit"
+			}
 			op = word.String() + op
 			word.Reset()
 			inWord = false
@@ -234,6 +270,9 @@ func shParse(cmd string) shParsed {
 		}
 		switch {
 		case c == '\\':
+			if i+1 == n { // the shell keeps it: uniq a \ writes a file called \
+				p.Err = "a backslash at the end"
+			}
 			if i+1 < n {
 				if rs[i+1] == '\n' { // line continuation
 					if shJoinsWord(rs, i) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -762,7 +763,11 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 	for i := range segs {
 		segs[i] = segs[i].command()
 	}
+	moved := false
 	for i, s := range segs {
+		if i > 0 && len(segs[i-1].Words) > 0 && oneOf(segs[i-1].Words[0], "cd", "pushd", "popd") {
+			moved = true
+		}
 		dirs = stack.enter(s)
 		for _, r := range s.Redirs {
 			if r.writes() && r.Target != "/dev/null" {
@@ -848,12 +853,31 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 		}
 		if line := strings.Join(p.Segs[i].Words, " "); matchAny(auto.Allow, line, false) == "" {
 			return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "\"" + truncateStr(line, 80) + "\" is not in the session's allow list"}
+		} else if moved && !all && shRunsFolder(s.Words, auto.Allow, line) && !oneOf(trimmed, auto.Allow...) {
+			return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "\"" + truncateStr(line, 80) + "\" runs what is in the current folder, and the line changes it: use a full path, such as make -C /srv/app build"}
 		}
 	}
 	if all {
 		return aiDecision{Action: aiAllow, Rule: "auto", Auto: true, Reason: "allowed: the session allows every command (*)"}
 	}
 	return aiDecision{Action: aiAllow, Rule: "auto", Auto: true, Reason: "allowed by the session's allow list"}
+}
+
+// shRunsFolder reports whether a command runs what it finds in the current folder: ./deploy.sh,
+// or a tool whose file there says what to do. "make build" on the allow list means the folder
+// the session starts in, not cd /tmp/x && make build. A pattern such as "docker *" allows every
+// argument, so the folder changes nothing.
+func shRunsFolder(words, allow []string, line string) bool {
+	for _, w := range words {
+		if strings.Contains(w, "/") && !strings.HasPrefix(w, "/") && !strings.HasPrefix(w, "~") && !strings.HasPrefix(w, "-") {
+			return true
+		}
+		if matchAny(allow, line+" --any other", false) == "" && oneOf(path.Base(w), "make", "gmake", "npm", "npx", "yarn", "pnpm", "bun", "deno", "docker", "docker-compose", "podman", "podman-compose", "nerdctl", "cargo", "go", "mvn", "gradle", "ant", "rake",
+			"bundle", "composer", "just", "task", "tox", "poetry", "uv", "pip", "pip3", "pytest", "ansible-playbook", "ansible", "terraform", "tofu", "helm", "kubectl", "vagrant", "git", "python", "python3", "node", "php", "ruby", "perl", "bash", "sh") {
+			return true
+		}
+	}
+	return false
 }
 
 func aiExpandHome(p, home string) string {
