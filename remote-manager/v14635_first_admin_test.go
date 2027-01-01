@@ -1,0 +1,107 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The first-run screen stores the administrator and its choices together. Whatever the database
+// refuses, either nothing is stored and the form can be sent again, or everything is.
+func TestV14635FirstAdminAllOrNothing(t *testing.T) {
+	keepSecuritySettings(t)
+	d := newV1454DB(t)
+	keys := []string{"install_profile", "access_mode", "access_allow_cidrs", "security_level", "require_https", "require_2fa"}
+	fresh := func() string {
+		d.failOn(func(string) bool { return false })
+		for _, q := range []string{`DELETE FROM users`, `DELETE FROM security_deviations`} {
+			if _, err := db.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		settingsStore.Lock()
+		for _, k := range keys {
+			db.Exec(`DELETE FROM app_settings WHERE key=?`, k)
+			delete(settingsStore.values, k)
+		}
+		settingsStore.Unlock()
+		initSetupCode(os.Getenv("DB_PATH"))
+		code, err := os.ReadFile(filepath.Join(filepath.Dir(os.Getenv("DB_PATH")), setupCodeFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(code))
+	}
+	post := func(path, code string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]string{"username": "demo-boss", "password": "First-Admin-Passw0rd-14635", "setup_code": code,
+			"install_profile": "server", "access_mode": "allowlist", "access_allow_cidrs": "192.0.2.0/24", "security_level": "business"})
+		r := httptest.NewRequest("POST", path, strings.NewReader(string(body)))
+		r.RemoteAddr = "192.0.2.20:5000"
+		w := httptest.NewRecorder()
+		if strings.HasSuffix(path, "login") {
+			apiAuthLoginHandler(w, r)
+		} else {
+			apiAuthRegisterHandler(w, r)
+		}
+		return w
+	}
+	complete := func(name string) {
+		t.Helper()
+		if securityLevel() != "business" || accessMode() != accessModeAllowlist || getSetting("access_allow_cidrs") != "192.0.2.0/24" {
+			t.Errorf("%s: level %s, access %s from %q", name, securityLevel(), accessMode(), getSetting("access_allow_cidrs"))
+		}
+		if settingBool("require_https") || !strings.Contains(deviationNote("require_https"), "plain HTTP") {
+			t.Errorf("%s: the administrator is locked out over HTTP", name)
+		}
+	}
+
+	for name, part := range map[string]string{
+		"account":          "INSERT INTO users",
+		"settings":         "INSERT INTO app_settings",
+		"deviation":        "INSERT INTO security_deviations",
+		"one of the later": "INSERT INTO app_settings #3",
+	} {
+		code := fresh()
+		part, third := strings.CutSuffix(part, " #3")
+		n := 0
+		d.failOn(func(q string) bool {
+			if !strings.Contains(q, part) {
+				return false
+			}
+			n++
+			return !third || n == 3
+		})
+		w := post("/api/auth/register", code)
+		d.failOn(func(string) bool { return false })
+		if users, err := accountCount(); w.Code != 503 || users != 0 || err != nil || w.Header().Get("X-WRM-Account-Created") != "" {
+			t.Errorf("%s fails: %d %s, %d accounts (%v)", name, w.Code, w.Body, users, err)
+		}
+		if levelChosen() || getSetting("access_allow_cidrs") != "" {
+			t.Errorf("%s fails: some of the choices count", name)
+		}
+		// The same form again, with the same setup code.
+		if w := post("/api/auth/register", code); w.Code != 200 {
+			t.Errorf("after %s: %d %s", name, w.Code, w.Body)
+		}
+		complete("after " + name)
+	}
+
+	// Only the sign-in fails: the page is told that the account is there, and it works.
+	code := fresh()
+	d.failOn(func(q string) bool { return strings.Contains(q, "INSERT INTO auth_sessions") })
+	w := post("/api/auth/register", code)
+	d.failOn(func(string) bool { return false })
+	if w.Code != 503 || w.Header().Get("X-WRM-Account-Created") != "1" {
+		t.Errorf("sign-in fails: %d %s %v", w.Code, w.Body, w.Header())
+	}
+	complete("sign-in fails")
+	if w := post("/api/auth/login", ""); w.Code != 200 {
+		t.Errorf("sign-in afterwards: %d %s", w.Code, w.Body)
+	}
+	if w := post("/api/auth/register", code); w.Code != 403 {
+		t.Errorf("a second administrator: %d %s", w.Code, w.Body)
+	}
+}

@@ -523,7 +523,7 @@ func finishLoginAs(w http.ResponseWriter, r *http.Request, u *userRow, method st
 	}
 	restricted := restrictionFor(u)
 	if _, err := createAuthSessionToken(w, r, u.ID, restricted, proof); err != nil {
-		jsonError(w, "Server error", 500)
+		databaseDown(w, "store the sign-in", err)
 		return
 	}
 	// Only a completed sign-in clears the failures. A correct password followed by a wrong
@@ -840,58 +840,45 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	insert := `INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) VALUES (?,?,0,?,?)`
+	var id int
 	if first {
-		// The database decides: of several first registrations at once, one becomes administrator.
-		insert = `INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) SELECT ?,?,1,?,? WHERE NOT EXISTS (SELECT 1 FROM users)`
+		id, err = createFirstAdmin(r, payload.Username, hash, now, firstRunChoices{profile: firstProfile, mode: firstMode, cidrs: firstCIDRs, level: payload.SecurityLevel})
+	} else {
+		var res sql.Result
+		if res, err = db.Exec(`INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) VALUES (?,?,0,?,?)`, payload.Username, hash, now, now); err == nil {
+			n, _ := res.LastInsertId()
+			id = int(n)
+		}
 	}
-	res, err := db.Exec(insert, payload.Username, hash, now, now)
-	if err != nil && !strings.Contains(err.Error(), "UNIQUE") {
-		accountsUnreadable(w, err)
+	switch {
+	case errors.Is(err, errFirstAdminExists):
+		jsonError(w, err.Error(), 409)
 		return
-	}
-	if err != nil {
+	case err != nil && strings.Contains(err.Error(), "UNIQUE"):
 		recordLoginResult(ip, false)
 		jsonError(w, "Username already exists", 400)
 		return
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		jsonError(w, "The administrator account was just created. Sign in, or ask the administrator for an account.", 409)
+	case err != nil:
+		accountsUnreadable(w, err)
 		return
 	}
-	id, _ := res.LastInsertId()
-	if first {
-		clearSetupCode()
-	}
-	auditLogAs(r, int(id), payload.Username, "auth.register", "", map[string]bool{"admin": first})
-	if first {
-		if firstProfile != "" {
-			if _, err := setSetting("install_profile", firstProfile); err == nil {
-				auditLogAs(r, int(id), payload.Username, "access.install_profile_set", firstProfile, map[string]string{"profile": firstProfile, "access_mode": firstMode})
-			}
-		}
-		if firstCIDRs != "" {
-			setSetting("access_allow_cidrs", firstCIDRs)
-		}
-		if firstMode != "" {
-			setSetting("access_mode", firstMode)
-		}
-	}
-	if first && payload.SecurityLevel != "" {
-		applyFirstRunLevel(r, int(id), payload.SecurityLevel)
+	if !first {
+		auditLogAs(r, id, payload.Username, "auth.register", "", map[string]bool{"admin": false})
 	}
 	if first && payload.SelfSignedTLS && !tlsConfigured() {
-		if _, _, err := configureSelfSignedHTTPS(r, int(id)); err == nil {
-			removeDeviation(r, int(id), "require_https", "self-signed HTTPS will be on after the restart")
+		if _, _, err := configureSelfSignedHTTPS(r, id); err == nil {
+			removeDeviation(r, id, "require_https", "self-signed HTTPS will be on after the restart")
 			w.Header().Set("X-WRM-Restart-Required", "1")
 		} else {
 			log.Printf("self-signed HTTPS at first run: %v", err)
-			auditLogAs(r, int(id), payload.Username, "system.https_self_signed_failed", "", map[string]string{"error": truncateStr(err.Error(), 200)})
+			auditLogAs(r, id, payload.Username, "system.https_self_signed_failed", "", map[string]string{"error": truncateStr(err.Error(), 200)})
 		}
 	}
+	// From here on the account exists: an error is about the sign-in only, and the page says so.
+	w.Header().Set("X-WRM-Account-Created", "1")
 	u, err := loadUser("id=?", id)
 	if err != nil {
-		jsonError(w, "Server error", 500)
+		databaseDown(w, "sign in to the new account", err)
 		return
 	}
 	finishLogin(w, r, u, "register")
