@@ -49,6 +49,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -718,9 +719,8 @@ func openRecording(ctx context.Context, rel, sha string) (io.ReadCloser, error) 
 		return nil, errRecordingMissing
 	}
 	for try := 0; ; try++ {
-		f, err := os.Open(abs) // #nosec G304 -- recordingAbsPath keeps it inside the recordings directory
-		if err == nil {
-			return f, nil
+		if f, here, err := openLocalRecording(abs, rel, sha); here {
+			return f, err
 		}
 		o, found, err := fileObjectFor(fileKindRecording, rel)
 		if err != nil {
@@ -735,9 +735,74 @@ func openRecording(ctx context.Context, rel, sha string) (io.ReadCloser, error) 
 			return openStoredRecording(ctx, o)
 		}
 		if try > 0 { // the second look finds a file that was just moved back
-			return openRecordingAtNode(ctx, rel)
+			return openRecordingAtNode(ctx, rel, sha)
 		}
 	}
+}
+
+// checkedRecordings remembers which large files on this server had the right checksum, so that
+// watching one again does not read all of it first. A file that changes its size or its time, or
+// is replaced, is checked again.
+var checkedRecordings = struct {
+	sync.Mutex
+	m map[string]os.FileInfo // path + checksum → the file that was checked
+}{m: map[string]os.FileInfo{}}
+
+// openLocalRecording opens a recording on this server after comparing all of it with the checksum
+// that WRM stored when the session ended. Without a checksum there is nothing to compare. here is
+// false when there is no such file that can be opened.
+func openLocalRecording(abs, rel, sha string) (rc io.ReadCloser, here bool, err error) {
+	f, err := os.Open(abs) // #nosec G304 -- recordingAbsPath keeps it inside the recordings directory
+	if err != nil {
+		return nil, false, err
+	}
+	if sha == "" {
+		return f, true, nil
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, true, err
+	}
+	key := abs + "\n" + sha
+	checkedRecordings.Lock()
+	was := checkedRecordings.m[key]
+	checkedRecordings.Unlock()
+	if was != nil && os.SameFile(was, st) && was.Size() == st.Size() && was.ModTime().Equal(st.ModTime()) {
+		return f, true, nil
+	}
+	h, small := sha256.New(), bytes.Buffer{}
+	to := io.Writer(h)
+	if st.Size() <= fileCheckFirst { // sent from memory: exactly what was checked
+		to = io.MultiWriter(h, &small)
+	}
+	if _, err = io.Copy(to, f); err == nil && hex.EncodeToString(h.Sum(nil)) != sha {
+		err = &fileDamagedError{"its checksum is not the one of the recording"}
+		recordingChanged(rel, err)
+	}
+	if err == nil && st.Size() > fileCheckFirst {
+		if _, err = f.Seek(0, io.SeekStart); err == nil {
+			checkedRecordings.Lock()
+			if len(checkedRecordings.m) >= 1000 {
+				clear(checkedRecordings.m)
+			}
+			checkedRecordings.m[key] = st
+			checkedRecordings.Unlock()
+			return f, true, nil
+		}
+	}
+	f.Close()
+	if err != nil {
+		return nil, true, err
+	}
+	return io.NopCloser(&small), true, nil
+}
+
+// recordingChanged records that the file of a recording on this server is not what WRM wrote.
+func recordingChanged(rel string, reason error) {
+	var session int
+	db.QueryRow(`SELECT session_id FROM session_recordings WHERE path=?`, rel).Scan(&session)
+	auditLogRef(nil, 0, "system", "recording.integrity_failed", rel, map[string]interface{}{"reason": reason.Error(), "node": clusterNodeName()}, auditRef{SessionID: session})
 }
 
 // Up to this size the whole recording is checked before the first byte is sent. A larger one is

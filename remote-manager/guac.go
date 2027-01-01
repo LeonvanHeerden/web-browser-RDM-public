@@ -515,7 +515,7 @@ type guacRecorder struct {
 
 func (rf *recFile) guacRecorder(maxBytes int64, watch recWatch) *guacRecorder {
 	g := &guacRecorder{relPath: rf.rel, file: rf.f, sum: sha256.New(), max: maxBytes, limit: maxBytes, start: time.Now(), watch: watch}
-	g.gz, _ = gzip.NewWriterLevel(countWriter{io.MultiWriter(rf.f, g.sum), &g.stored}, gzip.BestSpeed)
+	g.gz, _ = gzip.NewWriterLevel(countWriter{&hashingWriter{w: rf.f, h: g.sum}, &g.stored}, gzip.BestSpeed)
 	return g
 }
 
