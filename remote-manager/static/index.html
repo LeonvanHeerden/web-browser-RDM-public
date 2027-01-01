@@ -22471,7 +22471,9 @@ function handleControlMsg(m) {
 }
 
 function showControlRequest(m) {
-  showActionToast(`🎮 ${t('control_request_msg').replace('{n}', m.name).replace('{t}', m.title || '')}`, [
+  // A guest chooses the name freely: say that it is one.
+  const who = m.guest ? `${m.name.replace(/ \(guest\)$/, '')} (${t('guest')})` : m.name;
+  showActionToast(`🎮 ${t('control_request_msg').replace('{t}', () => m.title || '').replace('{n}', () => who)}`, [
     {label: t('allow'), fn: () => grantControl(m.from, m.sid)},
     {label: t('deny'), fn: () => {}, sec: true},
   ], 20000);

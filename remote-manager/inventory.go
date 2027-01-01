@@ -593,8 +593,8 @@ func netboxBase(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-func netboxClient(insecure bool, base *url.URL) *http.Client {
-	tr := egressHTTPTransport()
+func netboxClient(userID int, insecure bool, base *url.URL) *http.Client {
+	tr := egressHTTPTransportFor(userID)
 	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: insecure} //nolint:gosec // user's choice for self-signed NetBox
 	return &http.Client{Timeout: 30 * time.Second, Transport: tr, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if req.URL.Host != base.Host || req.URL.Scheme != base.Scheme || len(via) > 3 {
@@ -606,7 +606,8 @@ func netboxClient(insecure bool, base *url.URL) *http.Client {
 
 func netboxExtPrefix(base *url.URL) string { return "netbox:" + strings.ToLower(base.Host) + ":" }
 
-// netboxFetch reads devices and virtual machines and turns them into rows.
+// netboxFetch reads devices and virtual machines and turns them into rows. ctx names the user
+// (withEgressUser).
 func netboxFetch(ctx context.Context, q netboxQuery) ([]netboxRow, *url.URL, error) {
 	base, err := netboxBase(q.URL)
 	if err != nil {
@@ -615,7 +616,7 @@ func netboxFetch(ctx context.Context, q netboxQuery) ([]netboxRow, *url.URL, err
 	if strings.TrimSpace(q.Token) == "" {
 		return nil, nil, fmt.Errorf("an API token is required (NetBox → your profile → API tokens; read access is enough)")
 	}
-	cl := netboxClient(q.Insecure, base)
+	cl := netboxClient(egressUser(ctx), q.Insecure, base)
 	params := url.Values{"limit": {"500"}}
 	add := func(key, vals string) {
 		for _, v := range strings.FieldsFunc(vals, func(r rune) bool { return r == ',' || r == ' ' }) {
@@ -945,7 +946,7 @@ func apiInventoryHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if action == "netbox/preview" {
-			rows, _, err := netboxFetch(r.Context(), q)
+			rows, _, err := netboxFetch(withEgressUser(r.Context(), userID), q)
 			if err != nil {
 				jsonError(w, err.Error(), 502)
 				return

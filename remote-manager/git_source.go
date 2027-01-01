@@ -171,7 +171,7 @@ func newGitProvider(s gitSource) (*gitProvider, error) {
 		return &gitProvider{kind: s.Kind, api: api, client: &http.Client{Transport: &gitRelayTransport{Source: s.ID, UserID: s.ViewerID, Generation: meta.Published, API: api}}}, nil
 	}
 	u, _ := url.Parse(api)
-	tr := egressHTTPTransport()
+	tr := egressHTTPTransportFor(s.ViewerID)
 	if u.Scheme == "https" {
 		tr.TLSClientConfig = pinnedTLSConfig("git://", u.Host, Connection{})
 	}

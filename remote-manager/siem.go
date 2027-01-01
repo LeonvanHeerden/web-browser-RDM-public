@@ -510,7 +510,7 @@ func siemClient(d *siemDest, host string) (*http.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	tr := egressHTTPTransport()
+	tr := egressHTTPTransportFor(egressAdmins)
 	tr.TLSClientConfig = tc
 	tr.TLSHandshakeTimeout = 10 * time.Second
 	return &http.Client{Transport: tr, Timeout: siemHTTPTimeout,

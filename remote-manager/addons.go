@@ -254,7 +254,9 @@ func lookUpAddons(list []addonRecord) []addonRecord {
 	for i := range list {
 		if list[i].OwnerID > 0 {
 			list[i].Owner = usernameOf(list[i].OwnerID)
-			list[i].Blocked = addonBlocked(addonRef{Owner: list[i].OwnerID, ID: list[i].ID})
+			if list[i].Blocked = addonBlocked(addonRef{Owner: list[i].OwnerID, ID: list[i].ID}); list[i].Blocked {
+				list[i].Enabled = false // whatever its row says
+			}
 		}
 		addonHTTPStatus(&list[i])
 	}
@@ -307,7 +309,7 @@ func addonPersonalRecords(owner int, enabledOnly bool) []addonRecord {
 func loadPersonalAddonRecords(owner int, enabledOnly bool) ([]addonRecord, error) {
 	q := `SELECT owner_id, id, enabled, manifest, source, checksum, installed_at, installed_by, files, approved, pending FROM addons_personal WHERE (owner_id=? OR ?=0)`
 	if enabledOnly {
-		q += ` AND enabled=1`
+		q += ` AND enabled=1 AND NOT EXISTS (SELECT 1 FROM addon_blocks b WHERE b.addon_owner=addons_personal.owner_id AND b.addon_id=addons_personal.id)`
 	}
 	rows, err := db.Query(q+` ORDER BY owner_id, id`, owner, owner)
 	if err != nil {
@@ -841,17 +843,18 @@ func addonInstallArchiveAs(ctx context.Context, r *http.Request, userID, owner i
 		pending = string(b)
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	// Somebody may have disabled the addon since it was read above: then it stays disabled.
 	if owner > 0 {
 		_, err = db.Exec(`INSERT INTO addons_personal (owner_id, id, version, enabled, manifest, source, checksum, installed_at, installed_by, files, approved, pending, size)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-			ON CONFLICT(owner_id, id) DO UPDATE SET version=excluded.version, enabled=excluded.enabled, manifest=excluded.manifest,
+			ON CONFLICT(owner_id, id) DO UPDATE SET version=excluded.version, enabled=CASE WHEN addons_personal.enabled=0 THEN 0 ELSE excluded.enabled END, manifest=excluded.manifest,
 				source=excluded.source, checksum=excluded.checksum, installed_at=excluded.installed_at, installed_by=excluded.installed_by,
 				files=excluded.files, approved=excluded.approved, pending=excluded.pending, size=excluded.size`,
 			owner, m.ID, m.Version, enabled, string(manifest), source, checksum, now, usernameOf(userID), string(filesJSON), approved, pending, size)
 	} else {
 		_, err = db.Exec(`INSERT INTO addons (id, version, enabled, manifest, source, checksum, installed_at, installed_by, files, approved, pending)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?)
-			ON CONFLICT(id) DO UPDATE SET version=excluded.version, enabled=excluded.enabled, manifest=excluded.manifest,
+			ON CONFLICT(id) DO UPDATE SET version=excluded.version, enabled=CASE WHEN addons.enabled=0 THEN 0 ELSE excluded.enabled END, manifest=excluded.manifest,
 				source=excluded.source, checksum=excluded.checksum, installed_at=excluded.installed_at, installed_by=excluded.installed_by,
 				files=excluded.files, approved=excluded.approved, pending=excluded.pending`,
 			m.ID, m.Version, enabled, string(manifest), source, checksum, now, usernameOf(userID), string(filesJSON), approved, pending)
@@ -862,6 +865,11 @@ func addonInstallArchiveAs(ctx context.Context, r *http.Request, userID, owner i
 	if owner == 0 { // somebody wants a removed one again (addonRemoveRef)
 		if _, err := db.Exec(`DELETE FROM addon_blocks WHERE addon_owner=0 AND addon_id=?`, m.ID); err != nil {
 			logLine("addon %s: %v", m.ID, err)
+		}
+	}
+	if enabled == 1 {
+		if rec, ok := addonGetRef(ref); !ok || !rec.Enabled {
+			enabled = 0
 		}
 	}
 	details := map[string]interface{}{

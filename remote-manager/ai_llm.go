@@ -89,9 +89,31 @@ var aiHTTPClient = func() *http.Client {
 	return &http.Client{Transport: tr, CheckRedirect: guardEgressRedirect}
 }()
 
+// egress: a personal provider is reached for its user, one of the organisation as its
+// administrators set it up.
+func (p aiProvider) egress(ctx context.Context) context.Context {
+	if p.Scope == "user" {
+		return withEgressUser(ctx, p.UserID)
+	}
+	return withEgressUser(ctx, egressAdmins)
+}
+
+// aiDo sends a request that ctx names the user of. Each one has its own connection: an idle one
+// of aiHTTPClient could lead through the tunnel of somebody else.
+func aiDo(req *http.Request) (*http.Response, error) {
+	client := *aiHTTPClient
+	if transport, ok := client.Transport.(*http.Transport); ok {
+		tr := transport.Clone()
+		tr.DisableKeepAlives = true
+		client.Transport = tr
+	}
+	return client.Do(req)
+}
+
 // aiComplete runs one model request with streaming. Error messages never carry the
 // provider's credentials (some APIs echo the key they refused).
 func aiComplete(ctx context.Context, p aiProvider, req aiLLMRequest, onText func(string)) (aiLLMResponse, error) {
+	ctx = p.egress(ctx)
 	res, err := aiCompleteRaw(ctx, p, req, onText)
 	return res, p.clean(err)
 }

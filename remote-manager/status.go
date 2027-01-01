@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -99,7 +100,7 @@ type statusTarget struct {
 	proto string
 	jump  int // check through this jump connection (0 = directly)
 	proxy int // and then through this proxy (0 = none)
-	user  int // owner of the connection (proxy access)
+	user  int // owner of the connection (proxy access, tunnels on this machine)
 }
 
 type monConn struct {
@@ -135,7 +136,14 @@ func statusKey(c monConn, throughJumps bool) (statusTarget, bool) {
 		if px != "" {
 			return statusTarget{key: px + addr, addr: addr, proto: c.proto, proxy: c.proxy, user: c.userID}, true
 		}
-		return statusTarget{key: "tcp|" + addr, addr: addr, proto: c.proto}, true
+		t := statusTarget{key: "tcp|" + addr, addr: addr, proto: c.proto}
+		if _, p, err := net.SplitHostPort(addr); err == nil {
+			// A tunnel of somebody listens on this port: the answer may depend on who asks.
+			if port, err := strconv.Atoi(p); err == nil && tunnelMgr.localListenerOwner(port) != 0 {
+				t.key, t.user = "tcp|u"+strconv.Itoa(c.userID)+"|"+addr, c.userID
+			}
+		}
+		return t, true
 	}
 	if !throughJumps {
 		return statusTarget{}, false
@@ -287,7 +295,7 @@ func (m *statusMonitor) probeAll(targets map[string]statusTarget) map[string]*ho
 		go func() {
 			defer wg.Done()
 			for t := range direct {
-				put(t.key, probeWithRetry(t, statusDialer(t, directDial, false)))
+				put(t.key, probeWithRetry(t, statusDialer(t, statusDirectDial(t), false)))
 			}
 		}()
 	}
@@ -336,6 +344,20 @@ func probeViaJump(jumpID int, list []statusTarget) map[string]*hostStatus {
 }
 
 type dialFunc func(network, addr string) (net.Conn, error)
+
+// statusDirectDial dials from WRM. A port that belongs to the tunnel of another user is not checked.
+func statusDirectDial(t statusTarget) dialFunc {
+	if t.proxy > 0 {
+		return directDial // the proxy is dialled; resolvedProxy.dial checks the address
+	}
+	return func(network, addr string) (net.Conn, error) {
+		conn, err := dialLocalForUser(t.user, network, addr, proxyDialTimeout)
+		if foreign := (foreignTunnelError{}); errors.As(err, &foreign) {
+			return nil, statusUnknown{err.Error()}
+		}
+		return conn, err
+	}
+}
 
 // statusDialer reaches a target through its proxy when it has one.
 func statusDialer(t statusTarget, base dialFunc, behindJump bool) dialFunc {
@@ -507,7 +529,7 @@ func (m *statusMonitor) checkNow(cs []Connection) map[string]hostStatus {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			addr := ensurePort(c.Host, c.Protocol)
-			t := statusTarget{addr: addr, proto: c.Protocol}
+			t := statusTarget{addr: addr, proto: c.Protocol, user: c.UserID}
 			var r *hostStatus
 			if needsRoute(c) {
 				if rt, err := openTargetRoute(c.background()); err != nil {
@@ -518,7 +540,7 @@ func (m *statusMonitor) checkNow(cs []Connection) map[string]hostStatus {
 					rt.Close()
 				}
 			} else {
-				r = probeWithRetry(t, net.Dial)
+				r = probeWithRetry(t, statusDirectDial(t))
 			}
 			r.CheckedAt = time.Now().UTC().Format(time.RFC3339)
 			mu.Lock()
@@ -534,7 +556,8 @@ func (m *statusMonitor) checkNow(cs []Connection) map[string]hostStatus {
 		if !ok || needsRoute(c) {
 			continue
 		}
-		key := "tcp|" + ensurePort(c.Host, c.Protocol)
+		st, _ := statusKey(monConn{id: c.ID, userID: c.UserID, proto: c.Protocol, host: c.Host}, false)
+		key := st.key
 		if old := m.hosts[key]; old != nil {
 			if old.State == r.State {
 				r.Since = old.Since
