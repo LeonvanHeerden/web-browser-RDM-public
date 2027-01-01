@@ -233,7 +233,10 @@ pub fn guard_change(req: http.Request, user: i64, id: i64, next: Option<wrm.acce
         fail refusal(503, wrm.access_index.UNREADABLE_MESSAGE)
     }
     let after_conn: Option<wrm.access_index.IdxConn> = match next {
-        Option.Some(e) => Option.Some(wrm.access_index.changed_conn(was.clone(), e, wrm.access_index.folder_jump(was.user_id, was.folder_id)?)),
+        Option.Some(e) => {
+            let fj = wrm.access_index.folder_jump(was.user_id, e.folder)?
+            Option.Some(wrm.access_index.changed_conn(was.clone(), e, fj))
+        }
         Option.None => Option.None,
     }
     let after = wrm.access_index.with_conn(ix, id, after_conn)

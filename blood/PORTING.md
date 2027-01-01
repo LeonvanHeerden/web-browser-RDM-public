@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 709 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
+| Tests | 713 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
 | Build | `blood check`, `blood lint` (0 warnings; advice lines remain), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -1622,7 +1622,7 @@ the saved-secret step-up, as Go's `setConn` guard does.
 a rule (a rule covered it and does not cover it after, or it gets another server; a gone connection loses every
 rule that covers it), with the state before the change, as Go does. A change that loses nothing is allowed.
 The index after the change is the index with the connection replaced: `changed_conn` takes the new address,
-protocol, jump host (the folder's when the input gives none; none when it is negative or SERIAL) and tags, and
+protocol, host, folder, jump host (the new folder's when the input gives none; none when it is negative or SERIAL) and tags, and
 `with_conn` takes a deleted connection out (Go's `delete(ix.conns, id)`). Create is not gated, as in Go.
 `jit_blocks` and `CONN_JIT_NOT_PORTED` are removed: no connection route uses them any more. The folder routes use the
 folder guard (`guard_folder_move`, `guard_folder_delete`, see the folder paragraph).
@@ -1639,7 +1639,7 @@ nothing changes; an uncovered connection changes freely; a change that keeps the
 lets the change through, is audited once as `access.use`, and ends with its address; an administrator is not
 stopped by a rule on the administrator's own connection, and the guard is off while `jit_enabled` is off;
 a delete needs a grant and a granted delete is audited; a grant counts only from its start to its end, read at
-each check (lazy expiry); `changed_conn` takes the folder's jump, and none for a negative or SERIAL jump.
+each check (lazy expiry); `changed_conn` takes the jump of the new folder, and none for a negative or SERIAL jump. The guard looks that jump up with `folder_jump` of `ConnChange.folder`.
 `connections_route_test.blood`: the just-in-time test asserts that with no rule a change and a delete return
 200 (the old refusal text is gone). Full suite: 649 passed, 0 failed (642 before slice 4). Lint: 0 warnings,
 advice 7 (the origin baseline).
@@ -1755,9 +1755,14 @@ as of 2026-12-30.
     `FOLDER_TUNNEL_NOT_PORTED`: its own-tunnel check reads `connection_tunnels`, which is not read here.
   - **`restartTunnels`, the status monitor poke, `endConnections`** (on a delete): nothing runs in
     this build for them, so they are no-ops.
-  - **A connection's folder change** stays refused (`CONN_FOLDER_NOT_PORTED`, now worded "Changing
-    a connection's folder is not ported"). It needs the connection-side route check with the folder's
-    defaults and the connection move audit, which are not part of the folder operations.
+  - **A connection's folder change: ported.** `conn_write` (connections_routes.blood) takes the folder as Go
+    does: a folder that is not the user's is not taken (`folder_taken`: an update keeps the stored folder, a
+    create has none); no folder sent is none, as Go writes the column. The route is compared with the folder's
+    defaults (`folder_route`, `eff_jump`, `eff_proxy`), as Go's `routeChanged` compares the effective route, and
+    a change that moves the route of a saved password (or a BMC login, or a connection routed through one) is
+    refused 403 `CONN_MOVE_NOT_PORTED`, as the step-up would ask. The just-in-time guard takes the new folder in
+    `ConnChange.folder`. The audit `connection.updated` carries `folder_before` and `folder_id`. Tests:
+    `connection_folder_test.blood` (4 tests). Not yet compared against the Go binary.
   - **Tunnels** are not ported. The proxy API is ported for socks5, socks4 and http (see the proxy API paragraph).
   - **Concurrency.** Go serialises the folder tree writes with `folderHierarchyMu` (create, reorder,
     sort and delete). Blood's serve starts no thread or spawn (serve.blood, main.blood), so no second

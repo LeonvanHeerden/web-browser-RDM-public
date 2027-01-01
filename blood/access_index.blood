@@ -487,6 +487,7 @@ pub fn needs_of(ix: Index, user: i64, m: IdxConn) -> Vec<Need> fails { Refusal }
 pub struct ConnChange {
     protocol: str,
     host: str,
+    folder: Option<i64>, // the folder the connection is in after the change (None = none)
     jump: Option<i64>, // the jump host the input gives: None = the folder's, a negative value = none (zero_is_default's -1)
     tags: Option<str>, // None = unchanged
 }
@@ -528,7 +529,7 @@ pub fn changed_conn(was: IdxConn, e: ConnChange, folder_jump: i64) -> IdxConn {
         .Some(t) => parse_tags(t),
         .None => was.tags.clone(),
     }
-    IdxConn { id: was.id, name: was.name.clone(), host: e.host.clone(), protocol: e.protocol.clone(), user_id: was.user_id, owner_admin: was.owner_admin, folder_id: was.folder_id, tags: tags, jump_id: jump, unported: was.unported }
+    IdxConn { id: was.id, name: was.name.clone(), host: e.host.clone(), protocol: e.protocol.clone(), user_id: was.user_id, owner_admin: was.owner_admin, folder_id: e.folder, tags: tags, jump_id: jump, unported: was.unported }
 }
 
 // The index with one connection replaced by next, or taken out when next is None (jitIndex.setConn; delete(ix.conns, id)).

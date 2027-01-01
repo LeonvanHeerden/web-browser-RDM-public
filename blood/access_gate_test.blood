@@ -151,14 +151,14 @@ test "a grant counts only while it has started and has not ended, read at each c
 
 test "the changed connection takes the folder's jump host when it gives none, and none when it gives a negative one" {
     let was = wrm.access_index.IdxConn { id: 2, name: "demo-connection", host: "192.0.2.10", protocol: "SSH", user_id: 1, owner_admin: false, folder_id: .None, tags: Vec.new<str>(), jump_id: 0, unported: false }
-    let inherits = wrm.access_index.changed_conn(was, wrm.access_index.ConnChange { protocol: "SSH", host: "192.0.2.11", jump: .None, tags: .None }, 5)
+    let inherits = wrm.access_index.changed_conn(was, wrm.access_index.ConnChange { folder: .None, protocol: "SSH", host: "192.0.2.11", jump: .None, tags: .None }, 5)
     assert inherits.jump_id == 5
     assert inherits.host == "192.0.2.11"
-    let own = wrm.access_index.changed_conn(was, wrm.access_index.ConnChange { protocol: "SSH", host: "192.0.2.11", jump: .Some(-1), tags: .Some("lab,prod") }, 5)
+    let own = wrm.access_index.changed_conn(was, wrm.access_index.ConnChange { folder: .None, protocol: "SSH", host: "192.0.2.11", jump: .Some(-1), tags: .Some("lab,prod") }, 5)
     assert own.jump_id == 0
     assert own.tags.len() == 2
-    let self_folder = wrm.access_index.changed_conn(was, wrm.access_index.ConnChange { protocol: "SSH", host: "192.0.2.10", jump: .None, tags: .None }, 2)
+    let self_folder = wrm.access_index.changed_conn(was, wrm.access_index.ConnChange { folder: .None, protocol: "SSH", host: "192.0.2.10", jump: .None, tags: .None }, 2)
     assert self_folder.jump_id == 0
-    let serial = wrm.access_index.changed_conn(was, wrm.access_index.ConnChange { protocol: "SERIAL", host: "ttyS0", jump: .Some(7), tags: .None }, 5)
+    let serial = wrm.access_index.changed_conn(was, wrm.access_index.ConnChange { folder: .None, protocol: "SERIAL", host: "ttyS0", jump: .Some(7), tags: .None }, 5)
     assert serial.jump_id == 0
 }
