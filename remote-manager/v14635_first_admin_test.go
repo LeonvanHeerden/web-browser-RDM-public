@@ -134,6 +134,17 @@ func TestV14635FirstAdminAllOrNothing(t *testing.T) {
 	}
 	complete("unknown outcome")
 
+	// The first password meets the chosen level, and an unknown level is not passed over.
+	code = fresh()
+	for level, want := range map[string]string{"business": "at least 12", "enterprise": "at least 14", "strict": "security level"} {
+		r := httptest.NewRequest("POST", "/api/auth/register", strings.NewReader(`{"username":"demo-boss","password":"Short-123","setup_code":"`+code+`","security_level":"`+level+`"}`))
+		w := httptest.NewRecorder()
+		apiAuthRegisterHandler(w, r)
+		if n, _ := accountCount(); w.Code != 400 || !strings.Contains(w.Body.String(), want) || n != 0 {
+			t.Errorf("short password with %s: %d %s, %d accounts", level, w.Code, w.Body, n)
+		}
+	}
+
 	// A list the settings refuse is the form's fault, not the database's.
 	fresh()
 	_, err := createFirstAdmin(httptest.NewRequest("POST", "/", nil), "demo-boss", "x", "", firstRunChoices{mode: accessModeAllowlist, cidrs: strings.Repeat("192.0.2.0/24,", 400)})

@@ -744,6 +744,16 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 	// before creating the account so a bad value never leaves a half-done setup.
 	firstProfile, firstMode, firstCIDRs := "", "", ""
 	if first {
+		level, ok := validSecurityLevel(payload.SecurityLevel)
+		if !ok && strings.TrimSpace(payload.SecurityLevel) != "" {
+			jsonError(w, "Choose home, business or enterprise for the security level", 400)
+			return
+		}
+		// The chosen level asks for a longer password, the administrator's own included.
+		if min, _ := strconv.Atoi(levelNeed(level, "password_min_length")); ok && !levelChosen() && !settingLocked("password_min_length") && len([]rune(payload.Password)) < min {
+			jsonError(w, fmt.Sprintf("password must be at least %d characters", min), 400)
+			return
+		}
 		requested := strings.TrimSpace(payload.InstallProfile)
 		if requested != "" || strings.TrimSpace(payload.AccessMode) != "" || strings.TrimSpace(payload.AccessAllowCIDRs) != "" {
 			profile := requested
