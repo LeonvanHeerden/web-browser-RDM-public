@@ -500,8 +500,14 @@ func shareTeamFolders(w http.ResponseWriter, r *http.Request, sa *ShareAccess, r
 	owner := sa.Share.OwnerID
 	switch {
 	case len(rest) == 0 && r.Method == http.MethodPost:
+		folderHierarchyMu.Lock()
+		defer folderHierarchyMu.Unlock()
 		if !shareHasFolder(sa.Share, in.ParentID) {
 			jsonError(w, "Choose a shared folder as the parent", 400)
+			return
+		}
+		if err := validateFolderParent(owner, &Folder{Name: in.Name, ParentID: &in.ParentID}); err != nil {
+			jsonError(w, err.Error(), 400)
 			return
 		}
 		var sort int

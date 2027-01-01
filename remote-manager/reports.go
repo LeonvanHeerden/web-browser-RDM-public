@@ -680,7 +680,7 @@ func reportSharePeople(s ShareLink, users []reportUser, active map[int]bool) ([]
 			}
 		}
 		member := p.role != ""
-		if role := set[u.id]; role != "" {
+		if role := set[u.id]; role != "" && direct[u.id] == "" {
 			p.role = role
 		}
 		switch {
