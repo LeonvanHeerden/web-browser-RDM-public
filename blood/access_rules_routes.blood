@@ -1,0 +1,598 @@
+namespace wrm.serve
+
+// The admin's access rules (jit.go apiAdminAccessRulesHandler, jit_manage.go jitRuleChoices): the list with
+// the connections each rule covers, the choices a rule can name, the preview of a scope, and the writes
+// (create, update, delete) with their audit entries (access.rule_set, access.rule_delete). A write needs the
+// step-up action access.rule. The routes are declared in serve.blood; a method the path does not take is
+// Go's 405, and a path segment that is not a rule id is Go's 400 "Bad ID" (the id is read before the method).
+
+pub const RULE_NOT_FOUND: str = "Rule not found"
+pub const RULE_ID_REQUIRED: str = "Rule id is required"
+pub const METHOD_NOT_ALLOWED: str = "Method not allowed"
+pub const RULE_PREVIEW_SEGMENT: str = "preview"
+pub const RULE_CHOICES_SEGMENT: str = "choices"
+
+// The body of a rule write (accessRuleInput): every field may be absent, and an absent one is zero in Go.
+@derive(std.Json)
+pub struct RuleBody {
+    id: Option<i64>,
+    scope_kind: Option<str>,
+    scope_value: Option<str>,
+    owner_id: Option<i64>,
+    approvers: Option<str>,
+    max_minutes: Option<i64>,
+    default_minutes: Option<i64>,
+    require_reason: Option<bool>,
+    applies_to_owner: Option<bool>,
+}
+
+// The body of a preview POST: the same scope fields as a rule write.
+@derive(std.Json)
+pub struct PreviewBody {
+    scope_kind: Option<str>,
+    scope_value: Option<str>,
+    owner_id: Option<i64>,
+}
+
+// A connection that a rule's scope or owner reaches through its server (jitReach): direct when it is a hop.
+priv struct RuleReach {
+    conn: wrm.access_policy.ConnMeta,
+    direct: bool,
+}
+
+// The rule's scope kind as Go reads it: trimmed and lower case, connection when absent.
+priv fn rule_kind(raw: str) -> str {
+    let k = std.text.lower(std.text.trim(raw))
+    if k == "" {
+        return wrm.access_policy.SCOPE_CONNECTION
+    }
+    k
+}
+
+// The write's input: the id of the path or the body, and the fields as the body gave them.
+priv fn rule_input(b: RuleBody, id: i64) -> wrm.access_policy.RuleInput {
+    wrm.access_policy.RuleInput {
+        id: id,
+        scope_kind: text_or_empty(b.scope_kind),
+        scope_value: text_or_empty(b.scope_value),
+        owner_id: b.owner_id,
+        approvers: text_or_empty(b.approvers),
+        max_minutes: b.max_minutes,
+        default_minutes: b.default_minutes,
+        require_reason: b.require_reason,
+        applies_to_owner: b.applies_to_owner,
+    }
+}
+
+// The existence checks normalizeAccessRuleInput makes: the scope's connection or folder (a positive id only)
+// and the owner (a positive id only, and an enabled user).
+priv fn rule_refs(input: wrm.access_policy.RuleInput) -> wrm.access_policy.RuleRefs needs { sql.Db } fails { sql.Error } {
+    let kind = rule_kind(input.scope_kind)
+    let scope_exists = false
+    if kind == wrm.access_policy.SCOPE_CONNECTION || kind == wrm.access_policy.SCOPE_FOLDER {
+        match wrm.access_policy.go_atoi(std.text.trim(input.scope_value)) {
+            .Some(id) => {
+                if id > 0 {
+                    let n = if kind == wrm.access_policy.SCOPE_CONNECTION {
+                        sql"SELECT COUNT(*) FROM connections WHERE id = $id".scalar<i64>()?
+                    } else {
+                        sql"SELECT COUNT(*) FROM folders WHERE id = $id".scalar<i64>()?
+                    }
+                    scope_exists = n > 0
+                }
+            }
+            .None => {}
+        }
+    }
+    let owner_exists = false
+    match input.owner_id {
+        .Some(o) => {
+            if o > 0 {
+                let n = sql"SELECT COUNT(*) FROM users WHERE id = $o AND disabled = 0".scalar<i64>()?
+                owner_exists = n > 0
+            }
+        }
+        .None => {}
+    }
+    wrm.access_policy.RuleRefs { scope_exists: scope_exists, owner_exists: owner_exists }
+}
+
+// The rule's fields as the audit entry and the write keep them (the same keys for set and delete).
+priv fn rule_details(r: wrm.access_policy.AccessRule) -> str {
+    let p = Vec.new<str>()
+    p.push(kv_i("rule_id", r.id))
+    p.push(kv_s("scope_kind", r.scope_kind))
+    p.push(kv_s("scope_value", r.scope_value))
+    p.push(kv_i("owner_id", r.owner_id))
+    p.push(kv_s("approvers", r.approvers))
+    p.push(kv_i("max_minutes", r.max_minutes))
+    p.push(kv_i("default_minutes", r.default_minutes))
+    p.push(kv_b("require_reason", r.require_reason))
+    p.push(kv_b("applies_to_owner", r.applies_to_owner))
+    obj_of(mut p)
+}
+
+// A rule as the API answers it. The list adds the counts, the scope's name and the owner's name, when they
+// are not zero or empty (Go's omitempty).
+priv fn rule_json(r: wrm.access_policy.AccessRule, covered: i64, also: i64, scope: str, owner: str) -> str {
+    let p = Vec.new<str>()
+    p.push(kv_i("id", r.id))
+    p.push(kv_s("scope_kind", r.scope_kind))
+    p.push(kv_s("scope_value", r.scope_value))
+    p.push(kv_i("owner_id", r.owner_id))
+    p.push(kv_s("approvers", r.approvers))
+    p.push(kv_i("max_minutes", r.max_minutes))
+    p.push(kv_i("default_minutes", r.default_minutes))
+    p.push(kv_b("require_reason", r.require_reason))
+    p.push(kv_b("applies_to_owner", r.applies_to_owner))
+    p.push(kv_i("created_by", r.created_by))
+    p.push(kv_s("created_at", r.created_at))
+    if covered > 0 {
+        p.push(kv_i("covered", covered))
+    }
+    if also > 0 {
+        p.push(kv_i("covered_also", also))
+    }
+    if scope != "" {
+        p.push(kv_s("scope_name", scope))
+    }
+    if owner != "" {
+        p.push(kv_s("owner", owner))
+    }
+    obj_of(mut p)
+}
+
+// jitIndex.reaches: the connections whose server the connection's route reaches (the hops and their server
+// mates, not the connection itself).
+priv fn rule_reaches(ix: wrm.access_index.Index, m: wrm.access_index.IdxConn) -> Vec<RuleReach> fails { http.Answered } {
+    let out = Vec.new<RuleReach>()
+    for hop in ix_route(ix, m)? {
+        for c in ix_same(ix, hop)? {
+            if c.id > 0 && c.id != m.id {
+                out.push(RuleReach { conn: wrm.access_index.meta_of(c), direct: c.id == hop.id })
+            }
+        }
+    }
+    out
+}
+
+// jitIndex.alsoCovers: the rule does not name the connection, but it covers a server the connection reaches
+// (and the owner's access binds it, or the server is one of the connection's hops).
+priv fn rule_also_covers(ix: wrm.access_index.Index, r: wrm.access_policy.AccessRule, m: wrm.access_index.IdxConn) -> bool fails { http.Answered } {
+    let meta = wrm.access_index.meta_of(m)
+    if wrm.access_policy.covers(ix.folders, r, meta) {
+        return false
+    }
+    for n in rule_reaches(ix, m)? {
+        if wrm.access_policy.covers(ix.folders, r, n.conn) && (n.direct || wrm.access_policy.binds_others(meta.user_id, r, n.conn, meta)) {
+            return true
+        }
+    }
+    false
+}
+
+// The connections that a rule covers, and those it covers through a server they reach (Go's Covered and
+// CoveredAlso in the list).
+priv fn rule_counts(ix: wrm.access_index.Index, r: wrm.access_policy.AccessRule) -> (i64, i64) fails { http.Answered } {
+    let covered = 0i64
+    let also = 0i64
+    for m in ix.conns.clone() {
+        let meta = wrm.access_index.meta_of(m)
+        if wrm.access_policy.covers(ix.folders, r, meta) {
+            covered = covered + 1
+        } else if rule_also_covers(ix, r, m)? {
+            also = also + 1
+        }
+    }
+    (covered, also)
+}
+
+// The route of a connection, as the index answers it (a refusal of the index is the answer's refusal).
+priv fn ix_route(ix: wrm.access_index.Index, m: wrm.access_index.IdxConn) -> Vec<wrm.access_index.IdxConn> fails { http.Answered } {
+    try { wrm.access_index.route_of(ix, m)? } catch {
+        e => fail refusal(e.code, e.msg.clone()),
+    }
+}
+
+// The connections on the same server as a hop, as the index answers them.
+priv fn ix_same(ix: wrm.access_index.Index, hop: wrm.access_index.IdxConn) -> Vec<wrm.access_index.IdxConn> fails { http.Answered } {
+    try { wrm.access_index.same_server(ix, hop)? } catch {
+        e => fail refusal(e.code, e.msg.clone()),
+    }
+}
+
+// GET /api/admin/access-rules: every rule, with the scope's name, its owner's name and the counts.
+pub fn access_rules_list(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    admin_user(req)?
+    let out = try {
+        jit_schema()?
+        let ix = ix_load()?
+        let items = Vec.new<str>()
+        for r in ix.rules.clone() {
+            let (covered, also) = rule_counts(ix, r)?
+            let owner = if r.owner_id > 0 { username_of(r.owner_id) } else { "" }
+            items.push(rule_json(r.clone(), covered, also, wrm.access_requests.scope_name(r.scope_kind, r.scope_value)?, owner))
+        }
+        json_text(arr_of(items))
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail server_error(),
+    }
+    out
+}
+
+// The write (jit.go, the collection and the id branches): the rule the body makes, its update of an existing
+// rule (404 when it is gone) or its creation, the audit entry, and the rule as the answer.
+priv fn rule_save(req: http.Request, admin: i64, input: wrm.access_policy.RuleInput, stored: Map<str, str>, env: Map<str, str>) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { sql.Error } {
+    let refs = rule_refs(input)?
+    let stamp = std.time.format_rfc3339(std.sys.Clock.wall())
+    let rule = try {
+        wrm.access_policy.rule_from_input(input, admin, stamp, rule_settings(stored, env), Vec.new<str>(), refs)?
+    } catch {
+        e => return json_error(400, e.msg.clone()),
+    }
+    let saved = if rule.id > 0 {
+        let old = match wrm.access_index.load_rule(rule.id)? {
+            .Some(o) => o,
+            .None => return json_error(404, RULE_NOT_FOUND),
+        }
+        rule_update(rule)?
+        wrm.access_policy.AccessRule { created_by: old.created_by, created_at: old.created_at.clone(), ..rule }
+    } else {
+        let id = rule_insert(rule)?
+        wrm.access_policy.AccessRule { id: id, ..rule }
+    }
+    let username = username_of(admin)
+    audit_write(stored, env, ip_of(req, stored, env), admin, username, "access.rule_set", "${saved.scope_kind}:${saved.scope_value}", rule_details(saved.clone()))
+    json_text(rule_json(saved, 0i64, 0i64, "", ""))
+}
+
+// The update of an existing rule's terms (the creator and the time stay).
+priv fn rule_update(r: wrm.access_policy.AccessRule) -> i64 needs { sql.Db } fails { sql.Error } {
+    let id = r.id
+    let scope_kind = r.scope_kind.clone()
+    let scope_value = r.scope_value.clone()
+    let owner_id = r.owner_id
+    let approvers = r.approvers.clone()
+    let max_minutes = r.max_minutes
+    let default_minutes = r.default_minutes
+    let require_reason = if r.require_reason { 1i64 } else { 0i64 }
+    let applies_to_owner = if r.applies_to_owner { 1i64 } else { 0i64 }
+    sql"UPDATE access_rules SET scope_kind = $scope_kind, scope_value = $scope_value, owner_id = $owner_id, approvers = $approvers, max_minutes = $max_minutes, default_minutes = $default_minutes, require_reason = $require_reason, applies_to_owner = $applies_to_owner WHERE id = $id".exec()?
+}
+
+// The creation of a rule; answers its id.
+priv fn rule_insert(r: wrm.access_policy.AccessRule) -> i64 needs { sql.Db } fails { sql.Error } {
+    let scope_kind = r.scope_kind.clone()
+    let scope_value = r.scope_value.clone()
+    let owner_id = r.owner_id
+    let approvers = r.approvers.clone()
+    let max_minutes = r.max_minutes
+    let default_minutes = r.default_minutes
+    let require_reason = if r.require_reason { 1i64 } else { 0i64 }
+    let applies_to_owner = if r.applies_to_owner { 1i64 } else { 0i64 }
+    let created_by = r.created_by
+    let created_at = r.created_at.clone()
+    let _ = sql"INSERT INTO access_rules (scope_kind, scope_value, owner_id, approvers, max_minutes, default_minutes, require_reason, applies_to_owner, created_by, created_at) VALUES ($scope_kind, $scope_value, $owner_id, $approvers, $max_minutes, $default_minutes, $require_reason, $applies_to_owner, $created_by, $created_at)".exec()?
+    sql.scalar<i64>("SELECT last_insert_rowid()", [])?
+}
+
+// The delete of a rule: 404 when it is gone, else the row goes and the audit entry is written.
+priv fn rule_delete(req: http.Request, admin: i64, id: i64, stored: Map<str, str>, env: Map<str, str>) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { sql.Error } {
+    let rule = match wrm.access_index.load_rule(id)? {
+        .Some(r) => r,
+        .None => return json_error(404, RULE_NOT_FOUND),
+    }
+    let _ = sql"DELETE FROM access_rules WHERE id = $id".exec()?
+    let username = username_of(admin)
+    audit_write(stored, env, ip_of(req, stored, env), admin, username, "access.rule_delete", "${rule.scope_kind}:${rule.scope_value}", rule_details(rule))
+    json_text("{\"ok\":true}")
+}
+
+// The request's id, read the way Go reads it: a positive whole number, else "Bad ID".
+priv fn rule_id_of(seg: str) -> i64 fails { http.Answered } {
+    match wrm.access_policy.go_atoi(seg) {
+        .Some(n) => {
+            if n > 0 {
+                return n
+            }
+            fail refusal(400, JIT_BAD_ID)
+        }
+        .None => fail refusal(400, JIT_BAD_ID),
+    }
+}
+
+// POST and PUT /api/admin/access-rules (seg ""): the rule in the body, and its id when it has one updates that
+// rule. POST and PUT /api/admin/access-rules/{id} (seg is the id): that rule, whatever the body says.
+pub fn access_rules_write(req: http.Request, seg: str) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let admin = admin_user(req)?
+    if seg == RULE_PREVIEW_SEGMENT {
+        return json_error(405, METHOD_NOT_ALLOWED)
+    }
+    let path_id = if seg == "" { 0i64 } else { rule_id_of(seg)? }
+    let out = try {
+        jit_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        adm_step_up(req, admin, stored, env, false, "access.rule")?
+        let body = try { std.json.decode_bytes<RuleBody>(req.body_bytes())? } catch {
+            std.json.Bad { .. } => return json_error(400, JIT_BAD_JSON),
+        }
+        let id = if path_id > 0 {
+            path_id
+        } else {
+            match body.id {
+                .Some(v) => v,
+                .None => 0i64,
+            }
+        }
+        rule_save(req, admin, rule_input(body, id), stored, env)?
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail server_error(),
+    }
+    out
+}
+
+// DELETE /api/admin/access-rules (seg ""): the rule named by the query's id, else by the body's id.
+// DELETE /api/admin/access-rules/{id} (seg is the id): that rule.
+pub fn access_rules_delete(req: http.Request, seg: str) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let admin = admin_user(req)?
+    if seg == RULE_PREVIEW_SEGMENT {
+        return json_error(405, METHOD_NOT_ALLOWED)
+    }
+    let path_id = if seg == "" { 0i64 } else { rule_id_of(seg)? }
+    let out = try {
+        jit_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        adm_step_up(req, admin, stored, env, false, "access.rule")?
+        let id = if path_id > 0 {
+            path_id
+        } else {
+            let q = match wrm.access_policy.go_atoi(std.text.trim(us_query(req, "id")?)) {
+                .Some(n) => n,
+                .None => 0i64,
+            }
+            if q > 0 { q } else { delete_body_id(req) }
+        }
+        if id <= 0 {
+            return json_error(400, RULE_ID_REQUIRED)
+        }
+        rule_delete(req, admin, id, stored, env)?
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail server_error(),
+    }
+    out
+}
+
+// GET /api/admin/access-rules/{id}: the id is read first (Bad ID), then the method is refused (405), as Go does.
+pub fn access_rule_get(req: http.Request, seg: str) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock } fails { http.Answered } {
+    admin_user(req)?
+    let _ = rule_id_of(seg)?
+    json_error(405, METHOD_NOT_ALLOWED)
+}
+
+// The id in a DELETE body. Go ignores a body it cannot read, so that is 0 here too.
+priv fn delete_body_id(req: http.Request) -> i64 {
+    let body = try { std.json.decode_bytes<RuleBody>(req.body_bytes())? } catch {
+        std.json.Bad { .. } => return 0i64,
+    }
+    match body.id {
+        .Some(v) => v,
+        .None => 0i64,
+    }
+}
+
+// The rule's scope for the preview: the kind and the value as Go normalizes them (a tag as one tag).
+priv fn preview_scope(kind_raw: str, value_raw: str) -> (str, str) {
+    let kind = rule_kind(kind_raw)
+    let value = std.text.trim(value_raw)
+    if kind == wrm.access_policy.SCOPE_TAG {
+        let tags = wrm.access_policy.tag_list(value)
+        if tags.len() == 1 {
+            value = tags[0].clone()
+        }
+    }
+    (kind, value)
+}
+
+// GET /api/admin/access-rules/preview: the connections a scope covers (query: scope_kind, scope_value, owner_id).
+pub fn access_rules_preview_get(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    admin_user(req)?
+    let owner = match wrm.access_policy.go_atoi(std.text.trim(us_query(req, "owner_id")?)) {
+        .Some(n) => n,
+        .None => 0i64,
+    }
+    let (kind, value) = preview_scope(us_query(req, "scope_kind")?, us_query(req, "scope_value")?)
+    preview_answer(kind, value, owner)?
+}
+
+// POST /api/admin/access-rules/preview: the same, with the scope in the body (a preview may be incomplete).
+pub fn access_rules_preview_post(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    admin_user(req)?
+    let body = try { std.json.decode_bytes<PreviewBody>(req.body_bytes())? } catch {
+        std.json.Bad { .. } => return json_error(400, JIT_BAD_JSON),
+    }
+    let owner = match body.owner_id {
+        .Some(o) => o,
+        .None => 0i64,
+    }
+    let (kind, value) = preview_scope(text_or_empty(body.scope_kind), text_or_empty(body.scope_value))
+    preview_answer(kind, value, owner)?
+}
+
+// The preview's answer: the connections the scope covers (and those it covers through a server).
+priv fn preview_answer(kind: str, value: str, owner: i64) -> http.Response needs { sql.Db, std.sys.Stdio } fails { http.Answered } {
+    let out = try {
+        jit_schema()?
+        let probe = wrm.access_policy.AccessRule { id: 0i64, scope_kind: kind.clone(), scope_value: value.clone(), owner_id: if owner > 0 { owner } else { 0i64 }, approvers: "", max_minutes: 0i64, default_minutes: 0i64, require_reason: false, applies_to_owner: false, created_by: 0i64, created_at: "" }
+        let ix = ix_load()?
+        let list = Vec.new<str>()
+        let also = Vec.new<str>()
+        for m in ix.conns.clone() {
+            if wrm.access_policy.covers(ix.folders, probe, wrm.access_index.meta_of(m)) {
+                list.push(preview_view(m))
+            } else if rule_also_covers(ix, probe, m)? {
+                also.push(preview_view(m))
+            }
+        }
+        json_text("{${kv_raw("connections", arr_of(list))},${kv_i("count", list.len().to_i64())},${kv_raw("also", arr_of(also))}}")
+    } catch {
+        http.Answered { answer: a } => fail http.Answered { answer: a },
+        _ => fail server_error(),
+    }
+    out
+}
+
+// One connection in the preview (Go's view: id, name, host, owner_id, owner, tags).
+priv fn preview_view(m: wrm.access_index.IdxConn) -> str needs { sql.Db, std.sys.Stdio } {
+    let p = Vec.new<str>()
+    p.push(kv_i("id", m.id))
+    p.push(kv_s("name", m.name))
+    p.push(kv_s("host", m.host))
+    p.push(kv_i("owner_id", m.user_id))
+    p.push(kv_s("owner", username_of(m.user_id)))
+    p.push(kv_raw("tags", arr_of(quoted(m.tags))))
+    obj_of(mut p)
+}
+
+// GET /api/admin/access-rules/choices: the connections, folders, owners and tags a rule can name.
+pub fn access_rules_choices(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    admin_user(req)?
+    let out = try {
+        jit_schema()?
+        json_text(choices_json()?)
+    } catch {
+        _ => fail server_error(),
+    }
+    out
+}
+
+// The rule choices (jitRuleChoices): the connections by name, the folders by name with their paths, the
+// owners (in the order of their first connection), and the tags (sorted; null when there are none).
+priv fn choices_json() -> str needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let conns = sql"SELECT id AS id, COALESCE(name, '') AS name, COALESCE(host, '') AS host, COALESCE(user_id, 0) AS owner, COALESCE(tags, '') AS tags FROM connections ORDER BY name, id".query_as<ChoiceConn>()?
+    let folders = sql"SELECT id AS id, COALESCE(parent_id, 0) AS parent, COALESCE(user_id, 0) AS owner, COALESCE(name, '') AS name FROM folders ORDER BY name, id".query_as<ChoiceFolder>()?
+    let conn_items = Vec.new<str>()
+    let owner_items = Vec.new<str>()
+    let owner_ids = Vec.new<i64>()
+    let tag_names = Vec.new<str>()
+    for c in conns.clone() {
+        let owner_name = username_of(c.owner)
+        let p = Vec.new<str>()
+        p.push(kv_i("id", c.id))
+        p.push(kv_s("name", c.name))
+        if c.host != "" {
+            p.push(kv_s("host", c.host))
+        }
+        if owner_name != "" {
+            p.push(kv_s("owner", owner_name))
+        }
+        conn_items.push(obj_of(mut p))
+        if owner_name != "" && !owner_ids.contains(c.owner) {
+            owner_ids.push(c.owner)
+            let q = Vec.new<str>()
+            q.push(kv_i("id", c.owner))
+            q.push(kv_s("name", owner_name))
+            owner_items.push(obj_of(mut q))
+        }
+        if std.text.trim(c.tags) != "" {
+            for t in c.tags.split(",") {
+                if !tag_names.contains(t.clone()) {
+                    tag_names.push(t.clone())
+                }
+            }
+        }
+    }
+    let folder_items = Vec.new<str>()
+    for f in folders.clone() {
+        let p = Vec.new<str>()
+        p.push(kv_i("id", f.id))
+        p.push(kv_s("name", folder_path(folders, f)))
+        let owner_name = username_of(f.owner)
+        if owner_name != "" {
+            p.push(kv_s("owner", owner_name))
+        }
+        folder_items.push(obj_of(mut p))
+    }
+    tag_names.sort()
+    let tags_json = if tag_names.len() == 0 { "null" } else { arr_of(quoted(tag_names)) }
+    "{${kv_raw("connections", arr_of(conn_items))},${kv_raw("folders", arr_of(folder_items))},${kv_raw("owners", arr_of(owner_items))},${kv_raw("tags", tags_json)}}"
+}
+
+// The path of a folder: its ancestors' names joined by " / " (at most 64 levels, as Go walks them).
+priv fn folder_path(rows: Vec<ChoiceFolder>, start: ChoiceFolder) -> str {
+    let path = start.name.clone()
+    let cur = start.parent
+    let n = 0i64
+    while n < 64 && cur > 0 {
+        let up = find_folder(rows, cur)
+        if !up.found {
+            break
+        }
+        path = "${up.name} / ${path}"
+        cur = up.parent
+        n = n + 1
+    }
+    path
+}
+
+// A folder row of the choices, or the not-found answer of the lookup.
+priv struct FolderFound {
+    found: bool,
+    name: str,
+    parent: i64,
+}
+
+priv fn find_folder(rows: Vec<ChoiceFolder>, id: i64) -> FolderFound {
+    for f in rows {
+        if f.id == id {
+            return FolderFound { found: true, name: f.name.clone(), parent: f.parent }
+        }
+    }
+    FolderFound { found: false, name: "", parent: 0i64 }
+}
+
+// A raw JSON value under its key.
+priv fn kv_raw(k: str, raw: str) -> str {
+    "${jstr(k)}:${raw}"
+}
+
+// The strings as JSON strings.
+priv fn quoted(items: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for s in items {
+        out.push(jstr(s))
+    }
+    out
+}
+
+// The connection's row of the choices.
+@derive(sql.Row)
+priv struct ChoiceConn {
+    id: i64,
+    name: str,
+    host: str,
+    owner: i64,
+    tags: str,
+}
+
+// The folder's row of the choices.
+@derive(sql.Row)
+priv struct ChoiceFolder {
+    id: i64,
+    parent: i64,
+    owner: i64,
+    name: str,
+}

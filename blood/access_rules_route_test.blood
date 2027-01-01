@@ -1,0 +1,142 @@
+namespace wrm.serve
+
+// The route tests of the admin's access rules (access_rules_routes.blood): the list with the counts, the
+// choices, the preview, the create, update and delete with their audit entries, and the refusals (not an
+// admin, no CSRF header, a bad id, a scope that does not exist, a team approver, the step-up). Invented names
+// only: demo-user, demo-admin, demo-connection. Each test is a fresh in-memory database.
+
+priv fn jar_call(token: str, method: str, path: str, body: str) -> http.TestRes needs { http.App } {
+    let r = if method == "PUT" {
+        http.TestReq.put(path)
+    } else if method == "DELETE" {
+        http.TestReq.delete(path)
+    } else if method == "PATCH" {
+        http.TestReq.patch(path)
+    } else if method == "GET" {
+        http.TestReq.get(path)
+    } else {
+        http.TestReq.post(path)
+    }
+    let c = with_cookie(r, token)
+    http.call_req(csrf_req(c).body_json(body))
+}
+
+priv fn jar_setup() needs { sql.Db } fails { sql.Error } {
+    wrm.store.ensure_schema()?
+    wrm.audit.ensure_schema()?
+    wrm.store.save("jit_enabled", "1")?
+    wrm.store.save("audit_enabled", "1")?
+    wrm.access_store.ensure_schema()?
+}
+
+test "the rules list counts the connections a rule covers, and a rule write is audited" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        jar_setup()?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        let admin = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        seed_session(admin, "tok-demo-admin", 30 * 86400)?
+        let conn = jr_conn(user, "demo-connection")?
+        jr_rule("connection", "${conn}", 0, "", 480)?
+        let list = jr_get("tok-demo-admin", "/api/admin/access-rules")
+        assert list.status == 200
+        assert (list.body_text()?).contains("\"covered\":1")
+        assert (list.body_text()?).contains("\"scope_name\":\"demo-connection\"")
+        assert (list.body_text()?).contains("\"owner\":\"demo-user\"") == false
+        let made = jar_call("tok-demo-admin", "POST", "/api/admin/access-rules", "{\"scope_kind\":\"tag\",\"scope_value\":\"Env:Prod\",\"approvers\":\"admins\",\"max_minutes\":60,\"default_minutes\":15}")
+        assert made.status == 200
+        assert (made.body_text()?).contains("\"scope_value\":\"env:prod\"")
+        assert (made.body_text()?).contains("\"created_by\":2")
+        assert jr_audit("access.rule_set")? == 1i64
+        let renamed = jar_call("tok-demo-admin", "PUT", "/api/admin/access-rules/2", "{\"scope_kind\":\"tag\",\"scope_value\":\"env:prod\",\"max_minutes\":30,\"default_minutes\":10}")
+        assert renamed.status == 200
+        assert (renamed.body_text()?).contains("\"max_minutes\":30")
+        assert jr_audit("access.rule_set")? == 2i64
+        let gone = jar_call("tok-demo-admin", "DELETE", "/api/admin/access-rules/2", "")
+        assert gone.status == 200
+        assert gone.body_text()? == "{\"ok\":true}"
+        assert jr_audit("access.rule_delete")? == 1i64
+        let again = jar_call("tok-demo-admin", "DELETE", "/api/admin/access-rules/2", "")
+        assert again.status == 404
+        assert again.body_text()? == "{\"error\":\"Rule not found\"}"
+    }
+}
+
+test "the rule refusals: not an admin, no CSRF header, bad ids, a missing scope, a team and a bad body" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        jar_setup()?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        let admin = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        seed_session(admin, "tok-demo-admin", 30 * 86400)?
+        let conn = jr_conn(user, "demo-connection")?
+        jr_rule("connection", "${conn}", 0, "", 480)?
+        let forbidden = jar_call("tok-demo-user", "POST", "/api/admin/access-rules", "{\"scope_kind\":\"tag\",\"scope_value\":\"x:y\"}")
+        assert forbidden.status == 403
+        let bare = http.call_req(with_cookie(http.TestReq.post("/api/admin/access-rules"), "tok-demo-admin").body_json("{}"))
+        assert bare.status == 403
+        let missing = jar_call("tok-demo-admin", "POST", "/api/admin/access-rules", "{\"scope_kind\":\"connection\",\"scope_value\":\"999\"}")
+        assert missing.status == 400
+        assert missing.body_text()? == "{\"error\":\"connection 999 does not exist\"}"
+        let team = jar_call("tok-demo-admin", "POST", "/api/admin/access-rules", "{\"scope_kind\":\"tag\",\"scope_value\":\"env:prod\",\"approvers\":\"teams:ops\"}")
+        assert team.status == 400
+        let broken = jar_call("tok-demo-admin", "POST", "/api/admin/access-rules", "{x")
+        assert broken.status == 400
+        assert broken.body_text()? == "{\"error\":\"Bad JSON\"}"
+        let bad_id = jar_call("tok-demo-admin", "PUT", "/api/admin/access-rules/abc", "{}")
+        assert bad_id.status == 400
+        assert bad_id.body_text()? == "{\"error\":\"Bad ID\"}"
+        let choices_put = jar_call("tok-demo-admin", "PUT", "/api/admin/access-rules/choices", "{}")
+        assert choices_put.status == 400
+        let preview_put = jar_call("tok-demo-admin", "PUT", "/api/admin/access-rules/preview", "{}")
+        assert preview_put.status == 405
+        let no_id = jar_call("tok-demo-admin", "DELETE", "/api/admin/access-rules", "")
+        assert no_id.status == 400
+        assert no_id.body_text()? == "{\"error\":\"Rule id is required\"}"
+        let path_get = jr_get("tok-demo-admin", "/api/admin/access-rules/1")
+        assert path_get.status == 405
+        assert jr_audit("access.rule_set")? == 0i64
+    }
+}
+
+test "the choices name the connections, the owners and the tags; the preview lists what a scope covers" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        jar_setup()?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        let admin = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        seed_session(admin, "tok-demo-admin", 30 * 86400)?
+        let conn = jr_conn(user, "demo-connection")?
+        jr_rule("connection", "${conn}", 0, "", 480)?
+        let choices = jr_get("tok-demo-admin", "/api/admin/access-rules/choices")
+        assert choices.status == 200
+        assert (choices.body_text()?).contains("\"name\":\"demo-connection\"")
+        assert (choices.body_text()?).contains("\"owners\":[{\"id\":1,\"name\":\"demo-user\"}]")
+        assert (choices.body_text()?).contains("\"tags\":null")
+        let preview = jr_get("tok-demo-admin", "/api/admin/access-rules/preview?scope_kind=connection&scope_value=${conn}")
+        assert preview.status == 200
+        assert (preview.body_text()?).contains("\"count\":1")
+        assert (preview.body_text()?).contains("\"owner\":\"demo-user\"")
+        let none = jar_call("tok-demo-admin", "POST", "/api/admin/access-rules/preview", "{\"scope_kind\":\"tag\",\"scope_value\":\"env:prod\"}")
+        assert none.status == 200
+        assert (none.body_text()?).contains("\"count\":0")
+        let stranger = jr_get("tok-demo-user", "/api/admin/access-rules/choices")
+        assert stranger.status == 403
+    }
+}
+
+test "a rule write with require_step_up on and no fresh confirmation is refused, and stores nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        jar_setup()?
+        wrm.store.save("require_step_up", "1")?
+        let admin = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        seed_session(admin, "tok-demo-admin", 30 * 86400)?
+        sql"UPDATE auth_sessions SET step_up_at = ''".exec()?
+        let refused = jar_call("tok-demo-admin", "POST", "/api/admin/access-rules", "{\"scope_kind\":\"tag\",\"scope_value\":\"env:prod\"}")
+        assert refused.status == 403
+        assert (refused.body_text()?).contains("\"step_up\":true")
+        assert jr_audit("access.rule_set")? == 0i64
+        let read = jr_get("tok-demo-admin", "/api/admin/access-rules")
+        assert read.status == 200
+    }
+}

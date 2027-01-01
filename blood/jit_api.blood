@@ -1,0 +1,125 @@
+namespace wrm.serve
+
+// The admin's access rules as their own API service (access_rules_routes.blood; jit.go
+// apiAdminAccessRulesHandler). WrmApi is at the derive's method limit (@derive(http.Api) accepts a
+// fixed number of methods per service), so these routes live here and WrmApi mounts them under
+// /api (serve.blood, jit_api). The paths below are relative to that mount.
+//
+// Every method checks the sign-in, the administrator and the step-up itself, as before the split.
+@derive(http.Api)
+service JitApi {
+    @http.get(path: "/admin/access-rules")
+    @http.request(req)
+    fn access_rules_list_route(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/admin/access-rules")
+    @http.request(req)
+    fn access_rules_post_route(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/admin/access-rules")
+    @http.request(req)
+    fn access_rules_put_route(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/admin/access-rules")
+    @http.request(req)
+    fn access_rules_delete_route(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.get(path: "/admin/access-rules/choices")
+    @http.request(req)
+    fn access_rules_choices_route(req: http.Request) -> http.Response fails { http.Answered }
+
+    // Go reads "choices" as a rule id for any other method (Bad ID), so these reach the id check.
+    @http.post(path: "/admin/access-rules/choices")
+    @http.request(req)
+    fn access_rules_choices_post_route(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/admin/access-rules/choices")
+    @http.request(req)
+    fn access_rules_choices_put_route(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/admin/access-rules/choices")
+    @http.request(req)
+    fn access_rules_choices_delete_route(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.get(path: "/admin/access-rules/preview")
+    @http.request(req)
+    fn access_rules_preview_get_route(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/admin/access-rules/preview")
+    @http.request(req)
+    fn access_rules_preview_post_route(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.get(path: "/admin/access-rules/{id}")
+    @http.request(req)
+    fn access_rule_get_route(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/admin/access-rules/{id}")
+    @http.request(req)
+    fn access_rule_put_route(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/admin/access-rules/{id}")
+    @http.request(req)
+    fn access_rule_post_route(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/admin/access-rules/{id}")
+    @http.request(req)
+    fn access_rule_delete_route(id: str, req: http.Request) -> http.Response fails { http.Answered }
+}
+
+priv layer JitApiLive: JitApi needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    fn access_rules_list_route(req: http.Request) -> http.Response fails { http.Answered } {
+        access_rules_list(req)?
+    }
+
+    fn access_rules_post_route(req: http.Request) -> http.Response fails { http.Answered } {
+        access_rules_write(req, "")?
+    }
+
+    fn access_rules_put_route(req: http.Request) -> http.Response fails { http.Answered } {
+        access_rules_write(req, "")?
+    }
+
+    fn access_rules_delete_route(req: http.Request) -> http.Response fails { http.Answered } {
+        access_rules_delete(req, "")?
+    }
+
+    fn access_rules_choices_route(req: http.Request) -> http.Response fails { http.Answered } {
+        access_rules_choices(req)?
+    }
+
+    fn access_rules_choices_post_route(req: http.Request) -> http.Response fails { http.Answered } {
+        access_rules_write(req, "choices")?
+    }
+
+    fn access_rules_choices_put_route(req: http.Request) -> http.Response fails { http.Answered } {
+        access_rules_write(req, "choices")?
+    }
+
+    fn access_rules_choices_delete_route(req: http.Request) -> http.Response fails { http.Answered } {
+        access_rules_delete(req, "choices")?
+    }
+
+    fn access_rules_preview_get_route(req: http.Request) -> http.Response fails { http.Answered } {
+        access_rules_preview_get(req)?
+    }
+
+    fn access_rules_preview_post_route(req: http.Request) -> http.Response fails { http.Answered } {
+        access_rules_preview_post(req)?
+    }
+
+    fn access_rule_get_route(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        access_rule_get(req, id)?
+    }
+
+    fn access_rule_put_route(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        access_rules_write(req, id)?
+    }
+
+    fn access_rule_post_route(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        access_rules_write(req, id)?
+    }
+
+    fn access_rule_delete_route(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        access_rules_delete(req, id)?
+    }
+}

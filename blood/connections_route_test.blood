@@ -468,16 +468,15 @@ test "connections: delete removes the connection, its rows, and the jump referen
     }
 }
 
-test "connections: just-in-time access on refuses a non-administrator's change and not an administrator's" {
+test "connections: just-in-time access with no rule leaves a change and a delete alone, and a create is not guarded" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let _ = conn_post("tok-demo-user", plain_body("demo-host", "192.0.2.10"))
         let _ = conn_post("tok-demo-root", plain_body("demo-root-host", "192.0.2.50"))
         wrm.store.save("jit_enabled", "1")?
-        let put = conn_put("tok-demo-user", "1", "{\"name\":\"demo-renamed\",\"host\":\"192.0.2.10\"}")
-        assert put.status == 403
-        assert (put.body_text()?).contains("Just-in-time access is on")
-        assert conn_delete("tok-demo-user", "1").status == 403
+        // Rules decide the guard (access_gate_test.blood): with none, the change and the delete go through.
+        assert conn_put("tok-demo-user", "1", "{\"name\":\"demo-renamed\",\"host\":\"192.0.2.10\"}").status == 200
+        assert conn_delete("tok-demo-user", "1").status == 200
         // creating is not guarded (Go's create has no grant check)
         assert conn_post("tok-demo-user", plain_body("demo-new", "192.0.2.60")).status == 201
         assert conn_put("tok-demo-root", "2", "{\"name\":\"demo-root-host\",\"host\":\"192.0.2.50\"}").status == 200

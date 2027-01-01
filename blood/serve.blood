@@ -429,6 +429,11 @@ service WrmApi {
     @http.post(path: "/api/access/requests/{id}/revoke")
     @http.request(req)
     fn access_revoke(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    // The admin's access rules live in their own service (jit_api.blood): WrmApi is at the
+    // derive's method limit, and the mount puts the rules under /api.
+    @http.mount(path: "/api")
+    fn jit_api(mut r: http.At<JitApi.Http.Routes>) -> http.Response
 }
 
 // The layer reads and writes the real database, the same resolution the
@@ -1630,6 +1635,10 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
 
     fn access_revoke(id: str, req: http.Request) -> http.Response fails { http.Answered } {
         access_decide_route(id, "revoke", req)?
+    }
+
+    fn jit_api(mut r: http.At<JitApi.Http.Routes>) -> http.Response {
+        provide { JitApiLive } { JitApi.Http.handle(mut r) }
     }
 }
 

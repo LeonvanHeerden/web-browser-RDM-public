@@ -75,6 +75,17 @@ pub fn recent_of_user(user_id: i64) -> Vec<RequestRow> needs { sql.Db } fails { 
 }
 
 // The approved, unexpired grants of other people (jitRevocable reads them all and filters by approver).
+// The approved grants of a user that have not ended (jit_scope.go grantsOf, before the start time is read): the one that
+// ends last first, as Go orders them. The caller keeps the ones that have started.
+pub fn live_of_user(user_id: i64, now: str) -> Vec<RequestRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT ${sql.frag(REQUEST_COLS)} FROM access_requests WHERE user_id = $user_id AND status = 'approved' AND expires_at > $now ORDER BY expires_at DESC, id DESC".query_as<RequestRow>()?
+}
+
+// The first use of a grant (jitRecordUse): used_at is set once. Returns the rows changed, 0 when it was used before.
+pub fn mark_used(id: i64, now: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE access_requests SET used_at = $now WHERE id = $id AND (used_at = '' OR used_at IS NULL)".exec()?
+}
+
 pub fn active_of_others(user_id: i64, now: str) -> Vec<RequestRow> needs { sql.Db } fails { sql.Error } {
     sql"SELECT ${sql.frag(REQUEST_COLS)} FROM access_requests WHERE status = 'approved' AND expires_at > $now AND user_id <> $user_id ORDER BY expires_at, id".query_as<RequestRow>()?
 }

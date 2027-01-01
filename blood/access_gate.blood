@@ -1,0 +1,252 @@
+namespace wrm.serve
+
+// The gate of just-in-time access on the connection routes: Go's jitGuardChange (jit_scope.go), jitAllows and
+// jitCheckReq (jit.go), jitRecordUse, losesRule and answers (jit_scope.go). A change that takes a connection out of an
+// access rule, or gives it another server, needs the person's live grant for that connection first. Administrators
+// are not stopped by this change guard: they set the rules, and their changes are in the audit log.
+//
+// Expiry is lazy: a grant counts while its starts_at is not later than now and its expires_at is later, read at each
+// check. No background job ends grants (Blood has no scheduler).
+//
+// Not ported here: the break-glass bypass. In Go it is reached only through the gate on opening a connection, and a
+// break-glass account is always an administrator, whom this change guard exempts; Blood has no open route yet, so the
+// bypass has no path to take. Also not ported: the ending of live sessions on a revoke; the folder and bulk guards
+// (this build has no folder routes and no import that changes connections); the gate on opening a connection itself.
+// A teams approver is not read, and the decider's teams are empty here.
+
+// The text jitChangeError adds to a refusal of a change.
+pub const CHANGE_SUFFIX: str = " An access rule covers this connection: its address, tags and folder can only be changed, and it can only be deleted, while you have access."
+
+// The answer of the gate for one connection: code 0 = allowed, with the grant that answers it (0 when no rule
+// holds); otherwise the status and the text of the refusal.
+priv struct GateVerdict {
+    code: u16,
+    grant: i64,
+    msg: str,
+}
+
+// A grant that is live now, with the terms the answers read (jitIndex.grantsOf).
+priv struct LiveGrant {
+    row: wrm.access_requests.RequestRow,
+    terms: wrm.access_policy.GrantTerms,
+}
+
+priv fn gate_allow(grant: i64) -> GateVerdict {
+    GateVerdict { code: 0, grant: grant, msg: "" }
+}
+
+priv fn gate_refuse(code: u16, move msg: str) -> GateVerdict {
+    GateVerdict { code: code, grant: 0, msg: msg }
+}
+
+// A grant counts now when it has started (an unreadable start counts as started, as Go's parseTS) and it has not ended
+// (an unreadable end never counts).
+priv fn grant_live(g: wrm.access_requests.RequestRow, now: std.time.Timestamp) -> bool {
+    let ex = try { std.time.parse_rfc3339(g.expires_at)? } catch {
+        std.Malformed => return false,
+    }
+    if ex.ns <= now.ns {
+        return false
+    }
+    if g.starts_at.len() == 0 {
+        return true
+    }
+    let st = try { std.time.parse_rfc3339(g.starts_at)? } catch {
+        std.Malformed => return true,
+    }
+    st.ns <= now.ns
+}
+
+// The terms of a grant, with the role of its decider read now (the decider's teams are not read in this build).
+priv fn terms_of(g: wrm.access_requests.RequestRow) -> wrm.access_policy.GrantTerms needs { sql.Db } fails { sql.Error } {
+    wrm.access_policy.GrantTerms {
+        scope_kind: g.scope_kind.clone(),
+        scope_value: g.scope_value.clone(),
+        minutes: g.minutes,
+        reason: g.reason.clone(),
+        approvers: g.approvers.clone(),
+        decider_role: jit_role(g.decided_by)?,
+        decider_teams: Vec.new<str>(),
+    }
+}
+
+// The approved grants of the user that are live now (grantsOf).
+priv fn live_grants(user: i64, now: std.time.Timestamp) -> Vec<LiveGrant> needs { sql.Db } fails { sql.Error } {
+    let out = Vec.new<LiveGrant>()
+    for row in wrm.access_requests.live_of_user(user, std.time.format_rfc3339(now))? {
+        if grant_live(row, now) {
+            let terms = terms_of(row)?
+            out.push(LiveGrant { row: row.clone(), terms: terms })
+        }
+    }
+    out
+}
+
+// strings.Fields(text) holds word: the targets a grant names are joined with single spaces.
+priv fn has_word(text: str, word: str) -> bool {
+    for p in text.split(" ") {
+        if p == word {
+            return true
+        }
+    }
+    false
+}
+
+// answers (jit_scope.go): the grant is for this connection, or for the connection the rule was found for, or for
+// the scope of the rule; and its terms satisfy the rule.
+priv fn answers(ix: wrm.access_index.Index, g: LiveGrant, n: wrm.access_index.Need, c: wrm.access_index.IdxConn) -> bool fails { wrm.access_index.Refusal } {
+    let row = g.row.clone()
+    if row.conn_id > 0 && row.conn_id == c.id && c.id > 0 {
+        if row.target != "" && !has_word(row.target, n.server) {
+            return false // the connection got another address or route after the approval
+        }
+    } else if row.conn_id > 0 {
+        if row.conn_id != n.conn.id {
+            return false
+        }
+        if row.target != "" && !has_word(row.target.clone(), wrm.access_index.server_of(ix, n.conn)?) {
+            return false
+        }
+    } else {
+        // A grant for a tag or a folder was asked for and approved under the rule of that scope.
+        if row.scope_kind != n.rule.scope_kind || std.text.lower(row.scope_value) != std.text.lower(n.rule.scope_value) {
+            return false
+        }
+        if !wrm.access_policy.in_scope(ix.folders, row.scope_kind, row.scope_value, wrm.access_index.meta_of(n.conn)) {
+            return false
+        }
+    }
+    wrm.access_policy.grant_terms_hold(g.terms, n.rule)
+}
+
+// jitMissingError: the refusal for a rule with no grant. It names the server when the rule is on another connection.
+priv fn missing_text(c: wrm.access_index.IdxConn, needs: Vec<wrm.access_index.Need>) -> str {
+    let because = ""
+    if needs.len() > 0 && needs[0].conn.id != c.id {
+        because = ", because it reaches a protected server"
+    }
+    "Just-in-time access is required for ${c.name}${because}. Request access and wait for approval."
+}
+
+// check (jit_scope.go): every rule that holds for the connection needs a live grant that answers it. The grant that
+// ends first is the one the session is tied to.
+priv fn verdict_for(ix: wrm.access_index.Index, user: i64, c: wrm.access_index.IdxConn, grants: Vec<LiveGrant>) -> GateVerdict fails { wrm.access_index.Refusal } {
+    let needs = wrm.access_index.needs_of(ix, user, c)?
+    let grant: i64 = 0
+    let ends = ""
+    for n in needs.clone() {
+        let found = false
+        for g in grants {
+            if answers(ix, g, n, c)? {
+                found = true
+                if grant == 0 || g.row.expires_at < ends {
+                    grant = g.row.id
+                    ends = g.row.expires_at.clone()
+                }
+                break
+            }
+        }
+        if !found {
+            return gate_refuse(403, missing_text(c, needs))
+        }
+    }
+    gate_allow(grant)
+}
+
+// jitAllows for one connection: an auditor may not open connections; otherwise the rules of the connection need live
+// grants. A refusal of the index is the refusal the index gives (the unported forms, a rule set that cannot be read).
+priv fn allows(user: i64, ix: wrm.access_index.Index, c: wrm.access_index.IdxConn) -> GateVerdict needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if jit_role(user)? == "auditor" {
+        return gate_refuse(403, JIT_AUDITOR.clone())
+    }
+    let now = std.sys.Clock.wall()
+    let grants = live_grants(user, now)?
+    let v = try { verdict_for(ix, user, c, grants)? } catch {
+        e => return gate_refuse(e.code, e.msg.clone()),
+    }
+    v
+}
+
+// jitRecordUse: the first use of a grant sets used_at and is audited as access.use.
+priv fn record_use(req: http.Request, user: i64, grant: i64, c: wrm.access_index.IdxConn, stored: Map<str, str>, env: Map<str, str>) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { sql.Error } {
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    if wrm.access_requests.mark_used(grant, now)? > 0 {
+        let p = Vec.new<str>()
+        p.push(kv_i("request_id", grant))
+        p.push(kv_i("grant_id", grant))
+        p.push(kv_i("conn_id", c.id))
+        p.push(kv_s("purpose", "edit"))
+        audit_write_ref(stored, env, ip_of(req, stored, env), username_of(user), user, "access.use", c.name, obj_of(mut p), c.id)
+    }
+}
+
+// jitCheckReq for one connection: the gate, and the first use of the grant that answers it.
+priv fn check_conn(req: http.Request, user: i64, ix: wrm.access_index.Index, c: wrm.access_index.IdxConn, stored: Map<str, str>, env: Map<str, str>) -> GateVerdict needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { sql.Error } {
+    let v = allows(user, ix, c)?
+    if v.code == 0 && v.grant > 0 {
+        record_use(req, user, v.grant, c, stored, env)?
+    }
+    v
+}
+
+// losesRule (jit_scope.go): a rule covers the connection before the change and does not cover it after, or the
+// connection gets another server. A connection that is gone after the change loses every rule that covers it.
+// keepsBMC is not read: the handler refuses a change of a BMC, so the BMC hops stay as they are.
+priv fn losing(user: i64, ix: wrm.access_index.Index, after: wrm.access_index.Index, was: wrm.access_index.IdxConn) -> bool fails { wrm.access_index.Refusal } {
+    let now = wrm.access_index.conn_of(after, was.id)
+    let covered = false
+    for rule in ix.rules.clone() {
+        if wrm.access_policy.applies_to(ix.folders, user, rule, wrm.access_index.meta_of(was)) {
+            covered = true
+            match now {
+                .None => return true,
+                .Some(x) => {
+                    if !wrm.access_policy.covers(after.folders, rule, wrm.access_index.meta_of(x)) {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    if !covered {
+        return false
+    }
+    match now {
+        .None => true,
+        .Some(x) => wrm.access_index.server_of(ix, was)? != wrm.access_index.server_of(after, x)?,
+    }
+}
+
+// jitGuardChange for a connection the request changes (next: the connection as it is about to be saved) or deletes
+// (next None). It runs before the saved-secret checks, as Go's handler does. A refusal is 403 with the rule's text
+// (jitChangeError), or the status of the index.
+pub fn guard_change(req: http.Request, user: i64, id: i64, next: Option<wrm.access_index.ConnChange>, stored: Map<str, str>, env: Map<str, str>) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered, sql.Error } {
+    if !wrm.settings.setting_bool("jit_enabled", stored, env) || jit_is_admin(user)? {
+        return
+    }
+    let ix = ix_load()?
+    if ix.rules.len() == 0 {
+        return
+    }
+    // The connection was read a moment ago; when it is gone now, the database changed under the request.
+    let .Some(was) = wrm.access_index.conn_of(ix, id) else {
+        fail refusal(503, wrm.access_index.UNREADABLE_MESSAGE)
+    }
+    let after_conn: Option<wrm.access_index.IdxConn> = match next {
+        Option.Some(e) => Option.Some(wrm.access_index.changed_conn(was.clone(), e, wrm.access_index.folder_jump(was.user_id, was.folder_id)?)),
+        Option.None => Option.None,
+    }
+    let after = wrm.access_index.with_conn(ix, id, after_conn)
+    for other in ix.conns.clone() {
+        let lost = try { losing(user, ix, after, other)? } catch {
+            e => fail refusal(e.code, e.msg.clone()),
+        }
+        if lost {
+            let v = check_conn(req, user, ix, other, stored, env)?
+            if v.code != 0 {
+                let msg = if v.code == 403 { "${v.msg}${CHANGE_SUFFIX}" } else { v.msg.clone() }
+                fail refusal(v.code, msg)
+            }
+        }
+    }
+}
