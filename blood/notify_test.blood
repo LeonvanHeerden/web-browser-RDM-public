@@ -1,0 +1,45 @@
+namespace wrm.notify
+
+// The pure rules of the notification prefs and events (notify.blood): the event list, the HH:MM check, the
+// defaults of the language and the zone, and the refusal of a zone the server lacks.
+// Invented names only.
+
+test "notify: the event list has Go's 34 events, and an unknown one is not an event" {
+    assert events().len() == 34
+    assert event_known("security.alert")
+    assert event_known("access.expiring")
+    assert !event_known("security.nope")
+    assert !event_known("")
+}
+
+test "notify: quiet hours are HH:MM, an hour to 23 and a minute to 59, with two digits each" {
+    assert hhmm_ok("22:00")
+    assert hhmm_ok("00:59")
+    assert hhmm_ok("23:59")
+    assert !hhmm_ok("9:00")
+    assert !hhmm_ok("24:00")
+    assert !hhmm_ok("23:60")
+    assert !hhmm_ok("+1:00")
+    assert !hhmm_ok("07:0")
+    assert !hhmm_ok("07:00:00")
+    assert !hhmm_ok("")
+}
+
+test "notify: the language is hr or en, and an empty zone is UTC" {
+    let p = prefs_fixed(Prefs { quiet_enabled: true, quiet_start: "22:00", quiet_end: "07:00", tz: "", lang: "fr" })
+    assert p.lang == "en"
+    assert p.tz == "UTC"
+    let h = prefs_fixed(Prefs { quiet_enabled: false, quiet_start: "22:00", quiet_end: "07:00", tz: "UTC", lang: "hr" })
+    assert h.lang == "hr"
+    assert defaults().lang == "en"
+}
+
+test "notify: the prefs pass with UTC and valid hours, and a zone the server lacks is refused first" {
+    provide { std.sys.MemFs } {
+        assert prefs_problem(defaults()).is_none()
+        let bad_zone = prefs_problem(Prefs { quiet_enabled: true, quiet_start: "9:00", quiet_end: "07:00", tz: "Mars/Base", lang: "en" })
+        assert (bad_zone ?? "") == "unknown time zone \"Mars/Base\""
+        let bad_hours = prefs_problem(Prefs { quiet_enabled: true, quiet_start: "9:00", quiet_end: "07:00", tz: "UTC", lang: "en" })
+        assert (bad_hours ?? "") == "quiet hours: use HH:MM"
+    }
+}

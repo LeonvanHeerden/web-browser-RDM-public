@@ -1,0 +1,51 @@
+namespace wrm.serve
+
+// The SIEM destinations as their own service (admin_siem_routes.blood; siem.go apiAdminSIEMHandler). WrmApi is at
+// the derive's method limit, so these routes live here and WrmApi mounts them under /api (serve.blood, siem_api).
+// The paths below are relative to that mount. The handlers check the sign-in, the administrator and the refusals
+// themselves. The jsonl kind only: the other kinds are refused (PORTING.md, the SIEM paragraphs).
+@derive(http.Api)
+service SiemApi {
+    @http.get(path: "/admin/siem")
+    @http.request(req)
+    fn admin_siem_list(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/admin/siem")
+    @http.request(req)
+    fn admin_siem_create(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/admin/siem/{id}")
+    @http.request(req)
+    fn admin_siem_update(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/admin/siem/{id}")
+    @http.request(req)
+    fn admin_siem_delete(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/admin/siem/{id}/test")
+    @http.request(req)
+    fn admin_siem_test(id: str, req: http.Request) -> http.Response fails { http.Answered }
+}
+
+priv layer SiemApiLive: SiemApi needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    fn admin_siem_list(req: http.Request) -> http.Response fails { http.Answered } {
+        admin_siem_list_route(req)?
+    }
+
+    fn admin_siem_create(req: http.Request) -> http.Response fails { http.Answered } {
+        admin_siem_create_route(req)?
+    }
+
+    fn admin_siem_update(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        admin_siem_update_route(id, req)?
+    }
+
+    fn admin_siem_delete(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        admin_siem_delete_route(id, req)?
+    }
+
+    fn admin_siem_test(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        admin_siem_test_route(id, req)?
+    }
+
+}

@@ -1,0 +1,259 @@
+namespace wrm.notify
+
+// The notification subscriptions and quiet hours of Go's notify.go: the tables notify_channels,
+// notify_subscriptions, notify_prefs and notify_pending (Go's DDL), the list of events, the prefs rules, and the
+// reads and the writes of a user's subscriptions and prefs. Delivery is not ported. Every channel kind leaves the
+// machine (PORTING.md, the notifications paragraph), so this build creates no channel, sends nothing and queues
+// nothing: notify_pending is created and read for its count, and only the channels another server made can appear.
+
+pub const CHANNEL_NOT_PORTED: str = "Notification channels are not ported to this build yet: a subscription to a channel made by another server cannot be checked here. Subscribe in WRM PRO."
+pub const NOTIFY_DB_DOWN: str = "The notification settings cannot be read right now. Try again in a moment."
+
+const DDL_CHANNELS: str = "CREATE TABLE IF NOT EXISTS notify_channels (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL DEFAULT '',
+		kind TEXT NOT NULL DEFAULT '',
+		config TEXT NOT NULL DEFAULT '',
+		enabled INTEGER NOT NULL DEFAULT 1,
+		user_address INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT NOT NULL DEFAULT '',
+		updated_at TEXT NOT NULL DEFAULT '',
+		last_sent_at TEXT NOT NULL DEFAULT '',
+		last_error TEXT NOT NULL DEFAULT '')"
+
+const DDL_SUBSCRIPTIONS: str = "CREATE TABLE IF NOT EXISTS notify_subscriptions (
+		user_id INTEGER NOT NULL,
+		event TEXT NOT NULL,
+		channel_id INTEGER NOT NULL,
+		address TEXT NOT NULL DEFAULT '',
+		PRIMARY KEY (user_id, event, channel_id))"
+
+const DDL_PREFS: str = "CREATE TABLE IF NOT EXISTS notify_prefs (
+		user_id INTEGER PRIMARY KEY,
+		quiet_enabled INTEGER NOT NULL DEFAULT 0,
+		quiet_start TEXT NOT NULL DEFAULT '22:00',
+		quiet_end TEXT NOT NULL DEFAULT '07:00',
+		tz TEXT NOT NULL DEFAULT 'UTC',
+		lang TEXT NOT NULL DEFAULT 'en')"
+
+const DDL_PENDING: str = "CREATE TABLE IF NOT EXISTS notify_pending (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id INTEGER NOT NULL,
+		channel_id INTEGER NOT NULL,
+		address TEXT NOT NULL DEFAULT '',
+		event TEXT NOT NULL DEFAULT '',
+		title TEXT NOT NULL DEFAULT '',
+		body TEXT NOT NULL DEFAULT '',
+		created_at TEXT NOT NULL DEFAULT '',
+		holder TEXT NOT NULL DEFAULT '')"
+
+const DDL_INDEX_PENDING: str = "CREATE INDEX IF NOT EXISTS ix_notify_pending_user ON notify_pending(user_id, channel_id)"
+const DDL_INDEX_SUBS: str = "CREATE INDEX IF NOT EXISTS ix_notify_subs_channel ON notify_subscriptions(channel_id)"
+
+// The tables, created additively (Go's ensureTable): a database the Go binary made has them already.
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(DDL_CHANNELS)?
+    sql.exec_script(DDL_SUBSCRIPTIONS)?
+    sql.exec_script(DDL_PREFS)?
+    sql.exec_script(DDL_PENDING)?
+    sql.exec_script(DDL_INDEX_PENDING)?
+    sql.exec_script(DDL_INDEX_SUBS)?
+}
+
+// The channel fields the list reads (loadNotifyChannels, enabled only, ordered as Go orders them).
+@derive(sql.Row)
+pub struct ChannelRow {
+    id: i64,
+    name: str,
+    kind: str,
+    user_address: i64,
+}
+
+// One stored subscription of a user.
+@derive(sql.Row)
+pub struct SubRow {
+    event: str,
+    channel_id: i64,
+    address: str,
+}
+
+@derive(sql.Row)
+priv struct PrefsRow {
+    quiet_enabled: i64,
+    quiet_start: str,
+    quiet_end: str,
+    tz: str,
+    lang: str,
+}
+
+// The quiet hours and the language and zone of a user (notifyPrefs).
+pub struct Prefs {
+    quiet_enabled: bool,
+    quiet_start: str,
+    quiet_end: str,
+    tz: str,
+    lang: str,
+}
+
+// The events a subscription may name (Go's notifyEvents, in Go's order).
+pub fn events() -> Vec<str> {
+    let out = Vec.new<str>()
+    for e in [
+        "monitor.problem", "monitor.recovered", "status.down", "status.up", "credential.rotation_due", "credential.rotation_incomplete",
+        "git.new_version", "git.drift", "git.unreachable", "git.functionality_problem", "git.functionality_recovered", "git.server_problem", "git.server_recovered",
+        "git.deploy_started", "git.deploy_done", "git.deploy_failed", "git.restart_scheduled", "git.restart_done", "git.job_upcoming",
+        "security.break_glass_login", "security.alert", "ai.approval", "storage.down", "storage.up", "backup.failed", "backup.recovery", "file_storage.failed",
+        "chain.scenario_changed", "chain.check_changed", "chain.node_down", "chain.node_up", "access.requested", "access.decided", "access.expiring",
+    ] {
+        out.push(e.clone())
+    }
+    out
+}
+
+// Whether an event is one of them (validNotifyEvent).
+pub fn event_known(e: str) -> bool {
+    let all = events()
+    let k: u64 = 0
+    while k < all.len() {
+        if all[k] == e {
+            return true
+        }
+        k = k + 1
+    }
+    false
+}
+
+// The address field of a channel kind that has one (notifyKinds: Address). Other kinds have none.
+pub fn address_field_of(kind: str) -> str {
+    if kind == "email" {
+        "to"
+    } else if kind == "telegram" {
+        "chat_id"
+    } else if kind == "ntfy" {
+        "topic"
+    } else if kind == "pushover" {
+        "user_key"
+    } else {
+        ""
+    }
+}
+
+// The prefs of a user before any change (loadNotifyPrefs' defaults).
+pub fn defaults() -> Prefs {
+    Prefs { quiet_enabled: false, quiet_start: "22:00", quiet_end: "07:00", tz: "UTC", lang: "en" }
+}
+
+// Exactly two ASCII digits, as a number (no sign, no space).
+priv fn two_digits(s: str) -> Option<i64> {
+    if s.len() != 2 || s.contains("+") || s.contains("-") || s.contains(" ") {
+        return .None
+    }
+    wrm.access_policy.go_atoi(s)
+}
+
+// HH:MM: an hour to 23 and a minute to 59 (Go's hhmmRe).
+pub fn hhmm_ok(s: str) -> bool {
+    let parts = s.split(":")
+    if parts.len() != 2 {
+        return false
+    }
+    let h = two_digits(parts[0])
+    let m = two_digits(parts[1])
+    match h {
+        .Some(hv) => match m {
+            .Some(mv) => hv <= 23 && mv <= 59,
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+// The language is hr, else en; an empty zone is UTC (notifyPrefs.validate, the defaults part).
+pub fn prefs_fixed(p: Prefs) -> Prefs {
+    let lang = if p.lang == "hr" { "hr" } else { "en" }
+    let tz = if p.tz.len() == 0 { "UTC" } else { p.tz.clone() }
+    Prefs { quiet_enabled: p.quiet_enabled, quiet_start: p.quiet_start.clone(), quiet_end: p.quiet_end.clone(), tz: tz, lang: lang }
+}
+
+// Whether the server has the zone: UTC, or a file of that name under the system zone database (as Go's
+// LoadLocation reads it on Linux; the ZONEINFO variable is not read). A folder is not a zone.
+priv fn zone_known(tz: str) -> bool needs { std.sys.Fs } {
+    if tz == "UTC" {
+        return true
+    }
+    if tz.len() == 0 || tz.len() > 64 || tz.contains("..") || tz.starts_with("/") {
+        return false
+    }
+    let path = "/usr/share/zoneinfo/${tz}"
+    let found = try {
+        match std.sys.Fs.stat(path)?.kind {
+            std.sys.FileKind.Dir => false,
+            _ => true,
+        }
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    found
+}
+
+// The refusal of the prefs, in Go's order (the zone, then the quiet hours). None when they pass.
+pub fn prefs_problem(p: Prefs) -> Option<str> needs { std.sys.Fs } {
+    if !zone_known(p.tz.clone()) {
+        return .Some("unknown time zone \"${p.tz}\"")
+    }
+    if !hhmm_ok(p.quiet_start.clone()) || !hhmm_ok(p.quiet_end.clone()) {
+        return .Some("quiet hours: use HH:MM")
+    }
+    .None
+}
+
+// The channels the user may be subscribed through now (enabled ones, Go's loadNotifyChannels order).
+pub fn enabled_channels() -> Vec<ChannelRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, kind, user_address FROM notify_channels WHERE enabled = 1 ORDER BY name COLLATE NOCASE, id".query_as<ChannelRow>()?
+}
+
+// The subscriptions of a user, ordered by event and channel (Go's GET).
+pub fn subscriptions_of(user_id: i64) -> Vec<SubRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT event, channel_id, address FROM notify_subscriptions WHERE user_id = $user_id ORDER BY event, channel_id".query_as<SubRow>()?
+}
+
+// The number of queued messages of a user (Go's GET reports it).
+pub fn pending_of(user_id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM notify_pending WHERE user_id = $user_id".scalar<i64>()?
+}
+
+// The stored prefs of a user, or the defaults when none are stored (loadNotifyPrefs).
+pub fn prefs_of(user_id: i64) -> Prefs needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT quiet_enabled, quiet_start, quiet_end, tz, lang FROM notify_prefs WHERE user_id = $user_id".query_as<PrefsRow>()?
+    if rows.len() == 0 {
+        return defaults()
+    }
+    let r = rows[0].clone()
+    Prefs { quiet_enabled: r.quiet_enabled == 1, quiet_start: r.quiet_start.clone(), quiet_end: r.quiet_end.clone(), tz: r.tz.clone(), lang: r.lang.clone() }
+}
+
+// The write of a PUT (apiNotifyHandler, one transaction): the subscriptions to the enabled channels are
+// dropped, the ones of deleted channels go, and the prefs are stored when the request sent them. The request
+// adds no subscription (each one names a channel this build refuses), so none is written here.
+pub fn save(user_id: i64, chans: Vec<ChannelRow>, prefs: Option<Prefs>) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut t: sql.Tx| -> () {
+        let k: u64 = 0
+        while k < chans.len() {
+            let cid = chans[k].id
+            let _ = t.exec(sql"DELETE FROM notify_subscriptions WHERE user_id = $user_id AND channel_id = $cid")?
+            k = k + 1
+        }
+        let _ = t.exec(sql"DELETE FROM notify_subscriptions WHERE user_id = $user_id AND channel_id NOT IN (SELECT id FROM notify_channels)")?
+        match prefs {
+            .Some(p) => {
+                let qe: i64 = if p.quiet_enabled { 1 } else { 0 }
+                let qs = p.quiet_start.clone()
+                let qn = p.quiet_end.clone()
+                let tz = p.tz.clone()
+                let lang = p.lang.clone()
+                let _ = t.exec(sql"INSERT INTO notify_prefs (user_id, quiet_enabled, quiet_start, quiet_end, tz, lang) VALUES ($user_id, $qe, $qs, $qn, $tz, $lang) ON CONFLICT(user_id) DO UPDATE SET quiet_enabled = excluded.quiet_enabled, quiet_start = excluded.quiet_start, quiet_end = excluded.quiet_end, tz = excluded.tz, lang = excluded.lang")?
+            },
+            .None => {},
+        }
+    })?
+}

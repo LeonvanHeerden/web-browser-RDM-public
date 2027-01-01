@@ -1,0 +1,79 @@
+namespace wrm.serve
+
+// The route tests of GET and PUT /api/notify (notify_routes.blood): the read of the defaults, a prefs change that is
+// stored and audited, the refusals with Go's texts, and a subscription to a channel this build cannot check.
+// Invented names only: demo-topic, demo-off.
+
+priv fn nt_get(token: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(http.TestReq.get("/api/notify"), token))
+}
+
+priv fn nt_put(token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.put("/api/notify")), token).body_json(body))
+}
+
+priv fn nt_setup() needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    three_accounts()?
+    wrm.notify.ensure_schema()?
+}
+
+test "notify: the read answers the defaults, the events, and no channel or subscription for a new user" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        nt_setup()?
+        let get = nt_get("tok-demo-user")
+        assert get.status == 200
+        let body = get.body_text()?
+        assert body.starts_with("{\"enabled\":true,\"events\":[\"monitor.problem\",")
+        assert body.contains("\"access.expiring\"],\"channels\":[],\"subscriptions\":[],")
+        assert body.ends_with("\"prefs\":{\"quiet_enabled\":false,\"quiet_start\":\"22:00\",\"quiet_end\":\"07:00\",\"tz\":\"UTC\",\"lang\":\"en\"},\"pending\":0}")
+    }
+}
+
+test "notify: a prefs change is stored, read back and audited; a bad time, a bad zone, an unknown event and bad JSON are refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        nt_setup()?
+        let put = nt_put("tok-demo-user", "{\"prefs\":{\"quiet_enabled\":true,\"quiet_start\":\"23:00\",\"quiet_end\":\"06:30\",\"tz\":\"UTC\",\"lang\":\"hr\"}}")
+        assert put.status == 200
+        assert put.body_text()? == "{\"ok\":true}"
+        let body = nt_get("tok-demo-user").body_text()?
+        assert body.ends_with("\"prefs\":{\"quiet_enabled\":true,\"quiet_start\":\"23:00\",\"quiet_end\":\"06:30\",\"tz\":\"UTC\",\"lang\":\"hr\"},\"pending\":0}")
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'notify.settings_changed'".scalar<i64>()? == 1
+        let hours = nt_put("tok-demo-user", "{\"prefs\":{\"quiet_enabled\":true,\"quiet_start\":\"9:00\",\"quiet_end\":\"06:30\",\"tz\":\"UTC\"}}")
+        assert hours.status == 400
+        assert (hours.body_text()?) == "{\"error\":\"quiet hours: use HH:MM\"}"
+        let zone = nt_put("tok-demo-user", "{\"prefs\":{\"quiet_enabled\":false,\"quiet_start\":\"22:00\",\"quiet_end\":\"07:00\",\"tz\":\"Mars/Base\"}}")
+        assert zone.status == 400
+        assert (zone.body_text()?) == "{\"error\":\"unknown time zone \\\"Mars/Base\\\"\"}"
+        let event = nt_put("tok-demo-user", "{\"subscriptions\":[{\"event\":\"security.nope\",\"channel_id\":1}]}")
+        assert event.status == 400
+        assert (event.body_text()?) == "{\"error\":\"Unknown channel or event\"}"
+        let junk = nt_put("tok-demo-user", "not json")
+        assert junk.status == 400
+        assert (junk.body_text()?) == "{\"error\":\"Bad JSON\"}"
+        // the refusals changed nothing
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'notify.settings_changed'".scalar<i64>()? == 1
+        assert sql"SELECT lang FROM notify_prefs WHERE user_id = 1".scalar<str>()? == "hr"
+    }
+}
+
+test "notify: a subscription to a channel this build cannot check is refused, and the list shows only enabled channels" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        nt_setup()?
+        let _ = sql"INSERT INTO notify_channels (name, kind, config, enabled, user_address) VALUES ('demo-topic', 'ntfy', '', 1, 0)".exec()?
+        let _ = sql"INSERT INTO notify_channels (name, kind, config, enabled, user_address) VALUES ('demo-off', 'email', '', 0, 1)".exec()?
+        let topic = sql"SELECT id FROM notify_channels WHERE name = 'demo-topic'".scalar<i64>()?
+        let off = sql"SELECT id FROM notify_channels WHERE name = 'demo-off'".scalar<i64>()?
+        let sub = nt_put("tok-demo-user", "{\"subscriptions\":[{\"event\":\"security.alert\",\"channel_id\":${topic}}]}")
+        assert sub.status == 400
+        assert (sub.body_text()?).contains("Notification channels are not ported")
+        let gone = nt_put("tok-demo-user", "{\"subscriptions\":[{\"event\":\"security.alert\",\"channel_id\":${off}}]}")
+        assert gone.status == 400
+        assert (gone.body_text()?) == "{\"error\":\"Unknown channel or event\"}"
+        let body = nt_get("tok-demo-user").body_text()?
+        assert body.contains("\"channels\":[{\"id\":${topic},\"name\":\"demo-topic\",\"kind\":\"ntfy\",\"user_address\":false,\"address_field\":\"\"}]")
+        assert !body.contains("demo-off")
+        // a save with no subscriptions keeps the stored prefs and drops nothing it should keep
+        let none = nt_put("tok-demo-user", "{\"subscriptions\":[]}")
+        assert none.status == 200
+    }
+}

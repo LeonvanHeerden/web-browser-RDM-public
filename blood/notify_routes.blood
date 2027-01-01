@@ -1,0 +1,236 @@
+namespace wrm.serve
+
+// The notification routes (Go's apiNotifyHandler: GET and PUT /api/notify). The subscriptions and the quiet hours
+// are stored and read; a subscription can only name a channel that another server made, and this build cannot
+// check it, so it is refused. The test message, the channel admin and the queue are not ported (PORTING.md).
+
+priv const NOTIFY_BODY_CAP: u64 = 65536
+priv const NOTIFY_BAD_JSON: str = "Bad JSON"
+
+// The body of a PUT (Go's struct: subscriptions and prefs, unknown fields ignored).
+@derive(std.Json)
+priv struct NotifySubIn {
+    event: Option<str>,
+    channel_id: Option<i64>,
+    address: Option<str>,
+}
+
+@derive(std.Json)
+priv struct NotifyPrefsIn {
+    quiet_enabled: Option<bool>,
+    quiet_start: Option<str>,
+    quiet_end: Option<str>,
+    tz: Option<str>,
+    lang: Option<str>,
+}
+
+@derive(std.Json)
+priv struct NotifyBody {
+    subscriptions: Option<Vec<NotifySubIn>>,
+    prefs: Option<NotifyPrefsIn>,
+}
+
+priv fn notify_ok(move body: str) -> http.Response {
+    http.Response.text(200, body).with_content_type("application/json")
+}
+
+priv fn notify_flag(b: bool) -> str {
+    if b { "true" } else { "false" }
+}
+
+priv fn notify_join(parts: Vec<str>) -> str {
+    let out = ""
+    let k: u64 = 0
+    while k < parts.len() {
+        if k > 0 {
+            out.push(",")
+        }
+        out.push(parts[k].clone())
+        k = k + 1
+    }
+    out
+}
+
+// The body of a PUT; a null body is an empty object. A body that does not decode is Bad JSON (None).
+priv fn notify_decode(bytes: [u8]) -> Option<NotifyBody> {
+    let out = try {
+        let root: std.json.Value = std.json.decode_bytes<std.json.Value>(bytes)?
+        let b: NotifyBody = match root {
+            std.json.Value.Null => std.json.decode_bytes<NotifyBody>(std.bytes.of_str("{}").view_of())?,
+            _ => std.json.decode_bytes<NotifyBody>(bytes)?,
+        }
+        .Some(b)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    out
+}
+
+// The prefs a request sends: an absent field is the zero value, as Go's decoder leaves it (validation then fills in).
+priv fn notify_prefs_in(p: NotifyPrefsIn) -> wrm.notify.Prefs {
+    wrm.notify.Prefs {
+        quiet_enabled: p.quiet_enabled ?? false,
+        quiet_start: p.quiet_start.clone() ?? "",
+        quiet_end: p.quiet_end.clone() ?? "",
+        tz: p.tz.clone() ?? "",
+        lang: p.lang.clone() ?? "",
+    }
+}
+
+// One enabled channel as Go's GET lists it: the address field only when the user gives an address of their own.
+priv fn notify_channel_json(c: wrm.notify.ChannelRow) -> str {
+    let user_address = c.user_address != 0
+    let field = if user_address { wrm.notify.address_field_of(c.kind.clone()) } else { "" }
+    let id_text = std.text.show(c.id)
+    let name_q = jstr(c.name.clone())
+    let kind_q = jstr(c.kind.clone())
+    let ua = notify_flag(user_address)
+    let field_q = jstr(field)
+    "{\"id\":${id_text},\"name\":${name_q},\"kind\":${kind_q},\"user_address\":${ua},\"address_field\":${field_q}}"
+}
+
+priv fn notify_prefs_json(p: wrm.notify.Prefs) -> str {
+    let qe = notify_flag(p.quiet_enabled)
+    let qs = jstr(p.quiet_start.clone())
+    let qn = jstr(p.quiet_end.clone())
+    let tz = jstr(p.tz.clone())
+    let lang = jstr(p.lang.clone())
+    "{\"quiet_enabled\":${qe},\"quiet_start\":${qs},\"quiet_end\":${qn},\"tz\":${tz},\"lang\":${lang}}"
+}
+
+// The GET body, in Go's field order: enabled, events, channels, subscriptions, prefs, pending.
+priv fn notify_get_json(user: i64, enabled: bool) -> str needs { sql.Db } fails { sql.Error } {
+    let evs = wrm.notify.events()
+    let ev_parts = Vec.new<str>()
+    let k: u64 = 0
+    while k < evs.len() {
+        ev_parts.push(jstr(evs[k].clone()))
+        k = k + 1
+    }
+    let chans = wrm.notify.enabled_channels()?
+    let ch_parts = Vec.new<str>()
+    k = 0
+    while k < chans.len() {
+        ch_parts.push(notify_channel_json(chans[k].clone()))
+        k = k + 1
+    }
+    let subs = wrm.notify.subscriptions_of(user)?
+    let sub_parts = Vec.new<str>()
+    k = 0
+    while k < subs.len() {
+        let ev_q = jstr(subs[k].event.clone())
+        let cid = std.text.show(subs[k].channel_id)
+        let addr_q = jstr(subs[k].address.clone())
+        sub_parts.push("{\"event\":${ev_q},\"channel_id\":${cid},\"address\":${addr_q}}")
+        k = k + 1
+    }
+    let prefs = wrm.notify.prefs_of(user)?
+    let pending = std.text.show(wrm.notify.pending_of(user)?)
+    let en = notify_flag(enabled)
+    let evs_text = notify_join(ev_parts)
+    let chs_text = notify_join(ch_parts)
+    let subs_text = notify_join(sub_parts)
+    let prefs_text = notify_prefs_json(prefs)
+    "{\"enabled\":${en},\"events\":[${evs_text}],\"channels\":[${chs_text}],\"subscriptions\":[${subs_text}],\"prefs\":${prefs_text},\"pending\":${pending}}"
+}
+
+// The audit details of a PUT (Go's map: quiet_hours, when prefs were sent, then subscriptions).
+priv fn notify_settings_details(prefs: Option<wrm.notify.Prefs>) -> str {
+    match prefs {
+        .Some(p) => {
+            let qh_text = if p.quiet_enabled { "${p.quiet_start}–${p.quiet_end} ${p.tz}" } else { "off" }
+            let qh = jstr(qh_text)
+            "{\"quiet_hours\":${qh},\"subscriptions\":[]}"
+        },
+        .None => "{\"subscriptions\":[]}",
+    }
+}
+
+pub fn notify_get(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { http.Answered } {
+    let user = session_user(req)?
+    let out = try {
+        wrm.store.ensure_schema()?
+        wrm.notify.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let enabled = wrm.settings.setting_bool("notifications_enabled", stored, env)
+        notify_ok(notify_get_json(user, enabled)?)
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, wrm.notify.NOTIFY_DB_DOWN) },
+    }
+    out
+}
+
+pub fn notify_put(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered } {
+    if csrf_blocked(req) {
+        return json_error(403, CSRF_MESSAGE)
+    }
+    let user = session_user(req)?
+    let bytes = req.body_bytes()
+    if bytes.len() > NOTIFY_BODY_CAP {
+        return json_error(400, NOTIFY_BAD_JSON)
+    }
+    let body = match notify_decode(bytes) {
+        .Some(b) => b,
+        .None => return json_error(400, NOTIFY_BAD_JSON),
+    }
+    let out = try {
+        wrm.store.ensure_schema()?
+        wrm.notify.ensure_schema()?
+        let stored = wrm.store.load_all()?
+        let env = env_map()
+        let sub_list = body.subscriptions.clone() ?? Vec.new<NotifySubIn>()
+        if sub_list.len() > 200 {
+            return json_error(400, "Too many subscriptions")
+        }
+        let chans = wrm.notify.enabled_channels()?
+        let chan_ids = Vec.new<i64>()
+        let c: u64 = 0
+        while c < chans.len() {
+            chan_ids.push(chans[c].id)
+            c = c + 1
+        }
+        let listed = false
+        let k: u64 = 0
+        while k < sub_list.len() {
+            let ch_id = sub_list[k].channel_id ?? 0
+            let ev = sub_list[k].event.clone() ?? ""
+            let known_channel = false
+            let j: u64 = 0
+            while j < chan_ids.len() {
+                if chan_ids[j] == ch_id {
+                    known_channel = true
+                }
+                j = j + 1
+            }
+            if !known_channel || !wrm.notify.event_known(ev) {
+                return json_error(400, "Unknown channel or event")
+            }
+            listed = true
+            k = k + 1
+        }
+        if listed {
+            return json_error(400, wrm.notify.CHANNEL_NOT_PORTED)
+        }
+        let fixed: Option<wrm.notify.Prefs> = match body.prefs.clone() {
+            .Some(p) => .Some(wrm.notify.prefs_fixed(notify_prefs_in(p))),
+            .None => .None,
+        }
+        let problem: Option<str> = match fixed.clone() {
+            .Some(p) => wrm.notify.prefs_problem(p),
+            .None => .None,
+        }
+        match problem {
+            .Some(m) => return json_error(400, m),
+            .None => {},
+        }
+        wrm.notify.save(user, chans, fixed.clone())?
+        let details = notify_settings_details(fixed)
+        let ip = ip_of(req, stored, env)
+        audit_write(stored, env, ip, user, username_of(user), "notify.settings_changed", "", details)
+        notify_ok("{\"ok\":true}")
+    } catch {
+        _ => fail http.Answered { answer: json_error(503, wrm.notify.NOTIFY_DB_DOWN) },
+    }
+    out
+}
