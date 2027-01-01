@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 )
@@ -32,7 +33,7 @@ func createFirstAdmin(r *http.Request, username, hash, now string, c firstRunCho
 		spec, _ := settingSpecFor(s[0])
 		v, err := validateSetting(spec, s[1])
 		if err != nil {
-			return 0, err
+			return 0, firstRunChoiceError{fmt.Errorf("%s: %w", s[0], err)}
 		}
 		chosen = append(chosen, [2]string{s[0], v})
 	}
@@ -61,33 +62,73 @@ func createFirstAdmin(r *http.Request, username, hash, now string, c firstRunCho
 			tx.count(storeDeviation, "require_https", https, levelNeed(level, "require_https"), level, firstRunHTTPNote, id, username, time.Now().UTC().Format(time.RFC3339))
 		}
 	})
-	if err == nil {
+	settingsWrite.Unlock()
+	if errors.Is(err, errFirstAdminExists) {
+		return 0, err
+	}
+
+	// done makes the stored choices count in the running server. by is nil in the background.
+	done := func(by *http.Request, id int) {
+		settingsWrite.Lock()
 		settingsStore.Lock()
 		for _, s := range chosen {
 			settingsStore.values[s[0]] = s[1]
 		}
 		settingsStore.Unlock()
+		settingsWrite.Unlock()
+		clearSetupCode()
+		if len(chosen) > 0 {
+			tellNodes(msgSettings, 0, nil)
+		}
+		auditLogAs(by, id, username, "auth.register", "", map[string]bool{"admin": true})
+		if c.profile != "" && !settingLocked("install_profile") {
+			auditLogAs(by, id, username, "access.install_profile_set", c.profile, map[string]string{"profile": c.profile, "access_mode": c.mode})
+		}
+		if level != "" {
+			auditLogAs(by, id, username, "security.level_changed", level, map[string]string{"from": "home", "to": level, "by": "first-run screen"})
+			if overHTTP {
+				auditDeviation(by, id, username, "require_https", https, level, firstRunHTTPNote)
+			}
+			// What this cannot raise now, the next start raises.
+			settingsChanged(id, enforceSecurityLevel(by, id, "first-run screen"))
+		}
 	}
-	settingsWrite.Unlock()
-	if err != nil {
-		return 0, err
+	if err == nil {
+		done(r, id)
+		return id, nil
 	}
 
-	clearSetupCode()
-	if len(chosen) > 0 {
-		tellNodes(msgSettings, 0, nil)
+	// The database may have stored everything although its answer was lost. The salted hash says
+	// whether an account is the one of this request.
+	stored := func() (int, error) {
+		found := 0
+		err := db.QueryRow(`SELECT id FROM users WHERE username=? AND password_hash=?`, username, hash).Scan(&found)
+		return found, noRow(err)
 	}
-	auditLogAs(r, id, username, "auth.register", "", map[string]bool{"admin": true})
-	if c.profile != "" && !settingLocked("install_profile") {
-		auditLogAs(r, id, username, "access.install_profile_set", c.profile, map[string]string{"profile": c.profile, "access_mode": c.mode})
+	found, readErr := stored()
+	if readErr == nil && found == 0 {
+		return 0, err
 	}
-	if level != "" {
-		auditLogAs(r, id, username, "security.level_changed", level, map[string]string{"from": "home", "to": level, "by": "first-run screen"})
-		if overHTTP {
-			auditDeviation(r, id, username, "require_https", https, level, firstRunHTTPNote)
+	if readErr == nil {
+		done(r, found)
+		return found, nil
+	}
+	go func() {
+		for range 300 {
+			time.Sleep(firstAdminRetry)
+			if found, err := stored(); err == nil {
+				if found != 0 {
+					done(nil, found)
+				}
+				return
+			}
 		}
-		// Each start raises what is still below the level, so this may also end half-way.
-		settingsChanged(id, enforceSecurityLevel(r, id, "first-run screen"))
-	}
-	return id, nil
+		logLine("first run: the database does not say whether the administrator account was stored; restart WRM when it answers")
+	}()
+	return 0, err
 }
+
+var firstAdminRetry = 2 * time.Second
+
+// firstRunChoiceError is about a value of the form, not about the database.
+type firstRunChoiceError struct{ error }

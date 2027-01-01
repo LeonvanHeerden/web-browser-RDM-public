@@ -8938,9 +8938,9 @@ async function doAuth() {
       body: JSON.stringify(body)
     });
     const data = await res.json().catch(() => ({}));
+    if (res.headers.get('X-WRM-Restart-Required') === '1') setTimeout(() => { if (typeof showToast === 'function') showToast(t('sec_https_restart'), 'info', 12000); }, 900);
     if (!res.ok && await accountMadeAnyway(res)) return;
     if (!res.ok) { authErr('auth-error', data.error || t('auth_failed')); return; }
-    if (res.headers.get('X-WRM-Restart-Required') === '1') setTimeout(() => { if (typeof showToast === 'function') showToast(t('sec_https_restart'), 'info', 12000); }, 900);
     if (data.mfa_required) { showMFAStep(data.mfa_token, data.mfa_methods); return; }
     document.getElementById('auth-pass').value = '';
     if (data.pending_confirmation) {

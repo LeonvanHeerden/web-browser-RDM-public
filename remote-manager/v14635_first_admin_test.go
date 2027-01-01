@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The first-run screen stores the administrator and its choices together. Whatever the database
@@ -103,5 +105,40 @@ func TestV14635FirstAdminAllOrNothing(t *testing.T) {
 	}
 	if w := post("/api/auth/register", code); w.Code != 403 {
 		t.Errorf("a second administrator: %d %s", w.Code, w.Body)
+	}
+
+	// The database stores everything, but its answer is lost: the choices count all the same.
+	code = fresh()
+	d.lost.Store(true)
+	if w := post("/api/auth/register", code); w.Code != 200 {
+		t.Errorf("lost COMMIT answer: %d %s", w.Code, w.Body)
+	}
+	complete("lost COMMIT answer")
+
+	// Nor can it be asked whether the account is there: that is settled in the background.
+	old := firstAdminRetry
+	firstAdminRetry = 20 * time.Millisecond
+	defer func() { firstAdminRetry = old }()
+	code = fresh()
+	d.failOn(func(q string) bool { return strings.Contains(q, "password_hash=?") })
+	d.lost.Store(true)
+	if w := post("/api/auth/register", code); w.Code != 503 {
+		t.Errorf("unknown outcome: %d %s", w.Code, w.Body)
+	}
+	d.failOn(func(string) bool { return false })
+	for range 250 {
+		if settingBool("require_2fa") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	complete("unknown outcome")
+
+	// A list the settings refuse is the form's fault, not the database's.
+	fresh()
+	_, err := createFirstAdmin(httptest.NewRequest("POST", "/", nil), "demo-boss", "x", "", firstRunChoices{mode: accessModeAllowlist, cidrs: strings.Repeat("192.0.2.0/24,", 400)})
+	var choice firstRunChoiceError
+	if n, _ := accountCount(); !errors.As(err, &choice) || n != 0 {
+		t.Errorf("too long a list: %v, %d accounts", err, n)
 	}
 }

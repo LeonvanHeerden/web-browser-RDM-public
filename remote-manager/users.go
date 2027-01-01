@@ -850,7 +850,11 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 			id = int(n)
 		}
 	}
+	var choice firstRunChoiceError
 	switch {
+	case errors.As(err, &choice):
+		jsonError(w, choice.Error(), 400)
+		return
 	case errors.Is(err, errFirstAdminExists):
 		jsonError(w, err.Error(), 409)
 		return
