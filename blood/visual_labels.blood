@@ -1,0 +1,68 @@
+namespace wrm.visual_labels
+
+// Blood port of the visual labels (remote-manager/visual_labels.go and the table that
+// initVisualLabels creates in main.go): one colour and one icon per folder, kind 'folder'.
+// The rules are validateVisualLabel's: the colour is empty or #RRGGBB, the icon is empty or
+// one of the icon names. Only the folder kind is read and written here. A connection's label
+// stays refused by the connections API (CONN_LABEL_NOT_PORTED), so no connection row is read.
+//
+// Additive: CREATE TABLE IF NOT EXISTS, the statement Go's ensureTable runs.
+
+priv const VISUAL_LABELS_DDL: str = "CREATE TABLE IF NOT EXISTS visual_labels (kind TEXT NOT NULL, ref_id INTEGER NOT NULL, user_id INTEGER NOT NULL, color TEXT NOT NULL DEFAULT '', icon TEXT NOT NULL DEFAULT '', PRIMARY KEY(kind,ref_id))"
+
+// One label row: the folder's id and its values (empty text when Go stored none).
+@derive(sql.Row)
+pub struct LabelRow {
+    ref_id: i64,
+    color: str,
+    icon: str,
+}
+
+// visualIcons (visual_labels.go): the icon names a label may use.
+priv fn icon_names() -> Vec<str> {
+    [ "server", "rack", "network", "router", "switch", "database", "storage", "backup", "security", "cloud", "monitoring", "video", "broadcast", "encoder", "audio", "terminal", "linux", "windows" ]
+}
+
+// The table, created when it is missing (Go's initVisualLabels).
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(VISUAL_LABELS_DDL)?
+}
+
+// validateVisualLabel: the message Go gives for a label that may not be stored, or None.
+pub fn problem(color: str, icon: str) -> Option<str> {
+    if color.len() > 0 && !hex_color(color) {
+        return .Some("color must be #RRGGBB or empty")
+    }
+    if icon.len() > 0 && !icon_names().contains(icon) {
+        return .Some("unsupported visual icon")
+    }
+    .None
+}
+
+// #RRGGBB with hex digits of either case (visualColorRE: ^#[0-9a-fA-F]{6}$).
+priv fn hex_color(c: str) -> bool {
+    let b = std.bytes.of_str(c)
+    if b.len() != 7 || b[0] != 35u8 {
+        return false
+    }
+    let i: u64 = 1
+    while i < 7 {
+        let d = b[i]
+        let hex = (d >= 48u8 && d <= 57u8) || (d >= 65u8 && d <= 70u8) || (d >= 97u8 && d <= 102u8)
+        if !hex {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+// visualLabelsFor("folder"): every folder label row, read whole as Go reads the table.
+pub fn folder_labels() -> Vec<LabelRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT ref_id AS ref_id, COALESCE(color, '') AS color, COALESCE(icon, '') AS icon FROM visual_labels WHERE kind = 'folder'".query_as<LabelRow>()?
+}
+
+// saveVisualLabel for a folder: a new row, or the colour, the icon and the owner of the row that is there.
+pub fn save_folder(user_id: i64, folder_id: i64, color: str, icon: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO visual_labels (kind, ref_id, user_id, color, icon) VALUES ('folder', $folder_id, $user_id, $color, $icon) ON CONFLICT(kind, ref_id) DO UPDATE SET color = excluded.color, icon = excluded.icon, user_id = excluded.user_id".exec()?
+}

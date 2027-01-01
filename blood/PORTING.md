@@ -592,9 +592,9 @@ all `priv` until the connections API lands. Passwords and private keys are store
 with `wrm.crypto.encrypt_with` under the data key the caller loads
 (`load_key`, as Go's `encryptValue`); the list returns flags only, and
 `secrets_of` decrypts for the server. `ensure_connections` in `sessions.blood`
-calls `wrm.connections.ensure_schema()`. The folders base (Go's verbatim CREATE)
-is created there too, because SQLite refuses an insert into a table whose parent
-is missing (see the owner decisions). Not ported: the connections API and its
+calls `wrm.connections.ensure_schema()`. The folders table (Go's columns, `folders.blood`)
+is created there too, by `wrm.folders.ensure_schema`, which runs first: SQLite refuses an insert
+into a table whose parent is missing (see the owner decisions). Not ported: the connections API and its
 handlers, the connection view, the SSH key store and the vault and their checks,
 the folder ownership check (the API must make it before storing a folder id),
 proxies, sync and folder links, the option normalizer, the connections' tag list
@@ -1638,50 +1638,65 @@ as of 2026-12-30.
 - **Bookmark shares.** `share_token` on `GET /api/bookmarks?conn=ID`. The resolve route,
   `POST /api/bookmarks/resolve`, is routed (`serve.blood:159`) and tested
   (`bookmark_resolve_test.blood`).
-- **Folder-share revalidation: not ported, blocked.** Go's `revalidateFolderShares`
-  (shares.go:1607) runs after three folder routes: a folder's defaults change (`updateFolder`,
-  helpers.go:873), a folder reorder (folders.go:395) and a folder delete (main.go:3158). For each
-  share of the owner that holds a folder it calls `revalidateShare` (shares.go:1628), which runs
-  `revalidateRoom` (collab.go:980: room members get their new role or are kicked) and `endHere`
-  (live_access.go:321): every live terminal, desktop, tunnel, AI session, transfer or app whose
-  share access no longer passes `shareRefuses` (live_access.go:206; it checks the share, the role and
-  `shareHasConnection`, shares.go:571, which walks the folder subtree) ends with that refusal's text.
-  It writes no audit entry of its own. Blocked in this build by: (1) the folder routes, blocked (the
-  next item), so no Blood route can trigger it; (2) the live-access model (terminals, tunnels,
-  AI, transfers, apps), which is not ported, so `endHere` has nothing to end; (3) the room model,
-  which lands with P5. The share walk exists (`shared_folder_ids`, shares.blood), but it only
-  counts. Port it with the folders routes, after (2) and (3), with a route test per trigger.
-- **Folder routes (list, create, update, reorder, delete): not ported, blocked.** The folders
-  module does not exist. Blood's `folders` table is Go's base only (`id`, `name`, `user_id`:
-  `connections.blood`, FOLDERS_BASE), plus `parent_id` (`shares.blood`). Go's migrations
-  (main.go:1967-1972) also add `sort_order`, `jump_conn_id`, `proxy_id` and `auto_sort`, and
-  `initVisualLabels` (main.go:2032) creates `visual_labels`. Blood has no `visual_labels` and no
-  `proxies`, and no `/api/folders` route. Each route still needs something not ported:
-  - `GET /api/folders` (`loadFolders`, helpers.go:719): the five columns, the `visual_labels` join
-    (colour, icon), the proxy name (`proxies`), and the path walk.
-  - `POST /api/folders` (main.go:3022): the same columns; `validateVisualLabel`; the proxy checks of
-    `validateFolderDefaults` (helpers.go:751: "proxy not found", a WRM tunnel proxy with a jump host,
-    a password-shared proxy); `autoSortFolders` (folder_sort.go:110, the `auto_sort` levels); the
-    `visual_labels` write; the `folder.created` audit entry. Proxies and labels are not ported.
-  - `PUT /api/folders/{id}` (`updateFolder`, helpers.go:794): the proxy checks; `validateRoutesOf`
-    (helpers.go:188, which reads proxies); `jitGuarded` (JIT: not ported); the password step-up for a
-    moved saved secret (`movedPasswords`, `confirmSavedSecretMove`, secret_moves.go: not ported);
-    `restartTunnels` and `statusMon.poke` (tunnels and the status monitor: not ported);
-    `revalidateFolderShares` (blocked, above).
-  - `POST /api/folders/reorder` (folders.go:301): `jitGuarded`, `autoSortFolders`,
-    `revalidateFolderShares` (blocked, above), and the list it returns (`loadFolders`).
-  - `DELETE /api/folders/{id}` (main.go:3108): `jitGuarded`; `endConnections` (live terminals and
-    tunnels: not ported); `revalidateFolderShares` (blocked, above). Its storage part
-    (`deleteFolderTree`, folders.go:116) is a subtree walk with the connection cascade; the walk
-    and the cascade are not written yet.
-  - `folder_sort.go:27` (`/api/folders/sort`) is not ported either (it uses `auto_sort`).
-
-  Until these land, `CONN_FOLDER_NOT_PORTED` keeps refusing a folder change on a connection.
-  Revalidation of folder shares changes no stored share row: `revalidateShareHere`
-  (cluster_orders.go) re-checks the open room (`revalidateRoom`, collab.go:980, in memory) and ends
-  the live sessions that no longer pass (`endHere`, live_access.go:321). So once the folder routes
-  exist, the only missing effect is the live-session and room part, which is blocked by (2) and (3)
-  above.
+- **Folder-share revalidation: a documented no-op.** Go's `revalidateFolderShares`
+  (shares.go:1607) runs after a folder's defaults change, a folder reorder and a folder delete.
+  Its effects are `revalidateRoom` (collab.go:980: a room member gets the new role or is removed;
+  the room model lands with P5) and `endHere` (live_access.go:321: every live terminal, desktop,
+  tunnel, AI session, transfer or app whose share access no longer passes ends). This build has no
+  live session, tunnel, transfer or room to act on, so the folder routes call nothing for it. The
+  share walk (`shared_folder_ids`, shares.blood) only counts. Revalidation changes no stored share
+  row and writes no audit entry, so the no-op leaves no stored state behind. A route test per
+  trigger comes with the live-access model and the room model.
+- **Folder routes: ported (list, create, update, reorder, sort, delete), with refusals.** The
+  storage and the pure rules are `folders.blood` (`wrm.folders`: Go's columns, the path, the natural
+  order, the parent check, the sort plan and the subtree delete). The label rows are
+  `visual_labels.blood`, the stored proxies `proxies.blood` (read only: the proxy API is not
+  ported). The routes are `folders_routes.blood`, declared in `serve.blood`: the same paths, methods,
+  JSON, status codes, error texts and audit entries (`folder.created`, `folder.updated`,
+  `folder.reordered`, `folder.sorted`, `folder.deleted`, with Go's detail keys in Go's order).
+  Tests: `folders_test.blood` (storage and rules) and `folders_route_test.blood` (the routes, each
+  refusal, the audit entries and the subtree rule on delete). A Go comparison (below) ran the same
+  scenario against both binaries on the same seeded database.
+  Not ported, each refused (a 403 or 400 with a text that says so) or a documented no-op:
+  - **Just-in-time (`jitGuarded`, jit_scope.go:759).** A non-administrator's update, reorder or
+    delete is refused 403 `CONN_JIT_NOT_PORTED` while `jit_enabled` is on. Go's guard decides by the
+    just-in-time rules, which this build does not read, so this refusal is stricter than Go: in the
+    comparison, with no just-in-time rules, Go let the same three changes through. The create is not
+    guarded in Go and is not refused here.
+  - **The password step-up (`movedPasswords`, `confirmSavedSecretMove`, secret_moves.go).** A change
+    of a folder's default jump host or proxy is refused 403 `FOLDER_MOVE_NOT_PORTED` when an
+    inheriting connection is reached through a jump host by a connection with a saved password, a
+    BMC login or a proxy. Go asks the owner to confirm the move in that case; this build cannot ask,
+    so it refuses every such move (conservative).
+  - **A WRM tunnel proxy** (`kind wrm_tunnel`) with a tunnel on an inheriting route is refused 400
+    `FOLDER_TUNNEL_NOT_PORTED`: its own-tunnel check reads `connection_tunnels`, which is not read here.
+  - **`restartTunnels`, the status monitor poke, `endConnections`** (on a delete): nothing runs in
+    this build for them, so they are no-ops.
+  - **A connection's folder change** stays refused (`CONN_FOLDER_NOT_PORTED`, now worded "Changing
+    a connection's folder is not ported"). It needs the connection-side route check with the folder's
+    defaults and the connection move audit, which are not part of the folder operations.
+  - **The proxy API** (create, change, delete) and **tunnels** are not ported.
+  - **Concurrency.** Go serialises the folder tree writes with `folderHierarchyMu` (create, reorder,
+    sort and delete). Blood's serve starts no thread or spawn (serve.blood, main.blood), so no second
+    request can interleave with one; the folder writes run in `sql.tx_write` transactions (folders.blood)
+    and there is no mutex to port.
+  Deviations: a database error answers 503 (Go answers 500, or part of its list); a quoted name in a
+  message is not escaped as Go's `%q` does (names with quotes or control characters); the natural
+  order compares ASCII digit runs only; a trailing slash on a folder path is not matched; the rollback
+  of a refused route write propagates its own error (Go ignores it); `folders_sort` in `user_ui` is
+  written with SQL (the generic UI write refuses that key); a method the literal paths
+  `/api/folders/reorder` and `/api/folders/sort` do not take is the router's 405, which is not
+  preceded by the sign-in (Go checks the sign-in first and answers "Method not allowed" in JSON); a
+  201 answer is `text/plain` in Go (the header is written after the status) and `application/json`
+  here, as the connection create already is.
+  Go comparison (2026-12-31, the Go binary of origin/main 217ce7d and the Blood binary of this branch,
+  one seeded database copied for each run, invented names only): 38 requests as a signed-out, a
+  plain and an administrator user, with and without the CSRF header. Status and body (after Go's
+  trailing newline) are the same in all 38; the folder audit rows (7), every audit action count, and
+  the folder, label and sort rows are identical. With a just-in-time setting on, the three changes by
+  the plain user are the rows above (Go 200, Blood 403), so those audit rows and rows differ.
+  Cross-binary: Go starts on a Blood-written database (2 connections, 3 folders) and Blood on a
+  Go-written one, both answer 200 on `/api/auth/config`, and neither log has a schema error.
 - **First-run choices refused until P5.** Allowlist and proxy access, the Business
   and Enterprise levels (first-run refusal at `first_run.blood:77-78`; the levels
   themselves are enforced, `security_level.blood:32,86-87` and `users.blood:850-866`),
@@ -1787,10 +1802,9 @@ as of 2026-12-30.
 0c. ~~**The `connections` base table.**~~ **Decided (merged with the connections
    storage):** `connections.blood` owns the table: Go's `CREATE TABLE` and the 17
    ALTERs, in Go's order. `sessions.blood` calls its `ensure_schema`, so there is
-   one definition. The folders base (Go's verbatim statement) is still created by
-   that schema, because SQLite refuses an insert into `connections` while
-   `folders` is missing; the folders port must keep it or replace it with the full
-   folders schema.
+   one definition. The folders table (Go's full columns) is created first by
+   `wrm.folders.ensure_schema`, because SQLite refuses an insert into `connections`
+   while `folders` is missing; the folders port is done (`folders.blood`).
 0d. ~~**Settings writes and `security_level`.**~~ **Decided (2026-12-30): keep the
    refusal.** The generic settings write refuses `security_level` with 400, so the
    level changes only through the security page, which shows what changes first; Go

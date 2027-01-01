@@ -1,0 +1,785 @@
+namespace wrm.folders
+
+// Blood port of the folders module of remote-manager: the folders table (initDB in main.go,
+// its base and the migration columns), the storage calls of folders.go, folder_sort.go and
+// helpers.go (loadFolders, validateFolderParent, deleteFolderTree, the auto-sort levels, the
+// route defaults of a connection), and the rules they apply. The routes (wrm.serve,
+// folders_routes.blood) make Go's checks, answers and audit entries on top of these calls.
+//
+// Additive migrations only: the base CREATE is IF NOT EXISTS, and each column is an ALTER that a
+// database which has it refuses as a duplicate, which is the no-op case (as connections.blood).
+// wrm.connections.ensure_schema calls ensure_schema here first: the connections table refers to
+// folders, so one definition of the folders table serves both.
+//
+// Deviations, each also in blood/PORTING.md: the natural order compares ASCII digits only (Go's
+// unicode.IsDigit also counts other decimal digits); the folder walks use the fixed limits of Go
+// (32 levels, 5 jump hops) and read the user's rows in one list, so the order of the first
+// problem found can differ from Go's map walk when a request has two problems at once.
+
+// The folder depth limit (folderMaxDepth, folders.go) and the jump chain limit (maxJumpDepth,
+// jump.go). The connections module keeps its own copy of the jump limit (MAX_JUMP_DEPTH).
+pub const MAX_DEPTH: i64 = 32
+pub const MAX_JUMP: i64 = 5
+
+// ─── Schema (initDB in main.go) ──────────────────────
+
+// The folders base, copied as Go writes it (main.go), created before the migration columns.
+priv const FOLDERS_BASE: str = "CREATE TABLE IF NOT EXISTS folders (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		user_id INTEGER DEFAULT NULL)"
+
+// Creates the table and adds Go's folder columns, in Go's order (main.go, the folders
+// statements of the migration list). Idempotent.
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(FOLDERS_BASE)?
+    let alters: Vec<str> = [
+        "ALTER TABLE folders ADD COLUMN user_id INTEGER DEFAULT NULL",
+        // v10.9: parent folder, the order of the folders, and the default jump host / proxy of a folder
+        "ALTER TABLE folders ADD COLUMN parent_id INTEGER DEFAULT NULL",
+        "ALTER TABLE folders ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE folders ADD COLUMN jump_conn_id INTEGER DEFAULT NULL",
+        "ALTER TABLE folders ADD COLUMN proxy_id INTEGER DEFAULT NULL",
+        // v13.14.0: keep this folder's subfolders sorted by name (all levels below it)
+        "ALTER TABLE folders ADD COLUMN auto_sort INTEGER NOT NULL DEFAULT 0",
+    ]
+    for stmt in alters {
+        alter(stmt)?
+    }
+}
+
+// One additive ALTER. A column that exists is refused as Syntax ("duplicate column"), the no-op case.
+priv fn alter(stmt: str) needs { sql.Db } fails { sql.Error } {
+    let _ = try { sql"${sql.frag(stmt)}".exec()? } catch {
+        sql.Error.Syntax { .. } => 0i64,
+        _ => ?
+    }
+}
+
+// ─── Rows and errors ─────────────────────────────────
+
+// One folder of a user with its defaults and the names they point to: the columns Go's
+// readFolders reads, with the jump host's and the proxy's names (empty when none).
+@derive(sql.Row)
+pub struct FolderRow {
+    id: i64,
+    name: str,
+    parent_id: Option<i64>,
+    jump_conn_id: Option<i64>,
+    proxy_id: Option<i64>,
+    sort_order: i64,
+    auto_sort: i64,
+    jump_name: str,
+    proxy_name: str,
+}
+
+// The connection columns the route rules read (effective defaults, the password and BMC flags).
+@derive(sql.Row)
+pub struct ConnRouteRow {
+    id: i64,
+    name: str,
+    protocol: str,
+    folder_id: Option<i64>,
+    jump_conn_id: Option<i64>,
+    proxy_id: Option<i64>,
+    has_password: i64,
+    has_bmc: i64,
+}
+
+// The storage-level outcomes of the folder calls. The messages are Go's, for the route to send.
+@derive(Copy, std.Eq, std.Show)
+pub enum FolderError {
+    NotFound,       // the folder is not the user's (deleteFolderTree: "folder not found")
+    ParentNotFound, // "parent folder not found"
+    TooDeep,        // "at most 32 nested folders"
+    Cycle,          // "a folder cannot contain itself or one of its ancestors"
+}
+
+// The rows a delete removed: the folders of the subtree and the connections in it.
+@derive(Copy)
+pub struct DeleteCount {
+    folders: i64,
+    connections: i64,
+}
+
+// The sort writes of one level-sort pass (sortFolderGroups): (folder id, new sort_order) for
+// each folder whose place changed, and how many folders changed their place.
+pub struct SortPlan {
+    writes: Vec<(i64, i64)>,
+    moved: i64,
+}
+
+@derive(Copy, sql.Row)
+priv struct FolderIdRow {
+    id: i64,
+}
+
+@derive(Copy, sql.Row)
+priv struct IdOnlyRow {
+    id: i64,
+}
+
+@derive(sql.Row)
+priv struct SortValueRow {
+    value: str,
+}
+
+// ─── Reads ───────────────────────────────────────────
+
+// loadFolders (readFolders): the user's folders in Go's order (sort_order, then name without case,
+// then id), with the names of their jump host and proxy.
+pub fn list_rows(user_id: i64) -> Vec<FolderRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT f.id AS id, f.name AS name, f.parent_id AS parent_id, f.jump_conn_id AS jump_conn_id, f.proxy_id AS proxy_id, f.sort_order AS sort_order, f.auto_sort AS auto_sort, COALESCE(j.name, '') AS jump_name, COALESCE(p.name, '') AS proxy_name FROM folders f LEFT JOIN connections j ON j.id = f.jump_conn_id LEFT JOIN proxies p ON p.id = f.proxy_id WHERE f.user_id = $user_id ORDER BY f.sort_order, f.name COLLATE NOCASE, f.id".query_as<FolderRow>()?
+}
+
+// The connection rows of a user, in id order, with what the route rules need.
+pub fn route_rows(user_id: i64) -> Vec<ConnRouteRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id AS id, COALESCE(name, '') AS name, COALESCE(protocol, '') AS protocol, folder_id AS folder_id, jump_conn_id AS jump_conn_id, proxy_id AS proxy_id, (COALESCE(password, '') <> '') AS has_password, (COALESCE(bmc, '') <> '') AS has_bmc FROM connections WHERE user_id = $user_id ORDER BY id".query_as<ConnRouteRow>()?
+}
+
+// The connections of a folder that take their jump host or their proxy from it.
+pub fn inheriting_ids(user_id: i64, folder_id: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id AS id FROM connections WHERE user_id = $user_id AND folder_id = $folder_id AND (jump_conn_id IS NULL OR proxy_id IS NULL) ORDER BY id".query_as<IdOnlyRow>()?
+    ids_of(rows)
+}
+
+// The connections of one folder (the subtree of a delete takes them folder by folder).
+priv fn ids_in_folder(user_id: i64, folder_id: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id AS id FROM connections WHERE user_id = $user_id AND folder_id = $folder_id ORDER BY id".query_as<IdOnlyRow>()?
+    ids_of(rows)
+}
+
+priv fn ids_of(rows: Vec<IdOnlyRow>) -> Vec<i64> {
+    let out = Vec.new<i64>()
+    let i: u64 = 0
+    while i < rows.len() {
+        out.push(rows[i].id)
+        i = i + 1
+    }
+    out
+}
+
+// True when a quick (temporary) connection has this id. Such a one cannot be a folder's jump host.
+pub fn is_temporary(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql"SELECT COUNT(*) AS n FROM connections WHERE id = $id AND COALESCE(temp_until, '') <> ''".scalar<i64>()?
+    n > 0
+}
+
+// The folder's keep-all setting (folders_sort in user_ui, folderSortAll): "auto" is on.
+pub fn keep_all(user_id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT value AS value FROM user_ui WHERE user_id = $user_id AND key = 'folders_sort'".query_as<SortValueRow>()?
+    rows.len() > 0 && rows[0].value == "auto"
+}
+
+// ─── Pure rules over the folder rows ─────────────────
+
+// The position of a folder in the rows, when the user has it.
+priv fn position(rows: Vec<FolderRow>, id: i64) -> Option<u64> {
+    let i: u64 = 0
+    while i < rows.len() {
+        if rows[i].id == id {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    .None
+}
+
+// The folder with this id, when the user has it.
+pub fn find(rows: Vec<FolderRow>, id: i64) -> Option<FolderRow> {
+    match position(rows, id) {
+        .Some(i) => .Some(rows[i].clone()),
+        .None => .None,
+    }
+}
+
+// A parent id as a key: 0 for none (and for a value that is not above zero, which Go stores as none).
+priv fn key_of(parent: Option<i64>) -> i64 {
+    match parent {
+        .Some(x) => if x > 0 { x } else { 0 },
+        .None => 0,
+    }
+}
+
+// folderPath: the names from the top folder down, joined by " / " (at most 32 levels; a loop stops the walk).
+pub fn path_of(rows: Vec<FolderRow>, id: i64) -> str {
+    let names = Vec.new<str>()
+    let seen = Vec.new<i64>()
+    let cur = id
+    while cur > 0 && !seen.contains(cur) && names.len().to_i64() < MAX_DEPTH {
+        match position(rows, cur) {
+            .None => {
+                cur = 0
+            }
+            .Some(i) => {
+                seen.push(cur)
+                names.push(rows[i].name.clone())
+                cur = key_of(rows[i].parent_id)
+            }
+        }
+    }
+    let out = Vec.new<str>()
+    let k: u64 = names.len()
+    while k > 0 {
+        k = k - 1
+        out.push(names[k].clone())
+    }
+    std.text.join(out, " / ")
+}
+
+// folderUnder: whether folder id lies below ancestor.
+pub fn under(rows: Vec<FolderRow>, id: i64, ancestor: i64) -> bool {
+    let cur = id
+    let n: i64 = 0
+    while n < MAX_DEPTH {
+        match position(rows, cur) {
+            .None => return false,
+            .Some(i) => {
+                let par = key_of(rows[i].parent_id)
+                if par == 0 {
+                    return false
+                }
+                if par == ancestor {
+                    return true
+                }
+                cur = par
+            }
+        }
+        n = n + 1
+    }
+    false
+}
+
+// folderSubtreeIDs: the folder and every folder below it; none when the user has no such folder.
+pub fn subtree(rows: Vec<FolderRow>, root: i64) -> Vec<i64> {
+    let out = Vec.new<i64>()
+    if position(rows, root).is_none() {
+        return out
+    }
+    out.push(root)
+    let changed = true
+    while changed {
+        changed = false
+        let i: u64 = 0
+        while i < rows.len() {
+            let fid = rows[i].id
+            let par = key_of(rows[i].parent_id)
+            if par > 0 && out.contains(par) && !out.contains(fid) {
+                out.push(fid)
+                changed = true
+            }
+            i = i + 1
+        }
+    }
+    out
+}
+
+// The parent of child in the pairs (child, parent key), or 0 when there is none.
+priv fn parent_in(pairs: Vec<(i64, i64)>, child: i64) -> i64 {
+    let i: u64 = 0
+    while i < pairs.len() {
+        if pairs[i].0 == child {
+            return pairs[i].1
+        }
+        i = i + 1
+    }
+    0
+}
+
+// validateFolderParent: the parent must be the user's folder (or none), and with the folder
+// moved under it no folder may pass 32 levels or come back to itself. id is 0 for a new folder.
+pub fn check_parent(rows: Vec<FolderRow>, id: i64, parent: Option<i64>) -> () fails { FolderError } {
+    let par = key_of(parent)
+    if par > 0 && position(rows, par).is_none() {
+        fail FolderError.ParentNotFound
+    }
+    // Every folder with its parent as it would be: the folder itself with the proposed parent.
+    let pairs = Vec.new<(i64, i64)>()
+    let placed = false
+    let i: u64 = 0
+    while i < rows.len() {
+        if rows[i].id == id {
+            pairs.push((id, par))
+            placed = true
+        } else {
+            pairs.push((rows[i].id, key_of(rows[i].parent_id)))
+        }
+        i = i + 1
+    }
+    if !placed {
+        pairs.push((id, par))
+    }
+    let k: u64 = 0
+    while k < pairs.len() {
+        let cur = pairs[k].0
+        let walked = Vec.new<i64>()
+        let depth: i64 = 0
+        let more = true
+        while more {
+            if depth >= MAX_DEPTH {
+                fail FolderError.TooDeep
+            }
+            if walked.contains(cur) {
+                fail FolderError.Cycle
+            }
+            walked.push(cur)
+            let up = parent_in(pairs, cur)
+            if up <= 0 {
+                more = false
+            } else {
+                cur = up
+            }
+            depth = depth + 1
+        }
+        k = k + 1
+    }
+}
+
+// The natural order of folder names (naturalCompare, folder_sort.go): without case, and runs of
+// digits compared by their value. Negative when a sorts first, positive when b does, 0 when equal.
+pub fn natural_compare(a: str, b: str) -> i64 {
+    let x = std.bytes.of_str(std.text.lower(a))
+    let y = std.bytes.of_str(std.text.lower(b))
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < x.len() && j < y.len() {
+        if digit_byte(x[i]) && digit_byte(y[j]) {
+            let si = i
+            let sj = j
+            while i < x.len() && digit_byte(x[i]) {
+                i = i + 1
+            }
+            while j < y.len() && digit_byte(y[j]) {
+                j = j + 1
+            }
+            let a0 = si
+            while a0 < i && x[a0] == 48u8 {
+                a0 = a0 + 1
+            }
+            let b0 = sj
+            while b0 < j && y[b0] == 48u8 {
+                b0 = b0 + 1
+            }
+            let la = i - a0
+            let lb = j - b0
+            if la != lb {
+                if la < lb {
+                    return -1
+                }
+                return 1
+            }
+            let k: u64 = 0
+            while k < la {
+                if x[a0 + k] != y[b0 + k] {
+                    if x[a0 + k] < y[b0 + k] {
+                        return -1
+                    }
+                    return 1
+                }
+                k = k + 1
+            }
+        } else {
+            if x[i] != y[j] {
+                if x[i] < y[j] {
+                    return -1
+                }
+                return 1
+            }
+            i = i + 1
+            j = j + 1
+        }
+    }
+    let rx = x.len() - i
+    let ry = y.len() - j
+    if rx < ry {
+        return -1
+    }
+    if rx > ry {
+        return 1
+    }
+    0
+}
+
+priv fn digit_byte(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+// The order two sibling folders take: by natural name, then by id.
+priv fn before(a: FolderRow, b: FolderRow) -> bool {
+    let c = natural_compare(a.name, b.name)
+    if c != 0 {
+        return c < 0
+    }
+    a.id < b.id
+}
+
+// The distinct parent keys of the rows, in their order (0 = the top level).
+priv fn group_keys(rows: Vec<FolderRow>) -> Vec<i64> {
+    let out = Vec.new<i64>()
+    let i: u64 = 0
+    while i < rows.len() {
+        let key = key_of(rows[i].parent_id)
+        if !out.contains(key) {
+            out.push(key)
+        }
+        i = i + 1
+    }
+    out
+}
+
+// The children of one parent key (0 = the top level), in the rows' order.
+priv fn children_of(rows: Vec<FolderRow>, key: i64) -> Vec<FolderRow> {
+    let out = Vec.new<FolderRow>()
+    let i: u64 = 0
+    while i < rows.len() {
+        if key_of(rows[i].parent_id) == key {
+            out.push(rows[i].clone())
+        }
+        i = i + 1
+    }
+    out
+}
+
+// The children sorted by before (a stable insertion sort; the id breaks every tie).
+priv fn sorted_children(kids: Vec<FolderRow>) -> Vec<FolderRow> {
+    let out = Vec.new<FolderRow>()
+    let k: u64 = 0
+    while k < kids.len() {
+        let next = Vec.new<FolderRow>()
+        let placed = false
+        let j: u64 = 0
+        while j < out.len() {
+            if !placed && before(kids[k].clone(), out[j].clone()) {
+                next.push(kids[k].clone())
+                placed = true
+            }
+            next.push(out[j].clone())
+            j = j + 1
+        }
+        if !placed {
+            next.push(kids[k].clone())
+        }
+        out = next
+        k = k + 1
+    }
+    out
+}
+
+// sortFolderGroups, pure: for each parent key in scope, the sorted children get the sort_order
+// 1, 2, … where it differs, and the folders whose place changed are counted.
+pub fn sort_plan(rows: Vec<FolderRow>, scope: Vec<i64>) -> SortPlan {
+    let writes = Vec.new<(i64, i64)>()
+    let moved: i64 = 0
+    let s: u64 = 0
+    while s < scope.len() {
+        let kids = children_of(rows, scope[s])
+        let sorted = sorted_children(kids)
+        let i: u64 = 0
+        while i < sorted.len() {
+            let order = i.to_i64() + 1
+            if sorted[i].sort_order != order {
+                writes.push((sorted[i].id, order))
+            }
+            if kids[i].id != sorted[i].id {
+                moved = moved + 1
+            }
+            i = i + 1
+        }
+        s = s + 1
+    }
+    SortPlan { writes: writes, moved: moved }
+}
+
+// The parent keys a level sort covers (sortFolderLevel): the children of parent (0 = the top level),
+// and with recursive every level below them (every level, for the top).
+pub fn level_scope(rows: Vec<FolderRow>, parent: i64, recursive: bool) -> Vec<i64> {
+    let out = Vec.new<i64>()
+    let keys = group_keys(rows)
+    let k: u64 = 0
+    while k < keys.len() {
+        let key = keys[k]
+        let want = key == parent || (recursive && (parent == 0 || (key > 0 && under(rows, key, parent))))
+        if want {
+            out.push(key)
+        }
+        k = k + 1
+    }
+    out
+}
+
+// The parent keys autoSortFolders covers: every level when keep-all is on, else the levels at or
+// below a folder marked auto_sort.
+pub fn auto_scope(rows: Vec<FolderRow>, all: bool) -> Vec<i64> {
+    let out = Vec.new<i64>()
+    let keys = group_keys(rows)
+    let k: u64 = 0
+    while k < keys.len() {
+        let key = keys[k]
+        if all || (key > 0 && marked_at_or_above(rows, key)) {
+            out.push(key)
+        }
+        k = k + 1
+    }
+    out
+}
+
+// Whether a folder marked auto_sort is this folder or one of its ancestors.
+priv fn marked_at_or_above(rows: Vec<FolderRow>, key: i64) -> bool {
+    let i: u64 = 0
+    while i < rows.len() {
+        if rows[i].auto_sort == 1 && (rows[i].id == key || under(rows, key, rows[i].id)) {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+// The effective jump host of a connection (resolveRouteDefaults): its own choice, else its folder's
+// default, never itself; 0 for none. A serial port has none.
+pub fn eff_jump(c: ConnRouteRow, folders: Vec<FolderRow>) -> i64 {
+    if std.text.upper(c.protocol) == "SERIAL" {
+        return 0
+    }
+    match c.jump_conn_id {
+        .Some(x) => if x > 0 { x } else { 0 },
+        .None => folder_jump(folders, c.folder_id, c.id),
+    }
+}
+
+// The jump default of the connection's folder, when it is not the connection itself.
+priv fn folder_jump(folders: Vec<FolderRow>, folder_id: Option<i64>, self_id: i64) -> i64 {
+    match folder_of(folders, folder_id) {
+        .Some(f) => match f.jump_conn_id {
+            .Some(j) => if j > 0 && j != self_id { j } else { 0 },
+            .None => 0,
+        },
+        .None => 0,
+    }
+}
+
+// The effective proxy of a connection: its own choice, else its folder's default; 0 for none.
+pub fn eff_proxy(c: ConnRouteRow, folders: Vec<FolderRow>) -> i64 {
+    if std.text.upper(c.protocol) == "SERIAL" {
+        return 0
+    }
+    match c.proxy_id {
+        .Some(x) => if x > 0 { x } else { 0 },
+        .None => folder_proxy(folders, c.folder_id),
+    }
+}
+
+// The proxy default of the connection's folder; 0 for none.
+priv fn folder_proxy(folders: Vec<FolderRow>, folder_id: Option<i64>) -> i64 {
+    match folder_of(folders, folder_id) {
+        .Some(f) => match f.proxy_id {
+            .Some(p) => if p > 0 { p } else { 0 },
+            .None => 0,
+        },
+        .None => 0,
+    }
+}
+
+// The folder row of a folder id (None for no folder, or one the user does not have).
+priv fn folder_of(folders: Vec<FolderRow>, folder_id: Option<i64>) -> Option<FolderRow> {
+    match folder_id {
+        .Some(x) => find(folders, x),
+        .None => .None,
+    }
+}
+
+// The connection row of an id, from the user's rows.
+pub fn conn_of(conns: Vec<ConnRouteRow>, id: i64) -> Option<ConnRouteRow> {
+    let i: u64 = 0
+    while i < conns.len() {
+        if conns[i].id == id {
+            return .Some(conns[i].clone())
+        }
+        i = i + 1
+    }
+    .None
+}
+
+// The route check of jumpChain for a connection with its effective defaults: the chain has at most
+// 5 hops, is no loop, every hop is one of the user's connections and an SSH one. The message is
+// Go's, or None when the route is fine.
+pub fn chain_problem(c: ConnRouteRow, conns: Vec<ConnRouteRow>, folders: Vec<FolderRow>) -> Option<str> {
+    let seen = Vec.new<i64>()
+    seen.push(c.id)
+    let hops: i64 = 0
+    let next = eff_jump(c, folders)
+    while next > 0 {
+        if hops >= MAX_JUMP {
+            return .Some("the jump host chain of \"${c.name}\" has more than ${MAX_JUMP} hops")
+        }
+        if seen.contains(next) {
+            return .Some("the jump host chain of \"${c.name}\" is a loop")
+        }
+        seen.push(next)
+        match conn_of(conns, next) {
+            .None => return .Some("the jump host of \"${c.name}\" no longer exists"),
+            .Some(hop) => {
+                let p = std.text.upper(hop.protocol)
+                if !(p == "" || p == "SSH" || p == "SFTP") {
+                    return .Some("jump host \"${hop.name}\" is not an SSH connection")
+                }
+                hops = hops + 1
+                next = eff_jump(hop, folders)
+            }
+        }
+    }
+    .None
+}
+
+// Whether a connection with a saved password, a BMC login or a proxy reaches the connection id
+// through its jump hosts. A conservative reading of passwordsBehind (secret_moves.go): Go also
+// asks whether the host key is known, and this build asks for the password step-up in every case.
+pub fn secret_behind(id: i64, conns: Vec<ConnRouteRow>, folders: Vec<FolderRow>) -> bool {
+    let i: u64 = 0
+    while i < conns.len() {
+        let c = conns[i].clone()
+        if c.id != id && (c.has_password == 1 || c.has_bmc == 1 || eff_proxy(c, folders) > 0) {
+            let cur = eff_jump(c, folders)
+            let hops: i64 = 0
+            while cur > 0 && hops <= MAX_JUMP {
+                if cur == id {
+                    return true
+                }
+                hops = hops + 1
+                cur = match conn_of(conns, cur) {
+                    .Some(h) => eff_jump(h, folders),
+                    .None => 0,
+                }
+            }
+        }
+        i = i + 1
+    }
+    false
+}
+
+// ─── Writes ──────────────────────────────────────────
+
+// Sets the sort_order of folders (the writes of a sort plan), in one transaction.
+pub fn apply_orders(user_id: i64, writes: Vec<(i64, i64)>) needs { sql.Db } fails { sql.Error } {
+    if writes.len() == 0 {
+        return
+    }
+    sql.tx_write(|mut t: sql.Tx| -> () {
+        let k: u64 = 0
+        while k < writes.len() {
+            let fid = writes[k].0
+            let order = writes[k].1
+            let _ = t.exec(sql"UPDATE folders SET sort_order = $order WHERE id = $fid AND user_id = $user_id")?
+            k = k + 1
+        }
+    })?
+}
+
+// The insert of a new folder (main.go's create): the row, then the order of the siblings with the new
+// folder last, in one transaction. It returns the new id.
+pub fn insert_folder(user_id: i64, name: str, parent: Option<i64>, jump: Option<i64>, proxy: Option<i64>, siblings: Vec<i64>) -> i64 needs { sql.Db } fails { sql.Error } {
+    let first_order = siblings.len().to_i64() + 1
+    sql.tx_write(|mut t: sql.Tx| -> i64 {
+        let made = t.returning_one<FolderIdRow>(sql"INSERT INTO folders (name, user_id, jump_conn_id, proxy_id, parent_id, sort_order) VALUES ($name, $user_id, $jump, $proxy, $parent, $first_order) RETURNING id")?
+        let id = made.id
+        let order = siblings.clone()
+        order.push(id)
+        let k: u64 = 0
+        while k < order.len() {
+            let pos = k.to_i64() + 1
+            let oid = order[k]
+            let _ = t.exec(sql"UPDATE folders SET sort_order = $pos WHERE id = $oid AND user_id = $user_id")?
+            k = k + 1
+        }
+        id
+    })?
+}
+
+// The name and the defaults of a folder (the UPDATE of updateFolder).
+pub fn update_folder(user_id: i64, id: i64, name: str, parent: Option<i64>, jump: Option<i64>, proxy: Option<i64>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE folders SET name = $name, parent_id = $parent, jump_conn_id = $jump, proxy_id = $proxy WHERE id = $id AND user_id = $user_id".exec()?
+}
+
+// The move of a folder (reorder): its parent, and the sort order of its new siblings, in one transaction.
+pub fn reorder_folder(user_id: i64, id: i64, parent: Option<i64>, order: Vec<i64>) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut t: sql.Tx| -> () {
+        let _ = t.exec(sql"UPDATE folders SET parent_id = $parent WHERE id = $id AND user_id = $user_id")?
+        let k: u64 = 0
+        while k < order.len() {
+            let pos = k.to_i64() + 1
+            let oid = order[k]
+            let _ = t.exec(sql"UPDATE folders SET sort_order = $pos WHERE id = $oid AND user_id = $user_id")?
+            k = k + 1
+        }
+    })?
+}
+
+// Sets whether a folder keeps its subfolders sorted (auto_sort).
+pub fn set_auto_sort(user_id: i64, id: i64, on: bool) needs { sql.Db } fails { sql.Error } {
+    let v: i64 = if on { 1 } else { 0 }
+    let _ = sql"UPDATE folders SET auto_sort = $v WHERE id = $id AND user_id = $user_id".exec()?
+}
+
+// Turns the keep-all setting on (the user_ui row, updated at now) or off (the row goes).
+pub fn set_keep_all(user_id: i64, on: bool, now: str) needs { sql.Db } fails { sql.Error } {
+    if on {
+        let _ = sql"INSERT INTO user_ui (user_id, key, value, updated_at) VALUES ($user_id, 'folders_sort', 'auto', $now) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at".exec()?
+    } else {
+        let _ = sql"DELETE FROM user_ui WHERE user_id = $user_id AND key = 'folders_sort'".exec()?
+    }
+}
+
+// deleteFolderTree: removes a folder, its subfolders and every connection in that subtree, with the
+// rows that point at them, in one transaction (the order of folders.go). The connections' tunnels and
+// key deployments are removed where this build has those tables (none is created here: then the
+// statement is the no-op Usage case). Returns how many folders and connections went.
+pub fn delete_tree(user_id: i64, root: i64) -> DeleteCount needs { sql.Db } fails { sql.Error, FolderError } {
+    let fids = subtree(list_rows(user_id)?, root)
+    if fids.len() == 0 {
+        fail FolderError.NotFound
+    }
+    let cids = Vec.new<i64>()
+    let k: u64 = 0
+    while k < fids.len() {
+        let found = ids_in_folder(user_id, fids[k])?
+        let m: u64 = 0
+        while m < found.len() {
+            cids.push(found[m])
+            m = m + 1
+        }
+        k = k + 1
+    }
+    sql.tx_write(|mut t: sql.Tx| -> () {
+        // The connections' own rows first, while the connections still exist.
+        let c: u64 = 0
+        while c < cids.len() {
+            let cid = cids[c]
+            let _ = try { t.exec(sql"DELETE FROM connection_tunnels WHERE user_id = $user_id AND conn_id = $cid")? } catch {
+                sql.Error.Usage { .. } => 0i64,
+                _ => ?
+            }
+            let _ = try { t.exec(sql"DELETE FROM ssh_key_deployments WHERE user_id = $user_id AND conn_id = $cid")? } catch {
+                sql.Error.Usage { .. } => 0i64,
+                _ => ?
+            }
+            let _ = t.exec(sql"DELETE FROM snippets WHERE user_id = $user_id AND scope = 'connection' AND scope_id = $cid")?
+            let _ = t.exec(sql"DELETE FROM bookmarks WHERE user_id = $user_id AND scope = 'connection' AND scope_id = $cid")?
+            let _ = t.exec(sql"DELETE FROM share_items WHERE connection_id = $cid")?
+            let _ = t.exec(sql"UPDATE connections SET jump_conn_id = NULL WHERE jump_conn_id = $cid")?
+            let _ = t.exec(sql"UPDATE folders SET jump_conn_id = NULL WHERE jump_conn_id = $cid")?
+            let _ = t.exec(sql"DELETE FROM connections WHERE user_id = $user_id AND id = $cid")?
+            c = c + 1
+        }
+        // The folders' own rows: their snippets, bookmarks and share items, then the folders.
+        let f: u64 = 0
+        while f < fids.len() {
+            let fid = fids[f]
+            let _ = t.exec(sql"DELETE FROM snippets WHERE user_id = $user_id AND scope = 'folder' AND scope_id = $fid")?
+            let _ = t.exec(sql"DELETE FROM bookmarks WHERE user_id = $user_id AND scope = 'folder' AND scope_id = $fid")?
+            let _ = t.exec(sql"DELETE FROM share_items WHERE folder_id = $fid")?
+            let _ = t.exec(sql"DELETE FROM folders WHERE user_id = $user_id AND id = $fid")?
+            f = f + 1
+        }
+    })?
+    DeleteCount { folders: fids.len().to_i64(), connections: cids.len().to_i64() }
+}
