@@ -282,12 +282,12 @@ test "connections: the storage's refusals answer with Go's messages" {
     }
 }
 
-test "connections: a label, a BMC, desktop options and a quick connection are refused, not dropped" {
+test "connections: a BMC, desktop options and a quick connection are refused, not dropped; a label with a bad colour is refused" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
         three_accounts()?
         let label = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"label\":{\"color\":\"red\"}}")
         assert label.status == 400
-        assert (label.body_text()?).contains("Visual labels are not ported")
+        assert (label.body_text()?).contains("color must be #RRGGBB or empty")
         let bmc = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"bmc\":{\"host\":\"192.0.2.20\"}}")
         assert bmc.status == 400
         assert (bmc.body_text()?).contains("Out-of-band management (BMC) is not ported")

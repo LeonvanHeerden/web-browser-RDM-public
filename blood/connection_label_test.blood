@@ -1,0 +1,59 @@
+namespace wrm.serve
+
+// The visual labels of a connection (connections_routes.blood, visual_labels.blood): a label is checked before
+// anything is stored, it is stored by create and update, the views carry it first when it exists, and an update
+// that changes it adds "label" to the audit's changed list. Invented names only: demo-label, demo-bad.
+
+priv fn cl_id(name: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id FROM connections WHERE name = $name".scalar<i64>()?
+}
+
+priv fn cl_last_updated() -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT details FROM audit_log WHERE action = 'connection.updated' ORDER BY id DESC LIMIT 1".scalar<str>()?
+}
+
+test "connections: a label is stored by create, read in the view and the list, and is not stored when it is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        wrm.connections.ensure_schema()?
+        let made = conn_post("tok-demo-user", "{\"name\":\"demo-label\",\"host\":\"192.0.2.10\",\"label\":{\"color\":\"#ff0000\",\"icon\":\"server\"}}")
+        assert made.status == 201
+        assert (made.body_text()?).starts_with("{\"label\":{\"color\":\"#ff0000\",\"icon\":\"server\"},\"id\":")
+        let id = cl_id("demo-label")?
+        assert sql"SELECT COUNT(*) FROM visual_labels WHERE kind = 'connection' AND ref_id = $id AND color = '#ff0000' AND icon = 'server'".scalar<i64>()? == 1
+        let view = conn_get("tok-demo-user", "/api/connections/${id}")
+        assert view.status == 200
+        assert (view.body_text()?).starts_with("{\"label\":{\"color\":\"#ff0000\",\"icon\":\"server\"},\"id\":")
+        let list = conn_get("tok-demo-user", "/api/connections")
+        assert (list.body_text()?).contains("\"label\":{\"color\":\"#ff0000\",\"icon\":\"server\"}")
+        // an icon outside the list is refused by create, and nothing is stored
+        let icon = conn_post("tok-demo-user", "{\"name\":\"demo-bad\",\"host\":\"192.0.2.11\",\"label\":{\"icon\":\"nope\"}}")
+        assert icon.status == 400
+        assert (icon.body_text()?) == "{\"error\":\"unsupported visual icon\"}"
+        assert sql"SELECT COUNT(*) FROM connections WHERE name = 'demo-bad'".scalar<i64>()? == 0
+    }
+}
+
+test "connections: an update with a new label adds label to the audit's changed list; the same label adds nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        wrm.connections.ensure_schema()?
+        assert conn_post("tok-demo-user", "{\"name\":\"demo-label\",\"host\":\"192.0.2.10\",\"label\":{\"color\":\"#ff0000\",\"icon\":\"server\"}}").status == 201
+        let id = cl_id("demo-label")?
+        let same = conn_put("tok-demo-user", "${id}", "{\"name\":\"demo-label\",\"host\":\"192.0.2.10\",\"label\":{\"color\":\"#ff0000\",\"icon\":\"server\"}}")
+        assert same.status == 200
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'connection.updated'".scalar<i64>()? == 0
+        let new = conn_put("tok-demo-user", "${id}", "{\"name\":\"demo-label\",\"host\":\"192.0.2.10\",\"label\":{\"color\":\"#00ff00\",\"icon\":\"server\"}}")
+        assert new.status == 200
+        assert (cl_last_updated()?).contains("\"changed\":[\"label\"]")
+        assert sql"SELECT COUNT(*) FROM visual_labels WHERE kind = 'connection' AND ref_id = $id AND color = '#00ff00'".scalar<i64>()? == 1
+        // a label that is not sent is kept as it is
+        let kept = conn_put("tok-demo-user", "${id}", "{\"name\":\"demo-label\",\"host\":\"192.0.2.10\",\"notes\":\"demo\"}")
+        assert kept.status == 200
+        assert sql"SELECT COUNT(*) FROM visual_labels WHERE kind = 'connection' AND ref_id = $id AND color = '#00ff00'".scalar<i64>()? == 1
+        // a connection with no label has none in its view
+        assert conn_post("tok-demo-user", "{\"name\":\"demo-plain\",\"host\":\"192.0.2.12\"}").status == 201
+        let plain = cl_id("demo-plain")?
+        assert !(conn_get("tok-demo-user", "/api/connections/${plain}").body_text()?).contains("\"label\"")
+    }
+}

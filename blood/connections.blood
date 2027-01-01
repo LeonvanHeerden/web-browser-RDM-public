@@ -46,6 +46,7 @@ priv const BASE_CREATE: str = "CREATE TABLE IF NOT EXISTS connections (
 // a current database changes nothing.
 pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
     wrm.folders.ensure_schema()?
+    wrm.visual_labels.ensure_schema()?
     wrm.access_store.ensure_folder_columns()?
     sql.exec_script(BASE_CREATE)?
     // Go's migration list, the connections statements in Go's order (main.go).

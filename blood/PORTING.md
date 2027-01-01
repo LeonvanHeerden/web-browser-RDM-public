@@ -15,7 +15,7 @@ update it as phases land.
 | `settings.blood` | Port of `remote-manager/settings.go`: the **full 231-entry settingSpec table** (generated from the Go source), Go-faithful `validate` (bool normalisation, int min/max, case-insensitive enums, json `"" -> "[]"`), `env_name` + alias env forcing, `resolve` (env > stored > default, invalid env falls through) |
 | `store.blood` | Port of the `app_settings` storage (initDB in `main.go`): `ensure_schema` (`CREATE TABLE IF NOT EXISTS`, additive), `load_all`, `save` (upsert) |
 | `audit.blood` | Port of the audit redaction rules from `remote-manager/audit.go` (`is_secret_key`, `redact_detail`) |
-| Tests | 722 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
+| Tests | 724 tests, all passing (`blood test`), incl. SQLite round-trip, additive-migration, static-UI prefix/traversal/redirect, bcrypt, the auth and register routes, the audit chain (Go-written fixture, mark, chained append) and the Workboard storage |
 | Build | `blood check`, `blood lint` (0 warnings; advice lines remain), `blood test`, `blood build` all green; binary smoke-tested end to end against a real SQLite file |
 
 Scale of what remains: `remote-manager/` is **653 Go files (~268,500 lines, 323 test
@@ -1777,6 +1777,16 @@ as of 2026-12-30.
     refused 403 `CONN_MOVE_NOT_PORTED`, as the step-up would ask. The just-in-time guard takes the new folder in
     `ConnChange.folder`. The audit `connection.updated` carries `folder_before` and `folder_id`. Tests:
     `connection_folder_test.blood` (4 tests). Not yet compared against the Go binary.
+  - **A connection's visual label: ported.** The label is checked as Go's `checkNotesAndLabel` checks it
+    (`problem`, the same colour and icon rules as a folder's label), before anything is stored, and a bad
+    label is refused 400 with Go's text. Create and update store it in `visual_labels` (kind `connection`).
+    The view carries `label` first, and only when the connection has one (Go's `omitempty`). The update's
+    audit `changed` list gets `label` after `monitor` and before `notes`, when the colour or the icon differs.
+    Deviation: Go writes the connection and its label in one transaction; here the label row is saved as a
+    second statement after the connection write, so a failure between the two can leave the connection
+    without its new label. The list and the single view read labels per row (`connection_label`). The
+    table is created by `wrm.connections.ensure_schema`. Tests: `connection_label_test.blood` (2 tests) and
+    the label refusal in `connections_route_test.blood`. Not yet compared against the Go binary.
   - **Tunnels** are not ported. The proxy API is ported for socks5, socks4 and http (see the proxy API paragraph).
   - **Concurrency.** Go serialises the folder tree writes with `folderHierarchyMu` (create, reorder,
     sort and delete). Blood's serve starts no thread or spawn (serve.blood, main.blood), so no second
