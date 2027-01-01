@@ -1,0 +1,50 @@
+namespace wrm.serve
+
+// The proxy API as its own service (proxy_routes.blood; proxy.go apiProxiesHandler). WrmApi is at the
+// derive's method limit, so these routes live here and WrmApi mounts them under /api (serve.blood,
+// proxy_api). The paths below are relative to that mount. Every method checks the sign-in, the owner, the
+// policy and the refusals itself.
+@derive(http.Api)
+service ProxyApi {
+    @http.get(path: "/proxies")
+    @http.request(req)
+    fn proxies_list_route(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/proxies")
+    @http.request(req)
+    fn proxies_create_route(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/proxies/{id}")
+    @http.request(req)
+    fn proxy_put_route(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/proxies/{id}")
+    @http.request(req)
+    fn proxy_delete_route(id: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.post(path: "/proxies/{id}/test")
+    @http.request(req)
+    fn proxy_test_route(id: str, req: http.Request) -> http.Response fails { http.Answered }
+}
+
+priv layer ProxyApiLive: ProxyApi needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    fn proxies_list_route(req: http.Request) -> http.Response fails { http.Answered } {
+        proxies_list(req)?
+    }
+
+    fn proxies_create_route(req: http.Request) -> http.Response fails { http.Answered } {
+        proxies_create(req)?
+    }
+
+    fn proxy_put_route(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        proxy_put(id, req)?
+    }
+
+    fn proxy_delete_route(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        proxy_delete(id, req)?
+    }
+
+    fn proxy_test_route(id: str, req: http.Request) -> http.Response fails { http.Answered } {
+        proxy_test(id, req)?
+    }
+}

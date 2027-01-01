@@ -1,0 +1,151 @@
+namespace wrm.serve
+
+// The route tests of the proxy API (proxy_routes.blood): the list without secrets, the create and the change
+// with their checks and audit entries, the owner-only delete that a connection blocks, the refusals this build
+// does not take (vault logins, WRM tunnels, the test, an address move with a saved password), and the policy.
+// Invented names only: demo-user, demo-admin, demo-connection, proxy.example.com. Each test is a fresh
+// in-memory database.
+
+priv fn px_get(token: str, path: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(http.TestReq.get(path), token))
+}
+
+priv fn px_send(token: str, method: str, path: str, body: str) -> http.TestRes needs { http.App } {
+    let r = if method == "PUT" {
+        http.TestReq.put(path)
+    } else if method == "DELETE" {
+        http.TestReq.delete(path)
+    } else {
+        http.TestReq.post(path)
+    }
+    http.call_req(csrf_req(with_cookie(r, token)).body_json(body))
+}
+
+priv fn px_audit(action: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM audit_log WHERE action = $action".scalar<i64>()?
+}
+
+priv fn px_setup() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    conn_put_key()?
+    wrm.store.ensure_schema()?
+    wrm.audit.ensure_schema()?
+    wrm.store.save("audit_enabled", "1")?
+    wrm.connections.ensure_schema()?
+    wrm.proxies.ensure_schema()?
+}
+
+// A connection of the user that uses a proxy.
+priv fn px_conn_using(user: i64, proxy: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO connections (name, protocol, host, username, auth_method, user_id, tags, proxy_id) VALUES ('demo-connection', 'SSH', '192.0.2.10', 'demo', 'PASSWORD', $user, '', $proxy)".exec()?
+}
+
+test "the list shows a proxy without its password, and a create is audited" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        px_setup()?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let made = px_send("tok-demo-user", "POST", "/api/proxies", "{\"name\":\"demo-proxy\",\"kind\":\"socks5\",\"host\":\"proxy.example.com\",\"port\":1080,\"username\":\"demo\",\"password\":\"s3cret-demo\"}")
+        assert made.status == 200
+        let body = made.body_text()?
+        assert body.contains("\"url\":\"socks5://proxy.example.com:1080\"")
+        assert body.contains("\"has_password\":true")
+        assert body.contains("s3cret-demo") == false
+        assert px_audit("proxy.created")? == 1i64
+        let list = px_get("tok-demo-user", "/api/proxies")
+        assert list.status == 200
+        let text = list.body_text()?
+        assert text.contains("\"can_define\":true")
+        assert text.contains("\"name\":\"demo-proxy\"")
+        assert text.contains("\"mine\":true")
+        assert text.contains("s3cret-demo") == false
+    }
+}
+
+test "a user who is not an administrator cannot share a proxy, and a vault login or a WRM tunnel is refused" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        px_setup()?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let shared = px_send("tok-demo-user", "POST", "/api/proxies", "{\"name\":\"demo-proxy\",\"kind\":\"http\",\"host\":\"proxy.example.com\",\"shared_all\":true}")
+        assert shared.status == 403
+        assert shared.body_text()? == "{\"error\":\"Only administrators can share a proxy with everybody\"}"
+        let vault = px_send("tok-demo-user", "POST", "/api/proxies", "{\"name\":\"demo-proxy\",\"kind\":\"http\",\"host\":\"proxy.example.com\",\"credential_id\":1}")
+        assert vault.status == 400
+        assert (vault.body_text()?).contains("Logins from the credentials vault are not ported")
+        let tunnel = px_send("tok-demo-user", "POST", "/api/proxies", "{\"name\":\"demo-proxy\",\"kind\":\"wrm_tunnel\",\"tunnel_id\":1}")
+        assert tunnel.status == 400
+        assert (tunnel.body_text()?).contains("WRM tunnel proxies are not ported")
+        let bad_host = px_send("tok-demo-user", "POST", "/api/proxies", "{\"name\":\"demo-proxy\",\"kind\":\"socks5\",\"host\":\"bad host\"}")
+        assert bad_host.status == 400
+        assert bad_host.body_text()? == "{\"error\":\"Invalid proxy host\"}"
+        assert px_audit("proxy.created")? == 0i64
+    }
+}
+
+test "only the owner changes or deletes a proxy, a proxy in use is kept, and a granted user sees it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        px_setup()?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        let admin = seed_user("demo-admin", "hunter2", 1, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        seed_session(admin, "tok-demo-admin", 30 * 86400)?
+        let made = px_send("tok-demo-admin", "POST", "/api/proxies", "{\"name\":\"demo-proxy\",\"kind\":\"socks5\",\"host\":\"proxy.example.com\",\"grants\":[${user}]}")
+        assert made.status == 200
+        assert (made.body_text()?).contains("\"grants\":[${user}]")
+        assert px_audit("proxy.granted")? == 1i64
+        let seen = px_get("tok-demo-user", "/api/proxies")
+        assert (seen.body_text()?).contains("\"mine\":false")
+        let not_owner = px_send("tok-demo-user", "PUT", "/api/proxies/1", "{\"name\":\"renamed\",\"kind\":\"socks5\",\"host\":\"proxy.example.com\"}")
+        assert not_owner.status == 403
+        assert not_owner.body_text()? == "{\"error\":\"Only the owner of the proxy can change it\"}"
+        let not_owner_del = px_send("tok-demo-user", "DELETE", "/api/proxies/1", "")
+        assert not_owner_del.status == 403
+        px_conn_using(user, 1)?
+        let in_use = px_send("tok-demo-admin", "DELETE", "/api/proxies/1", "")
+        assert in_use.status == 409
+        assert (in_use.body_text()?).contains("1 connections and 0 folders use this proxy")
+        sql"DELETE FROM connections".exec()?
+        let gone = px_send("tok-demo-admin", "DELETE", "/api/proxies/1", "")
+        assert gone.status == 200
+        assert gone.body_text()? == "{\"ok\":true}"
+        assert px_audit("proxy.deleted")? == 1i64
+        let again = px_send("tok-demo-admin", "DELETE", "/api/proxies/1", "")
+        assert again.status == 404
+    }
+}
+
+test "an address change that would move a saved password is refused; a name change is saved and audited" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        px_setup()?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        let made = px_send("tok-demo-user", "POST", "/api/proxies", "{\"name\":\"demo-proxy\",\"kind\":\"socks5\",\"host\":\"proxy.example.com\",\"password\":\"s3cret-demo\"}")
+        assert made.status == 200
+        let moved = px_send("tok-demo-user", "PUT", "/api/proxies/1", "{\"name\":\"demo-proxy\",\"kind\":\"socks5\",\"host\":\"other.example.com\"}")
+        assert moved.status == 403
+        assert (moved.body_text()?).contains("needs a password confirmation this build cannot ask for")
+        let renamed = px_send("tok-demo-user", "PUT", "/api/proxies/1", "{\"name\":\"renamed\",\"kind\":\"socks5\",\"host\":\"proxy.example.com\"}")
+        assert renamed.status == 200
+        assert (renamed.body_text()?).contains("\"name\":\"renamed\"")
+        assert (renamed.body_text()?).contains("\"has_password\":true")
+        assert px_audit("proxy.updated")? == 1i64
+    }
+}
+
+test "a test is not ported, a bad id is refused, and the policy can stop defining proxies" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        px_setup()?
+        let user = seed_user("demo-user", "hunter2", 0, 0, 0, 0)?
+        seed_session(user, "tok-demo-user", 30 * 86400)?
+        px_send("tok-demo-user", "POST", "/api/proxies", "{\"name\":\"demo-proxy\",\"kind\":\"socks5\",\"host\":\"proxy.example.com\"}")
+        let tested = px_send("tok-demo-user", "POST", "/api/proxies/1/test", "{\"target\":\"\"}")
+        assert tested.status == 501
+        let bad = px_send("tok-demo-user", "PUT", "/api/proxies/abc", "{}")
+        assert bad.status == 400
+        assert bad.body_text()? == "{\"error\":\"Bad ID\"}"
+        wrm.store.save("proxies", "off")?
+        let denied = px_send("tok-demo-user", "POST", "/api/proxies", "{\"name\":\"second\",\"kind\":\"socks5\",\"host\":\"proxy.example.com\"}")
+        assert denied.status == 403
+        assert denied.body_text()? == "{\"error\":\"Defining proxies is not allowed for this account (policy proxies)\"}"
+    }
+}

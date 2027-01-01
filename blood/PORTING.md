@@ -1189,6 +1189,22 @@ actions, the detail text); `siem_jsonl.blood` (1 pure: the state and the stored 
   25-request admin comparison: 25 of 25 with the same status and body, and the same audit and destination rows.
   The syslog scenario differs as before (owner decision (1)).
 
+**Proxy API (`proxy_routes.blood`, `proxy_api.blood`, `proxy_route_test.blood`).** Ported the five routes of
+apiProxiesHandler (proxy.go): `GET /api/proxies` (the proxies the user can see, without secrets; `can_define`,
+`container`, `tunnel_offers`), `POST /api/proxies` (create, 200), `PUT /api/proxies/{id}` (change, owner only),
+`DELETE /api/proxies/{id}` (owner only; 409 while a connection or folder uses it) and `POST /api/proxies/{id}/test`.
+The routes are a second `@derive(http.Api)` service, `ProxyApi`, mounted by `WrmApi` under `/api` (the same reason as
+the JIT rule routes: `WrmApi` is at the derive's method limit). Passwords are sealed with the data key and never sent
+back. Grants, shared-with-everybody (administrators only), the 200-proxy limit, the audit entries (proxy.created,
+proxy.updated, proxy.granted, proxy.grant_revoked, proxy.deleted) and Go's error texts are as in Go.
+Not ported, each a refusal with a text that says so: WRM tunnel proxies and vault logins (`credential_id`), both on
+create and on change; a change of a proxy that uses a vault login or a tunnel (400); the test, which dials the
+network (501); an address change of a proxy that has a saved password or is in use (403: Go asks the owner to
+confirm, this build cannot ask). `tunnel_offers` is always empty. An IPv6 literal host is refused as Invalid proxy
+host. Notifications to live sessions and the tunnel restart are no-ops, as in the folder routes.
+Tests: `proxy_route_test.blood` (5 tests: list and create, refusals, owner-only change and delete with a connection in
+use, the address-move refusal, the test route, Bad ID and the policy).
+
 **P2, bookmarks (`bookmarks.blood`, `bookmarks_routes.blood`).** Ported the owner's bookmarks
 (bookmarks.go): the table as Go creates it, the rules of validateBookmark (path, control characters,
 name and note lengths, colour, the global, folder and connection scopes, sharing only for global),
@@ -1716,8 +1732,8 @@ as of 2026-12-30.
 - **Folder routes: ported (list, create, update, reorder, sort, delete), with refusals.** The
   storage and the pure rules are `folders.blood` (`wrm.folders`: Go's columns, the path, the natural
   order, the parent check, the sort plan and the subtree delete). The label rows are
-  `visual_labels.blood`, the stored proxies `proxies.blood` (read only: the proxy API is not
-  ported). The routes are `folders_routes.blood`, declared in `serve.blood`: the same paths, methods,
+  `visual_labels.blood`, the stored proxies `proxies.blood` (the proxy API writes them: see the proxy API
+  paragraph). The routes are `folders_routes.blood`, declared in `serve.blood`: the same paths, methods,
   JSON, status codes, error texts and audit entries (`folder.created`, `folder.updated`,
   `folder.reordered`, `folder.sorted`, `folder.deleted`, with Go's detail keys in Go's order).
   Tests: `folders_test.blood` (storage and rules) and `folders_route_test.blood` (the routes, each
@@ -1741,7 +1757,7 @@ as of 2026-12-30.
   - **A connection's folder change** stays refused (`CONN_FOLDER_NOT_PORTED`, now worded "Changing
     a connection's folder is not ported"). It needs the connection-side route check with the folder's
     defaults and the connection move audit, which are not part of the folder operations.
-  - **The proxy API** (create, change, delete) and **tunnels** are not ported.
+  - **Tunnels** are not ported. The proxy API is ported for socks5, socks4 and http (see the proxy API paragraph).
   - **Concurrency.** Go serialises the folder tree writes with `folderHierarchyMu` (create, reorder,
     sort and delete). Blood's serve starts no thread or spawn (serve.blood, main.blood), so no second
     request can interleave with one; the folder writes run in `sql.tx_write` transactions (folders.blood)
