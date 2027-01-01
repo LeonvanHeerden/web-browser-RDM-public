@@ -486,6 +486,7 @@ func ollamaExecute(ctx context.Context, action, base, model string) (string, err
 
 // aiListModels asks the provider for its model list (GET {base}/models).
 func aiListModels(ctx context.Context, p aiProvider) ([]string, error) {
+	ctx = p.egress(ctx)
 	var u string
 	hdr := http.Header{}
 	switch p.Kind {
@@ -532,7 +533,7 @@ func aiListModels(ctx context.Context, p aiProvider) ([]string, error) {
 	}
 	req.Header = hdr
 	req.Header.Set("User-Agent", "WRM-PRO/"+AppVersion)
-	resp, err := aiHTTPClient.Do(req)
+	resp, err := aiDo(req)
 	if err != nil {
 		return nil, p.clean(fmt.Errorf("cannot reach the provider: %v", err))
 	}

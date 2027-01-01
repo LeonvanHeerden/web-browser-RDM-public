@@ -865,6 +865,13 @@ func addonOriginHostPort(origin string) string {
 	return strings.ToLower(net.JoinHostPort(u.Hostname(), port))
 }
 
+// addonDotSegment: a server such as Tomcat drops the parameters of a segment (after ";") before
+// it resolves the path, so "..;x=1" is ".." to it.
+func addonDotSegment(seg string) bool {
+	seg, _, _ = strings.Cut(seg, ";")
+	return seg == "." || seg == ".."
+}
+
 // addonPathHasDotDot catches traversal after percent-decoding (%2e%2e) and also
 // backslashes, which Windows/IIS targets treat as separators.
 func addonPathHasDotDot(p string) bool {
@@ -872,7 +879,7 @@ func addonPathHasDotDot(p string) bool {
 		return true
 	}
 	for _, seg := range strings.Split(p, "/") {
-		if seg == ".." || seg == "." {
+		if addonDotSegment(seg) {
 			return true
 		}
 	}

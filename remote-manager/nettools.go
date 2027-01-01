@@ -106,8 +106,8 @@ func classifyDialError(err error) (string, string) {
 	return "error", shortNetError(err)
 }
 
-// checkPorts connects to host:port for every port, from WRM (cl == nil) or through cl.
-func checkPorts(cl *ssh.Client, host string, ports []int) []portResult {
+// checkPorts connects to host:port for every port, from WRM (cl == nil) for userID or through cl.
+func checkPorts(userID int, cl *ssh.Client, host string, ports []int) []portResult {
 	res := make([]portResult, len(ports))
 	sem := make(chan struct{}, 20)
 	var wg sync.WaitGroup
@@ -122,7 +122,7 @@ func checkPorts(cl *ssh.Client, host string, ports []int) []portResult {
 			var err error
 			if cl == nil {
 				var c net.Conn
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				ctx, cancel := context.WithTimeout(withEgressUser(context.Background(), userID), 3*time.Second)
 				c, err = egressDialContext(ctx, "tcp", addr)
 				cancel()
 				if err == nil {
@@ -284,7 +284,7 @@ type httpResult struct {
 }
 
 // runHTTPCheck requests the URL once (no redirects) and describes the answer and the certificate.
-func runHTTPCheck(cl *ssh.Client, raw string) (*httpResult, error) {
+func runHTTPCheck(userID int, cl *ssh.Client, raw string) (*httpResult, error) {
 	if !strings.Contains(raw, "://") {
 		raw = "https://" + raw
 	}
@@ -299,7 +299,7 @@ func runHTTPCheck(cl *ssh.Client, raw string) (*httpResult, error) {
 	if cl != nil {
 		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) { return cl.Dial("tcp", addr) }
 	} else {
-		tr.DialContext = egressDialContext
+		tr.DialContext = egressDialFor(userID)
 	}
 	hc := &http.Client{Transport: tr, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	start := time.Now()
@@ -438,7 +438,7 @@ func apiNetToolsHandler(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch in.Tool {
 	case "ports":
-		res := checkPorts(cl, in.Target, ports)
+		res := checkPorts(userID, cl, in.Target, ports)
 		sort.Slice(res, func(i, j int) bool { return res[i].Port < res[j].Port })
 		out["ports"] = res
 	case "ping":
@@ -451,7 +451,7 @@ func apiNetToolsHandler(w http.ResponseWriter, r *http.Request) {
 		res, text, err = runDNS(cl, in.Target)
 		out["dns"], out["output"] = res, text
 	case "http":
-		out["http"], err = runHTTPCheck(cl, in.Target)
+		out["http"], err = runHTTPCheck(userID, cl, in.Target)
 	default:
 		jsonError(w, "Unknown tool", 400)
 		return

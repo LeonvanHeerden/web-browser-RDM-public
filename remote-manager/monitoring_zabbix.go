@@ -143,6 +143,7 @@ func monitorSSHCommandInput(ctx context.Context, cl *ssh.Client, cmd, input stri
 }
 func collectMonitor(ctx context.Context, c Connection, cfg monitorConfig) monitorSample {
 	s := monitorSample{ConnID: c.ID, Hostname: hostOnly(c.Host), At: nowRFC(), State: "unknown", Metrics: map[string]monitorMetric{}, Source: "zabbix"}
+	ctx = withEgressUser(ctx, c.UserID)
 	if cfg.Mode == "agentless" {
 		s.Source = "agentless"
 		cl, err := dialSSH(c, nil)
@@ -441,7 +442,7 @@ func monitorAPI(ctx context.Context, cfg monitorConfig, s *monitorSample) error 
 	if err := guardEgressURL(cfg.APIURL); err != nil {
 		return fmt.Errorf("Zabbix API URL refused: %v", err)
 	}
-	tr := egressHTTPTransport()
+	tr := egressHTTPTransportFor(egressUser(ctx))
 	tr.TLSClientConfig = t
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Timeout: 30 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

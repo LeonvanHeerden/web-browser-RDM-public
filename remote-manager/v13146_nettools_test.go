@@ -3,7 +3,7 @@ package main
 import "testing"
 
 func TestHTTPNetToolRejectsURLCredentialsAndRedactsAuditTarget(t *testing.T) {
-	if _, err := runHTTPCheck(nil, "https://alice:secret@example.test/health?token=private"); err == nil {
+	if _, err := runHTTPCheck(0, nil, "https://alice:secret@example.test/health?token=private"); err == nil {
 		t.Fatal("HTTP check accepted credentials embedded in the URL")
 	}
 	got := netToolAuditTarget("http", "https://alice:secret@example.test:8443/health?token=private#section")

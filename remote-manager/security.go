@@ -486,6 +486,25 @@ func guardEgressIP(host string, ip net.IP) error {
 	return nil
 }
 
+// A request WRM makes itself carries the user it is made for, because a tunnel on this machine
+// has no login of its own: only its owner may enter it.
+type egressUserKey struct{}
+
+// egressAdmins stands for what an administrator set up for the installation (notification
+// channels, sign-in providers, SIEM, AI providers of the organisation): no single user, but
+// it may lead through the tunnel of an administrator.
+const egressAdmins = -2
+
+// withEgressUser names the user of the requests made with ctx. Without one, no tunnel is entered.
+func withEgressUser(ctx context.Context, userID int) context.Context {
+	return context.WithValue(ctx, egressUserKey{}, userID)
+}
+
+func egressUser(ctx context.Context) int {
+	userID, _ := ctx.Value(egressUserKey{}).(int)
+	return userID
+}
+
 // egressDialContext pins each connection to an address checked after DNS resolution.
 // A second hostname lookup by net.Dial would reopen a DNS-rebinding window.
 func egressDialContext(ctx context.Context, network, address string) (net.Conn, error) {
@@ -521,7 +540,10 @@ func dialEgressContext(ctx context.Context, network, address string,
 		}
 		conn, err := dial(ctx, network, net.JoinHostPort(addr.IP.String(), port))
 		if err == nil {
-			return conn, nil
+			if err = guardLocalTunnelConn(conn, egressUser(ctx)); err == nil {
+				return conn, nil
+			}
+			conn.Close()
 		}
 		lastErr = err
 	}
@@ -538,6 +560,20 @@ func egressHTTPTransport() *http.Transport {
 	tr.Proxy = nil
 	tr.DialContext = egressDialContext
 	return tr
+}
+
+// egressHTTPTransportFor makes its requests for one user. The transport must not be shared with
+// others: an idle connection is used again without another check.
+func egressHTTPTransportFor(userID int) *http.Transport {
+	tr := egressHTTPTransport()
+	tr.DialContext = egressDialFor(userID)
+	return tr
+}
+
+func egressDialFor(userID int) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		return egressDialContext(withEgressUser(ctx, userID), network, address)
+	}
 }
 
 func guardEgressRedirect(req *http.Request, via []*http.Request) error {

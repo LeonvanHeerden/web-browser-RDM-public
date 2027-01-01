@@ -127,16 +127,16 @@ func dropRoomIfEmpty(rm *room) {
 }
 
 func (rm *room) loadHistory() {
-	rows, err := db.Query(`SELECT id, ts, name, kind, text FROM (SELECT id, ts, name, kind, text FROM collab_messages WHERE share_id=? ORDER BY id DESC LIMIT 100) AS last ORDER BY id`, rm.shareID)
+	rows, err := db.Query(`SELECT id, ts, pkey, name, kind, text FROM (SELECT id, ts, pkey, name, kind, text FROM collab_messages WHERE share_id=? ORDER BY id DESC LIMIT 100) AS last ORDER BY id`, rm.shareID)
 	if err != nil {
 		return
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int
-		var ts, name, kind, text string
-		rows.Scan(&id, &ts, &name, &kind, &text)
-		m := map[string]interface{}{"type": kind, "id": id, "name": name, "ts": ts}
+		var ts, pkey, name, kind, text string
+		rows.Scan(&id, &ts, &pkey, &name, &kind, &text)
+		m := map[string]interface{}{"type": kind, "id": id, "name": name, "guest": strings.HasPrefix(pkey, "g:"), "ts": ts}
 		if kind == "file" {
 			m["file"] = text
 		} else {
@@ -272,6 +272,30 @@ func (rm *room) presenceLocked() {
 	rm.broadcastLocked(map[string]interface{}{"type": "participants", "participants": rm.participantsLocked()}, nil)
 }
 
+// guestRoomName is the name a guest gets in a room: one that an account has is marked. The
+// comparison is made here because NOCASE knows only the letters of ASCII.
+func guestRoomName(name string) string {
+	const mark = " (guest)"
+	rows, err := db.Query(`SELECT username, COALESCE(display_name,'') FROM users`)
+	if err != nil {
+		return name + mark // not known whose name it is
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var username, display string
+		if rows.Scan(&username, &display) != nil {
+			return name + mark
+		}
+		if strings.EqualFold(name, username) || strings.EqualFold(name, cleanDisplayName(display)) {
+			return name + mark
+		}
+	}
+	if rows.Err() != nil {
+		return name + mark
+	}
+	return name
+}
+
 func (rm *room) uniqueNameLocked(base string) string {
 	name := base
 	for i := 2; ; i++ {
@@ -359,11 +383,7 @@ func shareWSHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	base := sa.Name
 	if sa.Guest {
-		var n int
-		db.QueryRow(`SELECT COUNT(1) FROM users WHERE username=? COLLATE NOCASE`, base).Scan(&n)
-		if n > 0 {
-			base += " (guest)"
-		}
+		base = guestRoomName(base)
 	}
 	touchParticipant(sa, p.ip)
 	go p.writer()
@@ -598,7 +618,7 @@ func (rm *room) handle(p *participant, m *inMsg, r *http.Request) {
 		p.sa.Name = name
 		db.Exec(`UPDATE share_participants SET name=? WHERE share_id=? AND pkey=?`, name, rm.shareID, p.sa.PKey)
 		p.name = ""
-		p.name = rm.uniqueNameLocked(name)
+		p.name = rm.uniqueNameLocked(guestRoomName(name))
 		p.sendJSON(map[string]string{"type": "renamed", "name": p.name})
 		rm.presenceLocked()
 		rm.systemLocked(old+" is now "+p.name, nil)
@@ -662,7 +682,7 @@ func (rm *room) handle(p *participant, m *inMsg, r *http.Request) {
 			errorTo("Your role cannot take keyboard control")
 			return
 		}
-		sharer.sendJSON(map[string]interface{}{"type": "control-request", "from": p.pid, "name": p.name, "sid": m.SID, "title": sharer.streams[m.SID].Title})
+		sharer.sendJSON(map[string]interface{}{"type": "control-request", "from": p.pid, "name": p.name, "guest": p.sa.Guest, "sid": m.SID, "title": sharer.streams[m.SID].Title})
 
 	case "remote-input":
 		g, ok := rm.control[p.pid]

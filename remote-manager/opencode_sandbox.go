@@ -434,7 +434,8 @@ func (f *ocProxy) Close() {
 
 // ocSandboxProvider returns the base URL the sandbox uses for a provider and, for a provider
 // on the host's loopback address on Linux, the forwarder that serves it.
-func ocSandboxProvider(base string) (string, *ocProxy, error) {
+func ocSandboxProvider(p aiProvider) (string, *ocProxy, error) {
+	base := p.BaseURL
 	u, err := url.Parse(base)
 	if err != nil || runtime.GOOS != "linux" || !oneOf(u.Hostname(), "127.0.0.1", "localhost", "::1") {
 		return base, nil, nil // opencodeConfig points loopback URLs at host.docker.internal
@@ -469,7 +470,9 @@ func ocSandboxProvider(base string) (string, *ocProxy, error) {
 			}
 			go func() {
 				defer c.Close()
-				t, err := net.DialTimeout("tcp", target, 10*time.Second)
+				ctx, cancel := context.WithTimeout(p.egress(context.Background()), 10*time.Second)
+				t, err := egressDialContext(ctx, "tcp", target)
+				cancel()
 				if err != nil {
 					return
 				}
@@ -479,6 +482,29 @@ func ocSandboxProvider(base string) (string, *ocProxy, error) {
 	}()
 	u.Host = net.JoinHostPort("127.0.0.1", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
 	return u.String(), f, nil
+}
+
+// ocProviderTunnel refuses a provider behind the tunnel of another user. OpenCode connects to its
+// provider itself, so WRM looks once, before it starts.
+func ocProviderTunnel(p aiProvider) error {
+	u, err := url.Parse(p.BaseURL)
+	if err != nil || u.Host == "" {
+		return nil
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[bool]string{true: "443", false: "80"}[u.Scheme == "https"]
+	}
+	ctx, cancel := context.WithTimeout(p.egress(context.Background()), 5*time.Second)
+	defer cancel()
+	conn, err := egressDialContext(ctx, "tcp", net.JoinHostPort(u.Hostname(), port))
+	if err == nil {
+		conn.Close()
+	}
+	if foreign := (foreignTunnelError{}); errors.As(err, &foreign) {
+		return foreign
+	}
+	return nil // one that does not answer is OpenCode's to report
 }
 
 // ocContainerIP is a running container's address on Docker's networks.
