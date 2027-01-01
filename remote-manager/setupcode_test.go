@@ -34,7 +34,7 @@ func TestV1471FirstRegisterNeedsSetupCode(t *testing.T) {
 	register := func(remote, xff, user, setup string) int {
 		body, _ := json.Marshal(map[string]string{"username": user, "password": "First-Admin-Passw0rd-1471", "setup_code": setup})
 		r := httptest.NewRequest("POST", "/api/auth/register", bytes.NewReader(body))
-		r.RemoteAddr = remote
+		r.RemoteAddr, r.Host = remote, "localhost:8080"
 		if xff != "" {
 			r.Header.Set("X-Forwarded-For", xff)
 		}
@@ -44,7 +44,7 @@ func TestV1471FirstRegisterNeedsSetupCode(t *testing.T) {
 	}
 	cfg := func(remote string) map[string]interface{} {
 		r := httptest.NewRequest("GET", "/api/auth/config", nil)
-		r.RemoteAddr = remote
+		r.RemoteAddr, r.Host = remote, "localhost:8080"
 		w := httptest.NewRecorder()
 		apiAuthConfigHandler(w, r)
 		var out map[string]interface{}

@@ -157,6 +157,13 @@ Object.assign(LANGS.hr, {
     return {ceremony: b.ceremony, credential: await ask(b.publicKey)};
   }
 
+  // usable: the signed-in account can confirm with a passkey here, at this address.
+  async function usable() {
+    if (!supported()) return false;
+    const d = await fetch('/api/auth/passkeys').then(r => r.ok ? r.json() : null).catch(() => null);
+    return !!d && d.available && d.passkeys.some(p => p.origin === location.origin);
+  }
+
   // ── sign-in ──
   let signingIn = 0;
   async function signIn(token) {
@@ -288,5 +295,5 @@ Object.assign(LANGS.hr, {
     }
   }
 
-  window.wrmPasskeys = {supported, signInButton, secondStep, cancel, unlockButton, stepUpButton, settings, add};
+  window.wrmPasskeys = {supported, usable, proof, message, signInButton, secondStep, cancel, unlockButton, stepUpButton, settings, add};
 })();

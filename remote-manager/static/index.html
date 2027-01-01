@@ -4235,6 +4235,9 @@ Object.assign(LANGS.en, {
 "twofa": "Two-factor authentication",
 "twofa_disable_code": "Enter a code from your authenticator app (or a recovery code)",
 "twofa_disable_pw": "Enter your password",
+"twofa_regen_code": "Enter a new code from your authenticator app (each code works once), or an unused recovery code",
+"twofa_regen_how": "New recovery codes need your second factor. Confirm with your passkey, or enter a code.",
+"twofa_regen_use_code": "Enter a code",
 "twofa_disabled": "Two-factor authentication turned off",
 "twofa_enabled": "Two-factor authentication is on.",
 "twofa_forced_note": "Your administrator requires two-factor authentication. Set it up to continue.",
@@ -4756,6 +4759,9 @@ Object.assign(LANGS.hr, {
 "twofa": "Dvofaktorska autentifikacija",
 "twofa_disable_code": "Upiši kod iz aplikacije za autentifikaciju (ili kod za oporavak)",
 "twofa_disable_pw": "Upiši svoju lozinku",
+"twofa_regen_code": "Upiši novi kod iz aplikacije za autentifikaciju (svaki kod vrijedi jednom) ili neiskorišten kod za oporavak",
+"twofa_regen_how": "Za nove kodove za oporavak treba tvoj drugi faktor. Potvrdi passkeyem ili upiši kod.",
+"twofa_regen_use_code": "Upiši kod",
 "twofa_disabled": "Dvofaktorska autentifikacija isključena",
 "twofa_enabled": "Dvofaktorska autentifikacija je uključena.",
 "twofa_forced_note": "Administrator traži dvofaktorsku autentifikaciju. Postavi je za nastavak.",
@@ -21713,9 +21719,20 @@ async function disable2FA() {
 }
 
 async function regenRecoveryCodes() {
-  const pw = currentUser.sso_only && !currentUser.directory_password ? ((await ssoConfirmSelf()) ? '' : null) : await uiPrompt(t('twofa_disable_pw'), '', {okText: t('continue'), password: true});
-  if (pw === null || pw === false) return;
-  const res = await fetch('/api/auth/2fa/recovery', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({password: pw})});
+  // New codes need a second factor: a passkey, which confirms by itself, or the password and a code.
+  const how = (await wrmPasskeys.usable()) ? await uiConfirm(t('twofa_regen_how'), {okText: '🔑 ' + t('pk_use'), altText: t('twofa_regen_use_code')}) : 'alt';
+  if (!how) return;
+  let body;
+  if (how === true) {
+    try { body = {passkey: await wrmPasskeys.proof('step_up')}; } catch (e) { showToast(wrmPasskeys.message(e), 'error', 6000); return; }
+  } else {
+    const pw = currentUser.sso_only && !currentUser.directory_password ? ((await ssoConfirmSelf()) ? '' : null) : await uiPrompt(t('twofa_disable_pw'), '', {okText: t('continue'), password: true});
+    if (pw === null || pw === false) return;
+    const code = await uiPrompt(t('twofa_regen_code'), '', {okText: t('continue')});
+    if (code === null || code === false) return;
+    body = {password: pw, code};
+  }
+  const res = await fetch('/api/auth/2fa/recovery', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   const d = await res.json().catch(() => ({}));
   if (!res.ok) { showToast(d.error || t('failed'), 'error'); return; }
   showRecoveryCodes(d.recovery_codes, false, true);
