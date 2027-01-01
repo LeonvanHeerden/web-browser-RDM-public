@@ -1,0 +1,111 @@
+namespace wrm.serve
+
+// The folder of a connection on its routes (connections_routes.blood: folder_taken, and the route check of
+// conn_write): a folder that is not the user's is not taken (an update keeps the stored one, a create has none),
+// a folder change that moves the route of a connection with a saved password is refused as Go's password
+// step-up would ask, and a folder change out of a rule's folder needs a grant (the just-in-time guard).
+// Invented names only: demo-user, demo-other, demo-host, demo-f, demo-g, demo-o, demo-jump.
+
+priv fn cf_setup() needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    three_accounts()?
+    wrm.connections.ensure_schema()?
+}
+
+priv fn cf_folder(token: str, name: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/folders")), token).body_json("{\"name\":\"${name}\"}"))
+}
+
+priv fn cf_id(name: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id FROM connections WHERE name = $name".scalar<i64>()?
+}
+
+priv fn cf_folder_id(name: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id FROM folders WHERE name = $name".scalar<i64>()?
+}
+
+// The folder a connection is in (0 for none).
+priv fn cf_folder_of(name: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COALESCE(folder_id, 0) FROM connections WHERE name = $name".scalar<i64>()?
+}
+
+test "connections: a create takes the user's folder, and none for a folder that is not the user's" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cf_setup()?
+        assert cf_folder("tok-demo-user", "demo-f").status == 201
+        assert cf_folder("tok-demo-other", "demo-o").status == 201
+        let f_own = cf_folder_id("demo-f")?
+        let f_other = cf_folder_id("demo-o")?
+        let own = conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"folder_id\":${f_own}}")
+        assert own.status == 201
+        assert cf_folder_of("demo-host")? == f_own
+        let foreign = conn_post("tok-demo-user", "{\"name\":\"demo-foreign\",\"host\":\"192.0.2.11\",\"folder_id\":${f_other}}")
+        assert foreign.status == 201
+        assert cf_folder_of("demo-foreign")? == 0
+    }
+}
+
+test "connections: an update moves a connection into the user's folder, and keeps the stored folder for one that is not" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cf_setup()?
+        assert cf_folder("tok-demo-user", "demo-f").status == 201
+        assert cf_folder("tok-demo-user", "demo-g").status == 201
+        assert cf_folder("tok-demo-other", "demo-o").status == 201
+        let f_f = cf_folder_id("demo-f")?
+        let f_g = cf_folder_id("demo-g")?
+        let f_o = cf_folder_id("demo-o")?
+        assert conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"folder_id\":${f_f}}").status == 201
+        let id = cf_id("demo-host")?
+        let moved = conn_put("tok-demo-user", "${id}", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"folder_id\":${f_g}}")
+        assert moved.status == 200
+        assert cf_folder_of("demo-host")? == f_g
+        let foreign = conn_put("tok-demo-user", "${id}", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"folder_id\":${f_o}}")
+        assert foreign.status == 200
+        assert cf_folder_of("demo-host")? == f_g
+    }
+}
+
+test "connections: a folder change that moves the route of a saved password is refused; one without a saved password is not" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cf_setup()?
+        assert cf_folder("tok-demo-user", "demo-f").status == 201
+        assert cf_folder("tok-demo-user", "demo-g").status == 201
+        let f_f = cf_folder_id("demo-f")?
+        let f_g = cf_folder_id("demo-g")?
+        assert conn_post("tok-demo-user", "{\"name\":\"demo-jump\",\"host\":\"192.0.2.30\"}").status == 201
+        let jump = cf_id("demo-jump")?
+        // the folder demo-f routes through demo-jump; demo-g has no default route
+        sql"UPDATE folders SET jump_conn_id = $jump WHERE id = $f_f".exec()?
+        assert conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"auth_method\":\"PASSWORD\",\"password\":\"demo-pass-1\",\"folder_id\":${f_g}}").status == 201
+        let id = cf_id("demo-host")?
+        let refused = conn_put("tok-demo-user", "${id}", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"auth_method\":\"PASSWORD\",\"folder_id\":${f_f}}")
+        assert refused.status == 403
+        assert (refused.body_text()?).contains("needs a password confirmation")
+        assert cf_folder_of("demo-host")? == f_g
+        assert conn_post("tok-demo-user", "{\"name\":\"demo-bare\",\"host\":\"192.0.2.11\",\"folder_id\":${f_g}}").status == 201
+        let bare = cf_id("demo-bare")?
+        let free = conn_put("tok-demo-user", "${bare}", "{\"name\":\"demo-bare\",\"host\":\"192.0.2.11\",\"folder_id\":${f_f}}")
+        assert free.status == 200
+        assert cf_folder_of("demo-bare")? == f_f
+    }
+}
+
+test "connections: with just-in-time access on, a folder change that takes a covered connection out of its rule's folder needs a grant" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        cf_setup()?
+        jr_setup()?
+        assert cf_folder("tok-demo-user", "demo-f").status == 201
+        assert cf_folder("tok-demo-user", "demo-g").status == 201
+        let f_f = cf_folder_id("demo-f")?
+        let f_g = cf_folder_id("demo-g")?
+        assert conn_post("tok-demo-user", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"folder_id\":${f_f}}").status == 201
+        let _ = jr_rule("folder", "${f_f}", 0, "", 480)?
+        let id = cf_id("demo-host")?
+        let out = conn_put("tok-demo-user", "${id}", "{\"name\":\"demo-host\",\"host\":\"192.0.2.10\",\"folder_id\":${f_g}}")
+        assert out.status == 403
+        assert (out.body_text()?).contains("Just-in-time access is required")
+        assert cf_folder_of("demo-host")? == f_f
+        // a change that keeps the connection in the covered folder is not refused
+        let stay = conn_put("tok-demo-user", "${id}", "{\"name\":\"demo-renamed\",\"host\":\"192.0.2.10\",\"folder_id\":${f_f}}")
+        assert stay.status == 200
+    }
+}

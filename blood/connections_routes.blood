@@ -40,7 +40,6 @@ pub const CONN_LABEL_NOT_PORTED: str = "Visual labels are not ported to this bui
 pub const CONN_BMC_NOT_PORTED: str = "Out-of-band management (BMC) is not ported to this build yet: change it in WRM PRO."
 pub const CONN_OPTIONS_NOT_PORTED: str = "Remote desktop options are not ported to this build yet: change them in WRM PRO."
 pub const CONN_QUICK_NOT_PORTED: str = "Quick connections are not ported to this build yet: save them in WRM PRO."
-pub const CONN_FOLDER_NOT_PORTED: str = "Changing a connection's folder is not ported to this build yet: keep its folder, or make this change in WRM PRO."
 pub const CONN_PROXY_NOT_PORTED: str = "Proxies are not ported to this build yet: keep the proxy of the connection, or change it in WRM PRO."
 pub const CONN_VAULT_NOT_PORTED: str = "The SSH key store, the credentials vault and Bitwarden logins are not ported to this build yet: keep the login of the connection, or change it in WRM PRO."
 pub const CONN_CERT_NOT_PORTED: str = "WRM SSH certificates are not ported to this build yet: change the login in WRM PRO."
@@ -223,13 +222,74 @@ priv fn same_link(sent: Option<i64>, stored: Option<i64>) -> bool {
     }
 }
 
-// A folder the request sets to another value than the stored one is refused: the move
-// of a connection between folders is not ported, so its link is kept, never set (a null
-// folder clears it, as Go).
-priv fn folder_refused(sent: Option<i64>, stored: Option<i64>) -> bool {
+// The route defaults of a folder the user owns (Go's userOwnsFolder, and the folder's jump and proxy; 0 for none).
+// None for no folder, or one that is not the user's. Read only when a folder is set.
+@derive(sql.Row, Copy)
+priv struct FolderRoute {
+    jump: i64,
+    proxy: i64,
+}
+
+priv fn folder_route(user_id: i64, folder_id: Option<i64>) -> Option<FolderRoute> needs { sql.Db } fails { sql.Error } {
+    match folder_id {
+        .None => .None,
+        .Some(fid) => {
+            let rows = sql"SELECT COALESCE(jump_conn_id, 0) AS jump, COALESCE(proxy_id, 0) AS proxy FROM folders WHERE id = $fid AND user_id = $user_id".query_as<FolderRoute>()?
+            if rows.len() == 0 {
+                .None
+            } else {
+                .Some(rows[0])
+            }
+        }
+    }
+}
+
+// The folder a connection takes (Go's folder rule): a folder that is not the user's is not taken. On an update
+// the stored folder stays; on a create there is none. No folder sent is none, as Go writes the column.
+priv fn folder_taken(user_id: i64, sent: Option<i64>, stored: Option<i64>, is_update: bool) -> Option<i64> needs { sql.Db } fails { sql.Error } {
     match sent {
-        .Some(_) => !same_link(sent, stored),
-        .None => false,
+        .None => .None,
+        .Some(x) => match folder_route(user_id, .Some(x))? {
+            .Some(_) => .Some(x),
+            .None => if is_update { stored } else { .None },
+        },
+    }
+}
+
+// The jump host a connection takes (Go's resolveRouteDefaults): its own when it has one, none when it has a
+// negative one, else the folder's default (none for the connection itself, and none for SERIAL).
+priv fn eff_jump(protocol: str, jump: Option<i64>, folder: Option<FolderRoute>, self_id: i64) -> i64 {
+    if std.text.upper(protocol) == "SERIAL" {
+        return 0
+    }
+    let own = num_of(jump)
+    if own > 0 {
+        return own
+    }
+    if own < 0 {
+        return 0
+    }
+    match folder {
+        .Some(f) => if f.jump > 0 && f.jump != self_id { f.jump } else { 0 },
+        .None => 0,
+    }
+}
+
+// The proxy a connection takes: its own, none when negative, else the folder's default (none for SERIAL).
+priv fn eff_proxy(protocol: str, proxy: Option<i64>, folder: Option<FolderRoute>) -> i64 {
+    if std.text.upper(protocol) == "SERIAL" {
+        return 0
+    }
+    let own = num_of(proxy)
+    if own > 0 {
+        return own
+    }
+    if own < 0 {
+        return 0
+    }
+    match folder {
+        .Some(f) => if f.proxy > 0 { f.proxy } else { 0 },
+        .None => 0,
     }
 }
 
@@ -237,11 +297,6 @@ priv fn folder_refused(sent: Option<i64>, stored: Option<i64>) -> bool {
 // refused (proxies are not ported). "none" (-1) and "as the folder" (0) are not.
 priv fn proxy_refused(sent: Option<i64>, stored: Option<i64>) -> bool {
     num_of(sent) > 0 && !same_link(sent, stored)
-}
-
-// Routes compare as Go's route rule does: "as the folder" (0), none (-1), or a number.
-priv fn route_norm(v: i64) -> i64 {
-    if v == 0 { 0 } else if v < 0 { -1 } else { v }
 }
 
 // The options a request sends equal the stored ones (both as maps of strings).
@@ -396,7 +451,7 @@ priv fn tags_field(t: Option<Vec<str>>) -> Option<str> fails { http.Answered } {
 // the object does not send them (Go's apiConnectionByIDHandler); a reference is sent
 // only for its own login method (checkAuthRefs keeps a key for KEY_REF and a vault
 // credential for CREDENTIAL, and no other).
-priv fn input_of(move body: ConnBody, root: std.json.Value, c: wrm.connections.ConnectionRow, move tags: Option<str>) -> wrm.connections.ConnectionInput {
+priv fn input_of(move body: ConnBody, root: std.json.Value, c: wrm.connections.ConnectionRow, move tags: Option<str>, folder: Option<i64>) -> wrm.connections.ConnectionInput {
     let auth = std.text.upper(std.text.trim(text_of(body.auth_method)))
     let jump = if key_given(root, "jump_id") { body.jump_id } else { c.jump_conn_id }
     let proxy = if key_given(root, "proxy_id") { body.proxy_id } else { c.proxy_id }
@@ -409,7 +464,7 @@ priv fn input_of(move body: ConnBody, root: std.json.Value, c: wrm.connections.C
         username: text_of(body.username),
         auth_method: text_of(body.auth_method),
         key_path: text_of(body.key_path),
-        folder_id: body.folder_id,
+        folder_id: folder,
         jump_conn_id: jump,
         proxy_id: proxy,
         web_path: text_of(body.web_path),
@@ -484,10 +539,10 @@ priv fn conn_write(req: http.Request, user_id: i64, move body: ConnBody, root: s
     let pw = secret_of(body.password, clear_pw)
     let pk = secret_of(body.private_key, clear_pk)
 
+    // The folder the request sets, as Go takes it (folder_taken).
+    let folder = folder_taken(user_id, body.folder_id, c.folder_id, has_cur)?
+
     // The fields the request keeps or sets, normalized by the storage (its 400s first).
-    if folder_refused(body.folder_id, c.folder_id) {
-        fail http.Answered { answer: json_error(400, CONN_FOLDER_NOT_PORTED) }
-    }
     let proxy_sent = if key_given(root, "proxy_id") { body.proxy_id } else { c.proxy_id }
     if proxy_refused(proxy_sent, c.proxy_id) {
         fail http.Answered { answer: json_error(400, CONN_PROXY_NOT_PORTED) }
@@ -498,7 +553,7 @@ priv fn conn_write(req: http.Request, user_id: i64, move body: ConnBody, root: s
     if !(body.temporary ?? true) && c.temp_until.len() > 0 {
         fail http.Answered { answer: json_error(400, CONN_QUICK_NOT_PORTED) }
     }
-    let norm = wrm.connections.normalize(input_of(move body, root, c, tags))?
+    let norm = wrm.connections.normalize(input_of(move body, root, c, tags, folder))?
 
     let role = role_of_user(user_id)?
     // The login methods (the key store, the vault, Bitwarden, the certificates): only the
@@ -526,12 +581,18 @@ priv fn conn_write(req: http.Request, user_id: i64, move body: ConnBody, root: s
     }
     if has_cur {
         // jitGuardChange: a change that takes the connection out of a rule, or gives it another server, needs the grant.
-        guard_change(req, user_id, c.id, .Some(wrm.access_index.ConnChange { protocol: norm.protocol.clone(), host: norm.host.clone(), jump: norm.jump_conn_id, tags: norm.tags.clone() }), stored, env)?
+        guard_change(req, user_id, c.id, .Some(wrm.access_index.ConnChange { protocol: norm.protocol.clone(), host: norm.host.clone(), folder: norm.folder_id, jump: norm.jump_conn_id, tags: norm.tags.clone() }), stored, env)?
         // Go asks for a password step-up when a saved password (or a BMC password) would
         // go to another address or route. This build cannot ask, so it refuses the change.
+        // The route is the effective one, folder defaults included, as Go compares it.
         let addr_changed = c.protocol != norm.protocol || c.host != norm.host
-        let route_changed = route_norm(num_of(c.jump_conn_id)) != route_norm(num_of(norm.jump_conn_id))
-            || route_norm(num_of(c.proxy_id)) != route_norm(num_of(norm.proxy_id))
+        let was_route = folder_route(user_id, c.folder_id)?
+        let is_route = folder_route(user_id, norm.folder_id)?
+        let was_jump = eff_jump(c.protocol.clone(), c.jump_conn_id, was_route, c.id)
+        let is_jump = eff_jump(norm.protocol.clone(), norm.jump_conn_id, is_route, c.id)
+        let was_proxy = eff_proxy(c.protocol.clone(), c.proxy_id, was_route)
+        let is_proxy = eff_proxy(norm.protocol.clone(), norm.proxy_id, is_route)
+        let route_changed = was_jump != is_jump || was_proxy != is_proxy
         if (addr_changed || route_changed) && (c.has_password == 1 || c.has_bmc == 1 || routed_through_saved(user_id, c.id)?) {
             fail http.Answered { answer: json_error(403, CONN_MOVE_NOT_PORTED) }
         }
