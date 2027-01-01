@@ -669,9 +669,7 @@ func gitFeedsTick(now time.Time) {
 		if err == nil && now.Sub(last) < time.Duration(f.IntervalMinutes)*time.Minute {
 			continue
 		}
-		var exists int
-		db.QueryRow(`SELECT COUNT(*) FROM users WHERE id=?`, f.userID).Scan(&exists)
-		if exists == 0 || !runsHere(f.userID) {
+		if !gitChecksAllowed(f.userID) || !runsHere(f.userID) { // also: a disabled or deleted account
 			continue
 		}
 		go fetchGitFeed(nil, f)
@@ -1102,6 +1100,10 @@ func apiGitCI(w http.ResponseWriter, r *http.Request, userID int, rest string, p
 		jsonOK(w, gitState(userID))
 
 	case len(parts) == 3 && parts[0] == "feeds" && parts[2] == "fetch" && r.Method == http.MethodPost:
+		if !gitChecksAllowed(userID) {
+			jsonError(w, "Checks are not allowed for your account", 403)
+			return true
+		}
 		id, _ := strconv.Atoi(parts[1])
 		l := scanGitFeeds("id=? AND user_id=?", id, userID)
 		if len(l) == 0 {

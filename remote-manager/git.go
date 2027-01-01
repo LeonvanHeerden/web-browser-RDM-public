@@ -162,7 +162,7 @@ func jsonUnmarshalBytes(b []byte, v interface{}) { json.Unmarshal(b, v) }
 // ─── settings and catalog ────────────────────────────
 
 type gitSettings struct {
-	SourceID     int               `json:"source_id"` // API source used for live targets (0 = the first one)
+	SourceID     int               `json:"source_id"` // API source used for live targets (0 = the first of the user's own)
 	Mode         string            `json:"mode"`      // auto | live | bundle
 	BundleID     int               `json:"bundle_id"` // bundle source (0 = the newest with the service)
 	RefMode      string            `json:"ref_mode"`  // catalog | default | branch
@@ -372,7 +372,9 @@ func loadGitTargets(userID int) []gitTargetBrief {
 	return out
 }
 
-// pickSources returns the API source and the bundles used for targets.
+// pickSources returns the API source and the bundles used for targets: the source the settings
+// name, else the first of the user's own. A source somebody shares is used only when the settings
+// name it and the user accepted it; while it waits for their answer no other one takes its place.
 func pickSources(userID int, st gitSettings) (*gitSource, []gitSource) {
 	var api *gitSource
 	var bundles []gitSource
@@ -380,9 +382,12 @@ func pickSources(userID int, st gitSettings) (*gitSource, []gitSource) {
 		s := s
 		if s.Kind == "bundle" {
 			bundles = append(bundles, s)
-		} else if api == nil || s.ID == st.SourceID {
+		} else if api == nil && s.Owned || s.ID == st.SourceID {
 			api = &s
 		}
+	}
+	if pendingGitSource(userID, st) != nil {
+		api = nil
 	}
 	// newest bundle first
 	sort.SliceStable(bundles, func(i, j int) bool {
@@ -392,6 +397,14 @@ func pickSources(userID int, st gitSettings) (*gitSource, []gitSource) {
 		return bundles[i].ID > bundles[j].ID
 	})
 	return api, bundles
+}
+
+// noGitSource explains why pickSources found no API source.
+func noGitSource(userID int, st gitSettings, otherwise string) error {
+	if o := pendingGitSource(userID, st); o != nil {
+		return fmt.Errorf("the Git source %s is shared by %s and waits for your answer: accept it or choose another source (Settings)", o.Name, o.Owner)
+	}
+	return errors.New(otherwise)
 }
 
 type gitTargetChange struct {
@@ -408,12 +421,12 @@ func refreshTargets(userID int, apps []string) ([]gitTarget, []gitTargetChange) 
 		want[a] = true
 	}
 	all := effectiveApps(userID, cat)
-	useBundle := st.Mode == "bundle" || (st.Mode == "auto" && api == nil)
+	useBundle := st.Mode == "bundle" || (st.Mode == "auto" && api == nil && pendingGitSource(userID, st) == nil)
 	var p *gitProvider
 	var perr error
 	if !useBundle {
 		if api == nil {
-			perr = fmt.Errorf("no Git source configured (Settings)")
+			perr = noGitSource(userID, st, "no Git source configured (Settings)")
 		} else {
 			p, perr = newGitProvider(*api)
 		}
@@ -540,7 +553,7 @@ func gitState(userID int) map[string]interface{} {
 		fromBundle = append(fromBundle, a.Name)
 	}
 	return map[string]interface{}{
-		"catalog": cat, "settings": st, "sources": loadGitSources(userID), "targets": loadGitTargets(userID),
+		"catalog": cat, "settings": st, "sources": loadGitSources(userID), "source_offers": loadGitSourceOffers(userID), "targets": loadGitTargets(userID),
 		"server_health": loadGitServerHealth(userID), "installs": loadGitInstalls(userID, false, ""), "bundle_apps": fromBundle, "last_check_at": last,
 		"can_check": gitChecksAllowed(userID), "interval_minutes": settingInt("git_check_interval_minutes"),
 		"notifications": settingBool("notifications_enabled"), "deploy": gitDeployPolicies(userID),
@@ -860,7 +873,7 @@ func apiGitHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		api, _ := pickSources(userID, st)
 		if api == nil {
-			jsonError(w, "Add a Git source first (Settings)", 400)
+			jsonError(w, noGitSource(userID, st, "Add a Git source first (Settings)").Error(), 400)
 			return
 		}
 		p, err := newGitProvider(*api)
@@ -903,7 +916,7 @@ func apiGitHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		api, _ := pickSources(userID, st)
 		if api == nil {
-			jsonError(w, "Add a GitLab or GitHub source first (Settings)", 400)
+			jsonError(w, noGitSource(userID, st, "Add a GitLab or GitHub source first (Settings)").Error(), 400)
 			return
 		}
 		p, err := newGitProvider(*api)

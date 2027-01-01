@@ -479,7 +479,7 @@ func mdRollbackOne(dc *mdDeployContext, h mdHost, t mdRollbackTarget) mdOutcome 
 	} else {
 		r := *restores
 		r.Path = strPtr(root)
-		if _, err := mdShCheck(h, "cat > "+shellQuote(cur+".tmp")+" && mv -f -- "+shellQuote(cur+".tmp")+" "+shellQuote(cur), mdMarshalLine(&r), "write current.json"); err != nil {
+		if _, err := mdShCheck(h, stateWriteScript(cur), mdMarshalLine(&r), "write current.json"); err != nil {
 			return fail("failed", err.Error())
 		}
 	}

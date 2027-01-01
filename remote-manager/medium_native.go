@@ -111,14 +111,17 @@ type mdSourceMatch struct {
 	project string
 }
 
-// mdFindSource finds the user's API Git source that serves the project's repository.
+// mdFindSource finds the user's API Git source that serves the project's repository: the first of
+// their own, else the shared one that their Git settings name.
 func mdFindSource(uid int, repo string) (mdSourceMatch, bool) {
 	host, project := mdRepoKey(repo)
 	if host == "" || project == "" {
 		return mdSourceMatch{}, false
 	}
+	_, st := loadGitWorkspace(uid)
+	var shared *mdSourceMatch
 	for _, s := range loadGitSources(uid) {
-		if !gitAPIKind(s.Kind) {
+		if !gitAPIKind(s.Kind) || !s.Owned && s.ID != st.SourceID {
 			continue
 		}
 		u, err := url.Parse(strings.TrimSpace(s.URL))
@@ -139,7 +142,14 @@ func mdFindSource(uid int, repo string) (mdSourceMatch, bool) {
 			}
 			rel = strings.TrimPrefix(rel, prefix+"/")
 		}
-		return mdSourceMatch{src: s, project: rel}, true
+		m := mdSourceMatch{src: s, project: rel}
+		if s.Owned {
+			return m, true
+		}
+		shared = &m
+	}
+	if shared != nil {
+		return *shared, true
 	}
 	return mdSourceMatch{}, false
 }
@@ -491,6 +501,18 @@ func mdLinks(uid int, cfg *mdConfig, conns []mdConnChoice) map[string]mdLinkView
 	return out
 }
 
+// mdProdServer: one of the destinations is on a connection tagged as production (env:prod…).
+// Such a deployment or rollback needs the typed environment name like one with confirm: true.
+func mdProdServer(uid int, cfg *mdConfig, dests []*mdDestination) bool {
+	links := mdLinks(uid, cfg, mdUserConnections(uid))
+	for _, d := range dests {
+		if l, ok := links[d.Server]; ok && l.ConnID != 0 && prodConn(l.ConnID) {
+			return true
+		}
+	}
+	return false
+}
+
 // ─── the original tool's comparison (through the Medium wrapper) ───
 
 type mdRefServer struct {
@@ -788,7 +810,7 @@ func mdExecute(uid int, req mdPlanRequest, stage func(string)) (*mdPlanResult, m
 			}
 		}
 	}
-	res := &mdPlanResult{Project: proj.Name, Environment: target.Name, Build: proj.Build, Confirm: target.Confirm, Warnings: []string{}, NotCompared: []string{}, Compared: req.Compare, Excluded: excluded}
+	res := &mdPlanResult{Project: proj.Name, Environment: target.Name, Build: proj.Build, Confirm: target.Confirm || mdProdServer(uid, cfg, dests), Warnings: []string{}, NotCompared: []string{}, Compared: req.Compare, Excluded: excluded}
 	for _, d := range target.Destinations {
 		in := false
 		for _, x := range dests {
@@ -827,7 +849,7 @@ func mdExecute(uid int, req mdPlanRequest, stage func(string)) (*mdPlanResult, m
 		}
 	} else {
 		if !hasSource {
-			return nil, nil, nil, fmt.Errorf("no WRM Git source serves %s; add the Git server under Git → Sources, or compare with the original tool", redactURLText(proj.Repo))
+			return nil, nil, nil, fmt.Errorf("no WRM Git source serves %s; add the Git server under Git → Sources (a source shared with you counts once it is the source chosen in the Git settings), or compare with the original tool", redactURLText(proj.Repo))
 		}
 		stage("source")
 		p, err := newGitProvider(match.src)

@@ -75,6 +75,12 @@ func TestV1244GitLabClientCompanionSnapshotIsolationAndFailedRefresh(t *testing.
 	if code := u.jsonDo("PUT", fmt.Sprintf("/api/git/client/%d", id), map[string]interface{}{"enabled": true, "members": []string{usernameOf(member.userID)}}, nil); code != 200 {
 		t.Fatal(code)
 	}
+	if len(loadGitSources(member.userID)) != 0 {
+		t.Fatal("a shared source counts before the member accepted it")
+	}
+	if code := member.jsonDo("POST", fmt.Sprintf("/api/git/client/%d/accept", id), nil, nil); code != 200 {
+		t.Fatal(code)
+	}
 	src, ok := loadGitSource(u.userID, id)
 	if !ok || src.HasToken || src.token != "" || src.Relay == nil {
 		t.Fatal("server token exposed to relay source")
