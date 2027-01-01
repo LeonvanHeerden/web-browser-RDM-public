@@ -13,7 +13,11 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.63.4** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.63.5** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+
+## What's new in v14.63.5
+
+- **First start:** the administrator account and the limits chosen on the first-run screen (who may reach WRM, security level) are stored together or not at all. When something fails you can send the form again, and when only the sign-in fails WRM says that the account exists.
 
 ## What's new in v14.63.4
 
@@ -30,10 +34,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.63.0
 
 **Passkeys.** Sign in with your fingerprint, your face or a security key: Windows Hello, Touch ID, Face ID, Android, a phone next to the computer or a password manager. A passkey can replace the password, be the second step after it, unlock the screen lock and confirm sensitive actions. Fingerprint, face and PIN never leave your device, a PIN alone never signs in, and a fake page cannot use your passkey. Administrators choose what passkeys may do. Needs HTTPS on a host name.
-
-## What's new in v14.62.0
-
-**Reports for audits.** *Admin → Reports* gives administrators and security auditors three reports: an inventory of accounts and who can open which server, the activity of one user, and everything recorded about chosen servers for an incident. Print them, save them as PDF or download each table as CSV. They never contain passwords or keys.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -215,21 +215,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.63.4-linux-amd64
-   ./wrm-pro-v14.63.4-linux-amd64
+   chmod +x wrm-pro-v14.63.5-linux-amd64
+   ./wrm-pro-v14.63.5-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.63.4-windows-amd64.exe
+   .\wrm-pro-v14.63.5-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.63.4-linux-amd64.AppImage
-   ./wrm-pro-v14.63.4-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.63.4-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.63.5-linux-amd64.AppImage
+   ./wrm-pro-v14.63.5-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.63.5-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -238,8 +238,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.63.4/wrm-pro-v14.63.4-android-arm64
-   chmod +x wrm-pro-v14.63.4-android-arm64 && ./wrm-pro-v14.63.4-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.63.5/wrm-pro-v14.63.5-android-arm64
+   chmod +x wrm-pro-v14.63.5-android-arm64 && ./wrm-pro-v14.63.5-android-arm64
    ```
 
    **Docker**
@@ -3313,6 +3313,7 @@ remote-manager/
   siem.go         SIEM export: destinations, event format, syslog / file / Splunk / Elastic / Sentinel / HTTPS delivery, status, admin API
   alerts.go       security alert rules on the audit log
   lockdown.go     lockdown (UI, wrm -lockdown, WRM_LOCKDOWN) and Stop user
+  first_admin.go     the first administrator and the choices of the first-run screen, stored in one transaction
   security_level.go  security levels: rules, preview and apply, deviations, the first-run and start-up level, HTTPS for sign-in
   security_posture.go  the security posture checks for Admin → Security
   releasesign.go  release signatures (ed25519 over SHA256SUMS.txt): verification for the self-update, -release-keygen/-sign/-verify
@@ -3414,6 +3415,7 @@ remote-manager/
   v1454_signin_audit_test.go     signed ends of the audit log: removed or replaced entries, retention, an older version in between, a rotated key, two processes
   v1454_signin_confirm_test.go, v1454_signin_lock_test.go  guesses at the same time, directory confirmations with `auth_time`, screen lock on every route
   v1454_signin_register_test.go, v1454_signin_mail_test.go  first registration with an unreadable database, mail links after a change
+  v14635_first_admin_test.go     first start: the account and the chosen limits are stored together or not at all
   v1454_signin_admin_test.go, v1454_signin_secrets_test.go  administrator actions that need a confirmation, password resets that end the sessions or fail, redaction, weak ENCRYPTION_KEY
   v1454_lifetime_test.go         withdrawn access ends what it opened: sign-in sessions, stopped share owners, expired shares, a login that is still running
   v1454_lifetime_tunnel_test.go  tunnels of share members, "always" tunnels that wait for just-in-time access, a tunnel stopped while it connects
@@ -3522,6 +3524,7 @@ remote-manager/
   ../tools/test-desktop-keys.js  AltGr characters and letters in VNC, in Node
   ../tools/test-mcpb-bridge.js  the bridge of the Claude Desktop extension against a fake WRM, in Node
   ../tools/browser.js     starts the browser for the tests that need a running WRM (WRM_URL); CI runs all of them
+  ../tools/test-first-run.js  the first-run screen when the database fails, in a browser with simulated answers (needs WRM_URL)
   ../tools/test-share-picker.js  the Share dialog as a tree of folders and connections in a browser (needs WRM_URL)
   ../tools/test-dialogs.js  typed text, double clicks, Escape, hidden links and signing out in a browser (needs WRM_URL)
   ../tools/test-directory-sign-in.js  the window of an organisation sign-in in a browser (needs WRM_URL)

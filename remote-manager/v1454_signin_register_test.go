@@ -35,6 +35,28 @@ type v1454DB struct {
 	fail atomic.Pointer[func(query string) bool]
 	cut  atomic.Pointer[func(query string) bool] // the connection breaks after the first row
 	full atomic.Bool                             // statements fail for lack of space
+	lost atomic.Bool                             // the next COMMIT is done, but its answer does not arrive
+}
+
+type v1454Tx struct {
+	driver.Tx
+	d *v1454DB
+}
+
+func (x v1454Tx) Commit() error {
+	err := x.Tx.Commit()
+	if err == nil && x.d.lost.CompareAndSwap(true, false) {
+		return errors.New("connection reset by peer")
+	}
+	return err
+}
+
+func (c v1454Conn) BeginTx(ctx context.Context, o driver.TxOptions) (driver.Tx, error) {
+	tx, err := c.sqliteConn.BeginTx(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	return v1454Tx{tx, c.d}, nil
 }
 
 type v1454CutRows struct {

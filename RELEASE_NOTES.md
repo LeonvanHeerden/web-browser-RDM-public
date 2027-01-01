@@ -1,18 +1,26 @@
-## Web Remote Manager PRO v14.63.4 - the Share dialog as a tree
-
-### Changed
-
-- **Share dialog:** folders and connections are one tree, sorted by name. Open the folder you need and choose all of it, a subfolder or single connections (#209).
+## Web Remote Manager PRO v14.63.5 - a first start that fails cleanly
 
 ### Fixed
 
-- Notices that a recording passed its size limit once more reach the audit log in their order.
+- **First start:** the administrator account and the chosen limits (who may reach WRM, security level) are stored together or not at all. Before, a database error could leave WRM open to every address although an allowlist had been chosen. If you installed WRM while its database had trouble, check *Admin panel → Security*.
+- When only the sign-in after it fails, WRM says that the account exists. There is no need to install again.
+- The first password must be as long as the chosen security level asks.
 
 ### Upgrade
 
-Use WRM's update action or replace the executable/container with the matching [v14.63.4](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.4) download. No database change and no new settings. **With LDAP and a version before v14.63.3, read [UPGRADING](docs/UPGRADING.md) first:** groups outside the group base no longer count.
+Use WRM's update action or replace the executable/container with the matching [v14.63.5](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.5) download. No database change and no new settings. **With LDAP and a version before v14.63.3, read [UPGRADING](docs/UPGRADING.md) first:** groups outside the group base no longer count.
 
 [Full changelog](CHANGELOG.md)
+
+## Included from v14.63.4 - the Share dialog as a tree
+
+#### Changed
+
+- **Share dialog:** folders and connections are one tree, sorted by name. Open the folder you need and choose all of it, a subfolder or single connections (#209).
+
+#### Fixed
+
+- Notices that a recording passed its size limit once more reach the audit log in their order.
 
 ## Included from v14.63.3 - the third part of the review, tried on real servers
 

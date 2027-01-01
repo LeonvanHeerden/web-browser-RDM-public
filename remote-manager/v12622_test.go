@@ -321,6 +321,7 @@ func TestSecurityLevelAtStart(t *testing.T) {
 // The first administrator picks the level on the first-run screen.
 func TestFirstRunSecurityLevel(t *testing.T) {
 	keepSecuritySettings(t)
+	newV1454DB(t)
 	settingsStore.Lock()
 	delete(settingsStore.values, "security_level")
 	settingsStore.Unlock()
@@ -329,9 +330,9 @@ func TestFirstRunSecurityLevel(t *testing.T) {
 	req := httptest.NewRequest("POST", "/api/auth/register", nil)
 	req.Header.Set("X-Real-IP", "192.0.2.60")
 	h, _ := hashPassword("pw-first-run-admin-12345")
-	res, _ := db.Exec(`INSERT INTO users (username, password_hash, is_admin, created_at) VALUES ('sl-first', ?, 1, ?)`, h, time.Now().UTC().Format(time.RFC3339))
-	id, _ := res.LastInsertId()
-	applyFirstRunLevel(req, int(id), "business")
+	if _, err := createFirstAdmin(req, "sl-first", h, nowRFC(), firstRunChoices{level: "business"}); err != nil {
+		t.Fatal(err)
+	}
 	if securityLevel() != "business" || getSetting("require_2fa") != "all" {
 		t.Fatalf("first run: %s %s", securityLevel(), getSetting("require_2fa"))
 	}
