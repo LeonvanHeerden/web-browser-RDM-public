@@ -430,63 +430,10 @@ service WrmApi {
     @http.request(req)
     fn access_revoke(id: str, req: http.Request) -> http.Response fails { http.Answered }
 
-    // The admin's access rules (access_rules_routes.blood; jit.go apiAdminAccessRulesHandler).
-    @http.get(path: "/api/admin/access-rules")
-    @http.request(req)
-    fn access_rules_list_route(req: http.Request) -> http.Response fails { http.Answered }
-
-    @http.post(path: "/api/admin/access-rules")
-    @http.request(req)
-    fn access_rules_post_route(req: http.Request) -> http.Response fails { http.Answered }
-
-    @http.put(path: "/api/admin/access-rules")
-    @http.request(req)
-    fn access_rules_put_route(req: http.Request) -> http.Response fails { http.Answered }
-
-    @http.delete(path: "/api/admin/access-rules")
-    @http.request(req)
-    fn access_rules_delete_route(req: http.Request) -> http.Response fails { http.Answered }
-
-    @http.get(path: "/api/admin/access-rules/choices")
-    @http.request(req)
-    fn access_rules_choices_route(req: http.Request) -> http.Response fails { http.Answered }
-
-    // Go reads "choices" as a rule id for any other method (Bad ID), so these reach the id check.
-    @http.post(path: "/api/admin/access-rules/choices")
-    @http.request(req)
-    fn access_rules_choices_post_route(req: http.Request) -> http.Response fails { http.Answered }
-
-    @http.put(path: "/api/admin/access-rules/choices")
-    @http.request(req)
-    fn access_rules_choices_put_route(req: http.Request) -> http.Response fails { http.Answered }
-
-    @http.delete(path: "/api/admin/access-rules/choices")
-    @http.request(req)
-    fn access_rules_choices_delete_route(req: http.Request) -> http.Response fails { http.Answered }
-
-    @http.get(path: "/api/admin/access-rules/preview")
-    @http.request(req)
-    fn access_rules_preview_get_route(req: http.Request) -> http.Response fails { http.Answered }
-
-    @http.post(path: "/api/admin/access-rules/preview")
-    @http.request(req)
-    fn access_rules_preview_post_route(req: http.Request) -> http.Response fails { http.Answered }
-
-    @http.get(path: "/api/admin/access-rules/{id}")
-    @http.request(req)
-    fn access_rule_get_route(id: str, req: http.Request) -> http.Response fails { http.Answered }
-
-    @http.put(path: "/api/admin/access-rules/{id}")
-    @http.request(req)
-    fn access_rule_put_route(id: str, req: http.Request) -> http.Response fails { http.Answered }
-
-    @http.post(path: "/api/admin/access-rules/{id}")
-    @http.request(req)
-    fn access_rule_post_route(id: str, req: http.Request) -> http.Response fails { http.Answered }
-
-    @http.delete(path: "/api/admin/access-rules/{id}")
-    @http.request(req)
-    fn access_rule_delete_route(id: str, req: http.Request) -> http.Response fails { http.Answered }
+    // The admin's access rules live in their own service (jit_api.blood): WrmApi is at the
+    // derive's method limit, and the mount puts the rules under /api.
+    @http.mount(path: "/api")
+    fn jit_api(mut r: http.At<JitApi.Http.Routes>) -> http.Response
 }
 
 // The layer reads and writes the real database, the same resolution the
@@ -1690,60 +1637,8 @@ layer WrmApi.Sqlite: WrmApi needs { sql.Db, std.sys.Env, std.sys.Random, std.sys
         access_decide_route(id, "revoke", req)?
     }
 
-    fn access_rules_list_route(req: http.Request) -> http.Response fails { http.Answered } {
-        access_rules_list(req)?
-    }
-
-    fn access_rules_post_route(req: http.Request) -> http.Response fails { http.Answered } {
-        access_rules_write(req, "")?
-    }
-
-    fn access_rules_put_route(req: http.Request) -> http.Response fails { http.Answered } {
-        access_rules_write(req, "")?
-    }
-
-    fn access_rules_delete_route(req: http.Request) -> http.Response fails { http.Answered } {
-        access_rules_delete(req, "")?
-    }
-
-    fn access_rules_choices_route(req: http.Request) -> http.Response fails { http.Answered } {
-        access_rules_choices(req)?
-    }
-
-    fn access_rules_choices_post_route(req: http.Request) -> http.Response fails { http.Answered } {
-        access_rules_write(req, "choices")?
-    }
-
-    fn access_rules_choices_put_route(req: http.Request) -> http.Response fails { http.Answered } {
-        access_rules_write(req, "choices")?
-    }
-
-    fn access_rules_choices_delete_route(req: http.Request) -> http.Response fails { http.Answered } {
-        access_rules_delete(req, "choices")?
-    }
-
-    fn access_rules_preview_get_route(req: http.Request) -> http.Response fails { http.Answered } {
-        access_rules_preview_get(req)?
-    }
-
-    fn access_rules_preview_post_route(req: http.Request) -> http.Response fails { http.Answered } {
-        access_rules_preview_post(req)?
-    }
-
-    fn access_rule_get_route(id: str, req: http.Request) -> http.Response fails { http.Answered } {
-        access_rule_get(req, id)?
-    }
-
-    fn access_rule_put_route(id: str, req: http.Request) -> http.Response fails { http.Answered } {
-        access_rules_write(req, id)?
-    }
-
-    fn access_rule_post_route(id: str, req: http.Request) -> http.Response fails { http.Answered } {
-        access_rules_write(req, id)?
-    }
-
-    fn access_rule_delete_route(id: str, req: http.Request) -> http.Response fails { http.Answered } {
-        access_rules_delete(req, id)?
+    fn jit_api(mut r: http.At<JitApi.Http.Routes>) -> http.Response {
+        provide { JitApiLive } { JitApi.Http.handle(mut r) }
     }
 }
 

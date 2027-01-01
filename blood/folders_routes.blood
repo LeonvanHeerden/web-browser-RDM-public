@@ -15,7 +15,7 @@ namespace wrm.serve
 //     monitor runs in this build.
 //   - endConnections after a delete: no live terminal, tunnel or session is open in this build.
 //   - the just-in-time guard (jitGuarded): a non-administrator's change is refused while jit_enabled is
-//     on, as the connections routes refuse theirs (CONN_JIT_NOT_PORTED).
+//     on (FOLDER_JIT_NOT_PORTED): the just-in-time rules of folders are not ported, so the refusal stays.
 //   - the password step-up for a moved saved secret (movedPasswords, confirmSavedSecretMove): refused
 //     (FOLDER_MOVE_NOT_PORTED) when a connection that reaches an inheriting connection through its
 //     jump hosts has a saved password, a BMC login or a proxy.
@@ -40,6 +40,7 @@ pub const FOLDER_TUNNEL_JUMP: str = "a WRM tunnel proxy runs on the WRM server: 
 pub const FOLDER_PROXY_NOT_FOUND: str = "proxy not found"
 pub const FOLDER_TUNNEL_NOT_PORTED: str = "A WRM tunnel proxy is checked by the tunnel code, which is not ported to this build yet: make this change in WRM PRO."
 pub const FOLDER_MOVE_NOT_PORTED: str = "This changes the route of a connection that a saved password or a proxy is used through, which needs a password confirmation this build cannot ask for: make this change in WRM PRO."
+pub const FOLDER_JIT_NOT_PORTED: str = "Just-in-time access is on, and this build does not check it yet: make this change in WRM PRO."
 pub const FOLDER_PARENT_NOT_FOUND: str = "parent folder not found"
 pub const FOLDER_CYCLE: str = "a folder cannot contain itself or one of its ancestors"
 
@@ -441,7 +442,7 @@ priv fn folder_jit_blocked(user_id: i64) -> bool needs { sql.Db, std.sys.Env } f
     let role = role_of_user(user_id)?
     let stored = wrm.store.load_all()?
     let env = env_map()
-    jit_blocks(role, stored, env)
+    role != "admin" && wrm.settings.setting_bool("jit_enabled", stored, env)
 }
 
 // The move audit of a folder's sorted order: the levels autoSortFolders keeps (all, or the ones at or
@@ -568,7 +569,7 @@ pub fn folders_reorder_route(req: http.Request) -> http.Response needs { sql.Db,
             .None => (),
         }
         if folder_jit_blocked(user)? {
-            return json_error(403, CONN_JIT_NOT_PORTED)
+            return json_error(403, FOLDER_JIT_NOT_PORTED)
         }
         let siblings = siblings_of(rows, parent, want)
         let anchor = if before != 0 { before } else { after }
@@ -769,7 +770,7 @@ priv fn folder_update(fid: i64, req: http.Request, user_id: i64) -> http.Respons
     let route_changed = !folder_same(jump, cur.jump_conn_id) || !folder_same(proxy, cur.proxy_id)
     let inheriting = if route_changed { wrm.folders.inheriting_ids(user_id, fid)? } else { Vec.new<i64>() }
     if folder_jit_blocked(user_id)? {
-        return json_error(403, CONN_JIT_NOT_PORTED)
+        return json_error(403, FOLDER_JIT_NOT_PORTED)
     }
     // The folder as it will stand, for the checks that read the new defaults.
     let after = folders_after(rows, fid, name, parent, jump, proxy)
@@ -836,7 +837,7 @@ priv fn folder_delete(fid: i64, req: http.Request, user_id: i64) -> http.Respons
         .None => "",
     }
     if folder_jit_blocked(user_id)? {
-        return json_error(403, CONN_JIT_NOT_PORTED)
+        return json_error(403, FOLDER_JIT_NOT_PORTED)
     }
     wrm.snippets.ensure_schema()?
     wrm.bookmarks.ensure_schema()?

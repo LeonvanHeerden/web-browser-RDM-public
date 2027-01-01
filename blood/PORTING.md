@@ -1646,6 +1646,8 @@ equal in order (`connection.updated` x3, `access.request`, `access.approve`, `ac
     change. Go logs the error of the `access.use` write and goes on; here that write's error is a 503 too.
   - A folder move, a folder route, an import and a share do not reach the guard: this build has none of them.
 
+**Split of the rule routes (after slice 4).** `@derive(http.Api)` refused `WrmApi` once it had 103 methods (main: 89), with "plan wired visit limit"; removing the 14 new methods made the check pass, so the limit is on methods per service. The rule routes moved to `jit_api.blood` (`service JitApi`, its own layer `JitApiLive`), and `WrmApi` mounts it under `/api` (`@http.mount(path: "/api")`, `jit_api`). Paths, methods, checks and audit entries are unchanged; `access_rules_route_test.blood` (21 references to the rule paths) passes. Folder routes keep their refusal (`FOLDER_JIT_NOT_PORTED`), with the same condition as before: a non-administrator while `jit_enabled` is on, because `jit_blocks` was removed with the connection refusal in slice 4.
+
 **Still open after slice 4.**
 
 - The gate on opening a connection (`jitAllows` and `jitCheckReq` on the connect paths) and the break-glass
