@@ -1,0 +1,84 @@
+namespace wrm.serve
+
+// The route tests of the quick connections (connections_routes.blood, connections_quick_route; quick.blood): the
+// create from an address with its audit entry, the refusals of the body, the 20-per-user cap, the save by a PUT
+// with temporary false, and the removal of an expired one when the connections are listed. Invented names only:
+// demo-host, demo-kept, 192.0.2.x. Accounts and sessions come from three_accounts (connections_route_test.blood).
+
+priv fn qk_post(token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(with_cookie(csrf_req(http.TestReq.post("/api/connections/quick")), token).body_json(body))
+}
+
+test "quick: an address makes a temporary, unmonitored connection named with the bolt, and is audited" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        let r = qk_post("tok-demo-user", "{\"target\":\"root@192.0.2.10:22\"}")
+        assert r.status == 200
+        let body = r.body_text()?
+        assert body.contains("\"name\":\"⚡ root@192.0.2.10\"")
+        assert body.contains("\"temporary\":true")
+        assert body.contains("\"monitor\":false")
+        assert sql"SELECT COUNT(*) FROM connections WHERE temp_until <> '' AND monitor = 0 AND protocol = 'SSH' AND host = '192.0.2.10:22'".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM audit_log WHERE action = 'connection.quick'".scalar<i64>()? == 1
+    }
+}
+
+test "quick: a missing, spaced, serial or unreadable body is refused with Go's text, and nothing is stored" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        wrm.connections.ensure_schema()?
+        let none = qk_post("tok-demo-user", "{\"target\":\"  \"}")
+        assert none.status == 400
+        assert (none.body_text()?).contains("Enter user@host:port")
+        let spaced = qk_post("tok-demo-user", "{\"target\":\"root@192.0.2.10 22\"}")
+        assert spaced.status == 400
+        assert (spaced.body_text()?).contains("One address without spaces")
+        let serial = qk_post("tok-demo-user", "{\"target\":\"192.0.2.10\",\"protocol\":\"serial\"}")
+        assert serial.status == 400
+        assert (serial.body_text()?).contains("Serial ports need a saved connection")
+        let bad = qk_post("tok-demo-user", "{")
+        assert bad.status == 400
+        assert (bad.body_text()?).contains("Bad JSON")
+        assert sql"SELECT COUNT(*) FROM connections WHERE temp_until <> ''".scalar<i64>()? == 0
+    }
+}
+
+test "quick: at most 20 quick connections per user; making the 21st leaves 20" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        for i in 1..22 {
+            let r = qk_post("tok-demo-user", "{\"target\":\"192.0.2.${i}\"}")
+            assert r.status == 200
+        }
+        assert sql"SELECT COUNT(*) FROM connections WHERE temp_until <> ''".scalar<i64>()? == 20
+    }
+}
+
+test "quick: a PUT with temporary false saves the quick connection: it is monitored, and the audit says saved" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        assert qk_post("tok-demo-user", "{\"target\":\"root@192.0.2.30\"}").status == 200
+        let id = sql"SELECT id FROM connections WHERE host = '192.0.2.30'".scalar<i64>()?
+        let saved = conn_put("tok-demo-user", "${id}", "{\"name\":\"⚡ root@192.0.2.30\",\"host\":\"192.0.2.30\",\"username\":\"root\",\"protocol\":\"SSH\",\"auth_method\":\"PASSWORD\",\"temporary\":false}")
+        assert saved.status == 200
+        assert sql"SELECT COUNT(*) FROM connections WHERE id = $id AND temp_until = '' AND monitor = 1".scalar<i64>()? == 1
+        let details = sql"SELECT details FROM audit_log WHERE action = 'connection.updated' ORDER BY id DESC LIMIT 1".scalar<str>()?
+        assert details.contains("\"saved\"")
+        assert !details.contains("\"monitor\"")
+    }
+}
+
+test "quick: an expired quick connection is removed when the connections are listed; the others stay" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, sql.sqlite.Memory, WrmApi.Sqlite, wrm.login_limit.LoginLimit.Memory, wrm.audit_queue.AuditQueue.Memory, wrm.audit_mark_memory.AuditMarkMemory.Memory, WrmApi.Http.App, http.Call.Loopback } {
+        three_accounts()?
+        assert qk_post("tok-demo-user", "{\"target\":\"192.0.2.40\"}").status == 200
+        sql"UPDATE connections SET temp_until = '2000-01-01T00:00:00Z' WHERE host = '192.0.2.40'".exec()?
+        assert conn_post("tok-demo-user", "{\"name\":\"demo-kept\",\"host\":\"192.0.2.41\"}").status == 201
+        assert qk_post("tok-demo-user", "{\"target\":\"192.0.2.42\"}").status == 200
+        let list = conn_get("tok-demo-user", "/api/connections")
+        assert list.status == 200
+        assert sql"SELECT COUNT(*) FROM connections WHERE host = '192.0.2.40'".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM connections WHERE host = '192.0.2.41'".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM connections WHERE host = '192.0.2.42'".scalar<i64>()? == 1
+    }
+}

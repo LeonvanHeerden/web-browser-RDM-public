@@ -1,0 +1,48 @@
+namespace wrm.quick
+
+// The pure rules of the quick connections (quick.blood): the address as splitHostField reads it, the protocol of
+// a URL scheme, and the IP check. Invented names only: demo-host, 192.0.2.x.
+
+test "quick: a plain user@host:port keeps the port in the host, and names no protocol" {
+    let (host, user, proto, path) = split_host_field("root@192.0.2.10:22")
+    assert host == "192.0.2.10:22"
+    assert user == "root"
+    assert proto == ""
+    assert path == ""
+}
+
+test "quick: a URL gives its host, user, protocol and path, and a bare root path is none" {
+    let (host, user, proto, path) = split_host_field("ssh://root@demo-host:2222/opt")
+    assert host == "demo-host:2222"
+    assert user == "root"
+    assert proto == "SSH"
+    assert path == "/opt"
+    let (h2, u2, p2, path2) = split_host_field("https://idrac-01/")
+    assert h2 == "idrac-01"
+    assert u2 == ""
+    assert p2 == "HTTPS"
+    assert path2 == ""
+}
+
+test "quick: an IP with a prefix keeps the address, and an IPv6 address is bracketed" {
+    let (host, user, proto, path) = split_host_field("192.0.2.10/24")
+    assert host == "192.0.2.10"
+    assert user == ""
+    let (h2, u2, p2, path2) = split_host_field("fd00::1")
+    assert h2 == "[fd00::1]"
+    let (h3, u3, p3, path3) = split_host_field("[fd00::1]:22")
+    assert h3 == "[fd00::1]:22"
+}
+
+test "quick: a host with a path that is not an IP keeps the path in the host, as Go does" {
+    let (host, user, proto, path) = split_host_field("demo-host/path")
+    assert host == "demo-host/path"
+    assert path == ""
+}
+
+test "quick: a scheme names a protocol, an unknown one names none" {
+    assert protocol_of_scheme("rdp") == "RDP"
+    assert protocol_of_scheme("SCP") == "SFTP"
+    assert protocol_of_scheme("web") == "HTTPS"
+    assert protocol_of_scheme("gopher") == ""
+}
