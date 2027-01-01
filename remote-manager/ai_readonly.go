@@ -115,6 +115,29 @@ type roWord struct {
 	Wild bool   // starts with an unquoted wildcard
 }
 
+// globbed reports whether the word has a wildcard outside quotes: the shell may put several
+// names, or a name somebody chose, in its place.
+func (w roWord) globbed() bool {
+	quote := byte(0)
+	for i := 0; i < len(w.Raw); i++ {
+		switch c := w.Raw[i]; {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else if c == '\\' && quote == '"' {
+				i++
+			}
+		case c == '\\':
+			i++
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '*' || c == '?' || c == '[':
+			return true
+		}
+	}
+	return false
+}
+
 // roCall is a command whose options were all accepted.
 type roCall struct {
 	Args  []roWord            // everything, as given

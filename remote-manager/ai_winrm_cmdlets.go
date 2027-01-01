@@ -64,6 +64,9 @@ func init() {
 			if strings.Contains(v, "win32_product") && !strings.Contains(v, "win32_productactivation") {
 				return "Win32_Product checks and repairs every installed program: read the Uninstall keys of the registry, or use Get-Package"
 			}
+			if strings.Contains(v, "pingstatus") {
+				return "Win32_PingStatus sends the name to a DNS server and the address"
+			}
 			if strings.Contains(v, `\\`) || strings.Contains(v, "//") {
 				return "the class or the query names another computer or has escape characters"
 			}

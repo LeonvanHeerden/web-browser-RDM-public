@@ -184,9 +184,9 @@ func shParse(cmd string) shParsed {
 		// rs[i] == '$'
 		if i+1 < n {
 			switch c := rs[i+1]; {
-			case !quoted && (c == '\'' || c == '"' || c == '['):
-				// $'…' decodes escapes (\x2f is /), $"…" translates, $[…] is arithmetic:
-				// what runs cannot be read from the text, so the command is not understood.
+			case !quoted && (c == '\'' || c == '"') || c == '[':
+				// $'…' decodes escapes (\x2f is /), $"…" translates, $[…] is arithmetic, for
+				// bash also inside double quotes ("id_ed$[25519]" is id_ed25519): what runs cannot be read from the text, so the command is not understood.
 				p.Err = "ANSI-C or locale quoting ($'…', $\"…\") and $[…] are not supported"
 			case c == '(':
 				p.Subst = true

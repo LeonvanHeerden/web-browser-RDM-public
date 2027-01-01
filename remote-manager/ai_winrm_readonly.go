@@ -435,6 +435,9 @@ func psWordDenied(v string, kind psKind) string {
 			if strings.HasPrefix(strings.ToLower(p), "wsman") && !rePSLocalWSMan.MatchString(p) {
 				return v + " may be another computer"
 			}
+			if kind == psContent && strings.EqualFold(p[:i], "env") {
+				return v + " shows a variable without its name, and it may be a secret: use Get-ChildItem env:"
+			}
 			return psRegistryDenied(p, 0)
 		}
 	}

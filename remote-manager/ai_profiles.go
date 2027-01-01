@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strings"
 )
@@ -200,7 +201,29 @@ var reAIDelete = regexp.MustCompile(`(?i)(^|[\s;&|(/\\` + "`" + `]|\$\()` +
 
 // aiCommandDeletes reports whether a shell or PowerShell command deletes something.
 func aiCommandDeletes(cmd string) bool {
-	return reAIDelete.MatchString(cmd)
+	if reAIDelete.MatchString(cmd) {
+		return true
+	}
+	// The same words without quotes, and behind options of the program: kubectl -n prod delete.
+	for _, s := range shParse(cmd).Segs {
+		if reAIDelete.MatchString(strings.Join(s.Words, " ")) {
+			return true
+		}
+		for i, w := range s.Words {
+			verbs := aiDeleteVerbs[strings.TrimSuffix(strings.ToLower(path.Base(w)), ".exe")]
+			for _, v := range s.Words[i+1:] {
+				if oneOf(v, verbs...) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+var aiDeleteVerbs = map[string][]string{
+	"git": {"clean", "rm"}, "kubectl": {"delete"}, "helm": {"uninstall", "delete"},
+	"docker": {"rm", "rmi", "prune"}, "podman": {"rm", "rmi", "prune"}, "nerdctl": {"rm", "rmi", "prune"},
 }
 
 // aiProfileDecision applies the profile's delete rule to a command decision.

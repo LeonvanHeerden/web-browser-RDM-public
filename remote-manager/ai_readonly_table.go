@@ -73,6 +73,52 @@ func roMax(n int, why string) func(*roState, *roCall) string {
 	}
 }
 
+// roOneInput is for commands that write the second file they are given (uniq in out). The shell
+// puts every match of an unquoted wildcard on the line, so one word may be two files; and xxd
+// takes an option after the file for the file to write.
+func roOneInput(why string) func(*roState, *roCall) string {
+	return func(_ *roState, c *roCall) string {
+		if len(c.Pos) > 1 {
+			return why
+		}
+		for i, a := range c.Args {
+			if len(c.Pos) == 1 && a == c.Pos[0] && i < len(c.Args)-1 {
+				return why + ": write the options before the file"
+			}
+		}
+		if len(c.Pos) == 1 && c.Pos[0].globbed() {
+			return why + ", and the wildcard may match several: write the name in full"
+		}
+		return ""
+	}
+}
+
+// roGlobalOptions checks what stands before the subcommand. Every tool reads these options in its
+// own way: kubectl takes the word after an option it does not know there for its value (kubectl
+// -A events delete … deletes events), and zypper -p wants an address. flags take no value,
+// values take the next word. The first word after them must be the one WRM takes for the subcommand.
+func roGlobalOptions(c *roCall, flags, values string) string {
+	for i := 0; i < len(c.Args); i++ {
+		name, _, attached := strings.Cut(c.Args[i].Text, "=")
+		switch {
+		case !strings.HasPrefix(name, "-"):
+			if len(c.Pos) == 0 || c.Args[i] != c.Pos[0] {
+				return "the subcommand is not clear: write the options after it"
+			}
+			return ""
+		case oneOf(name, strings.Fields(flags)...):
+		case len(name) > 2 && name[1] != '-' && oneOf(name[:2], strings.Fields(values)...): // -nprod
+		case oneOf(name, strings.Fields(values)...):
+			if !attached {
+				i++
+			}
+		default:
+			return "write " + name + " after the subcommand"
+		}
+	}
+	return ""
+}
+
 var roCommands map[string]*roSpec
 
 func init() {
@@ -111,11 +157,11 @@ func init() {
 	add("nm", "+reads -aACDglnoprStu --demangle=? --dynamic --defined-only --undefined-only --extern-only --size-sort --numeric-sort --print-size", roFiles, roNoOptionFile)
 	add("objdump", "+reads -aCdDfghprRsStTwxzl -j: -M: --all-headers --archive-headers --file-headers --section-headers --private-headers --disassemble=? --demangle=? --syms --dynamic-syms --dynamic-reloc --full-contents --section=", roFiles, roNoOptionFile)
 	add("readelf", "+reads -adeghIlnrsStuVW -p: -x: --all --file-header --program-headers --section-headers --segments --sections --headers --syms --symbols --dyn-syms --notes --relocs --dynamic --version-info --arch-specific --wide --string-dump= --hex-dump=", roFiles, roNoOptionFile)
-	add("uniq", "-cdDuiz -f: -s: -w: --count --repeated --unique --ignore-case --all-repeated=? --group=? --skip-fields= --skip-chars= --check-chars= --zero-terminated", roFiles, roMax(1, "uniq with two files writes the second"))
+	add("uniq", "-cdDuiz -f: -s: -w: --count --repeated --unique --ignore-case --all-repeated=? --group=? --skip-fields= --skip-chars= --check-chars= --zero-terminated", roFiles, roOneInput("uniq with two files writes the second"))
 	add("sort", "-bcCdfgimMnhrRsuVz -k: -t: -S: --key= --field-separator= --numeric-sort --general-numeric-sort --human-numeric-sort --version-sort --month-sort --random-sort "+
 		"--reverse --unique --stable --ignore-case --ignore-leading-blanks --ignore-nonprinting --dictionary-order --zero-terminated --check=? --sort= --parallel= --buffer-size= --merge", roFiles, nil)
 	// xxd does not bundle options: -ps is -p, -as is -a
-	add("xxd", "@a @b @e @E @i @p @ps @u @c= @g= @l= @s= @o= @n=", roFiles, roMax(1, "xxd with two files writes the second"))
+	add("xxd", "@a @b @e @E @i @p @ps @u @c= @g= @l= @s= @o= @n=", roFiles, roOneInput("xxd with two files writes the second"))
 	add("sed", "-nErsuz -e: --quiet --silent --regexp-extended --separate --unbuffered --null-data --expression= --line-length= --posix --sandbox", roChecked, roSed)
 	// the awk of macOS and FreeBSD skips a long option it does not know and takes the next word for
 	// the program, so --assign x=1 is not accepted: -v and -F exist everywhere
@@ -131,7 +177,7 @@ func init() {
 	}
 	add("tar", "-tvjJzZaRP -f: -C: --list --verbose --file= --directory= --gzip --gunzip --ungzip --bzip2 --xz --lzma --zstd --auto-compress --exclude= --wildcards --no-wildcards "+
 		"--full-time --numeric-owner --utc --absolute-names --block-number --force-local --ignore-zeros --occurrence=? --strip-components=", roWords, roTar)
-	add("unzip", "-lvZtpqcCa1 -x", roNames, roNeeds("only unzip -l, -v, -Z, -t and -p are read-only", "-l", "-v", "-Z", "-t", "-p", "-c"))
+	add("unzip", "-lvZtpqcCa1 -x", roNames, roUnzip)
 	add("zipinfo", "+reads -12hlmsTtvzC -x", roNames, nil)
 
 	// ─── files: names and metadata ───
@@ -264,7 +310,7 @@ func init() {
 	add("dmesg", "+inert -HJLPSTdehikprtux -s: -f: -l: --human --ctime --decode --facility= --level= --kernel --userspace --color=? --nopager --notime --reltime --raw --json --since= --until= --time-format= --show-delta --buffer-size= --force-prefix", roNone, nil)
 	add("sysctl", "+inert -abdeNnxX -r: --all --values --names --binary --ignore --pattern= --deprecated", roWords, func(_ *roState, c *roCall) string {
 		for _, p := range c.Pos {
-			if strings.Contains(p.Text, "=") {
+			if strings.Contains(p.Text, "=") || p.globbed() { // a file here may be called key=value
 				return "key=value changes a kernel setting"
 			}
 		}
@@ -300,12 +346,12 @@ func init() {
 	add("rc-status", "-alsuC --all --list --servicelist --unused --nocolor", roWords, nil)
 
 	// ─── network ───
-	add("ip", "@4 @6 @0 @s @stats @statistics @d @details @o @oneline @br @brief @j @json @p @pretty @c @color=? @r @resolve @N @Numeric @h @human @human-readable @iec @t @timestamp @ts @a @all @n= @netns= @f= @family= @V", roWords, roIP)
+	add("ip", "+first @4 @6 @0 @s @stats @statistics @d @details @o @oneline @br @brief @j @json @p @pretty @c @color=? @r @resolve @N @Numeric @h @human @human-readable @iec @t @timestamp @ts @a @all @n= @netns= @f= @family= @V", roWords, roIP)
 	add("ss", "+inert -046aeHilmMnoOpqrsSTtuUwxZzb -A: -f: --all --listening --processes --numeric --resolve --extended --memory --info --options --summary --tcp --udp --raw --unix --packet --sctp --mptcp --vsock --dccp --ipv4 --ipv6 "+
 		"--no-header --oneline --context --contexts --family= --query= --socket= --bpf --tipc --tcpinfo --no-queues", roWords, roSocketHosts)
 	add("netstat", "+inert -46aAeFgilmnoprstuvwWxMNZL -f: -I: --all --listening --numeric --numeric-hosts --numeric-ports --programs --route --routes --interfaces --statistics --groups --extend --tcp --udp --udplite --raw --unix --wide --timers --inet --inet6 --symbolic --verbose", roWords, roEnds)
-	add("ifconfig", "-as", roWords, roMax(1, "ifconfig with an address changes the interface"))
-	add("arp", "-aenv --numeric --verbose", roWords, roLookup(0, false, roMax(1, "arp with an address may change the table")))
+	add("ifconfig", "-as", roWords, roOneInput("ifconfig with an address changes the interface"))
+	add("arp", "-aenv --numeric --verbose", roWords, roLookup(0, false, roOneInput("arp with an address may change the table")))
 	add("route", "-46enCFv --numeric --extend", roNone, nil)
 	add("ping ping6", "+inert -46ADnOqv -c: -i: -I: -M: -Q: -s: -t: -w: -W: --count= --interval=", roWords, roLookup(0, false, roNeeds("ping without -c never ends", "-c", "-w", "--count")))
 	add("traceroute traceroute6", "+inert -46AdeFInTU -f: -i: -m: -N: -p: -q: -w: --max-hops= --wait= --queries= --port= --icmp --tcp --udp --mtu", roWords, roLookup(0, false))
@@ -420,7 +466,12 @@ func init() {
 		return "only pacman -Q, -Ss, -Si, -Sl and -Sg are read-only"
 	})
 	add("zypper", "-qnxsiuUdEPpRN -t: -r: --quiet --non-interactive --no-refresh --xmlout --no-color --installed-only --uninstalled-only --not-installed-only --details --type= --repo= --match-exact --match-substrings --search-descriptions --provides --requires --all --uri --priority --refresh --verbose --cve= --bugzilla= --category= --severity=",
-		roWords, roFirstOf(false, "search se info if lr repos list-updates lu patches pch packages pa products pd patterns pt list-patches lp"))
+		roWords, func(st *roState, c *roCall) string {
+			if why := roGlobalOptions(c, "-q -n -x --quiet --non-interactive --no-refresh --xmlout --no-color --verbose", ""); why != "" {
+				return why
+			}
+			return roFirstOf(false, "search se info if lr repos list-updates lu patches pch packages pa products pd patterns pt list-patches lp")(st, c)
+		})
 	add("snap", "--all --abs-time --color= --unicode= --last= --verbose --narrow --global", roWords, roFirstOf(false, "list info services version changes connections find"))
 	add("flatpak", "-dau --all --app --runtime --user --system --columns= --show-details --show-ref --show-commit --show-origin --show-size --show-metadata --show-runtime --cached --updates --arch=", roWords, roFirstOf(false, "list info remotes history remote-ls search"))
 
@@ -477,7 +528,10 @@ var (
 	reNftWord     = regexp.MustCompile(`^[A-Za-z0-9_.@-]+$`)
 	reAwkIndirect = regexp.MustCompile(`@\s*([A-Za-z_][A-Za-z0-9_:]*\s*\(|include\b|load\b|namespace\b)`)
 	reJQModule    = regexp.MustCompile(`\b(import|include)\b`)
-	reYQEval      = regexp.MustCompile(`\b(eval|system)\s*\(`)
+	// the variables, not a key called env: .spec.containers[].env
+	reJQEnv  = regexp.MustCompile(`\$\s*ENV\b|(^|[^.\w"$/-])env\b`)
+	reYQEnv  = regexp.MustCompile(`\b(str)?env\s*\(|\benvsubst\b`)
+	reYQEval = regexp.MustCompile(`\b(eval|system)\s*\(`)
 )
 
 func roNewerXY() string {
@@ -625,6 +679,9 @@ func roSed(st *roState, c *roCall) string {
 		if len(files) == 0 {
 			return "a script is required"
 		}
+		if files[0].globbed() {
+			return "the shell may put the name of a file in place of the script: quote it"
+		}
 		scripts, files = []string{files[0].Text}, files[1:]
 	}
 	for _, s := range scripts {
@@ -641,13 +698,21 @@ func roAwk(st *roState, c *roCall) string {
 	}
 	// || and >= are comparisons; a single | or > runs a command or writes a file. Only print and
 	// printf write, so a > before the first of them compares ($5 > 80 {print}).
-	prog := strings.NewReplacer("||", " ", ">=", " ").Replace(c.pos(0))
+	// A backslash at the end of a line joins two lines: @\ and f() on the next one is @f().
+	prog := strings.NewReplacer("\\\r\n", "", "\\\n", "").Replace(c.pos(0))
+	if c.Pos[0].globbed() {
+		return "the shell may put the name of a file in place of the program: quote it"
+	}
+	if strings.Contains(prog, "ENVIRON") {
+		return "ENVIRON shows a variable without its name, and it may be a secret"
+	}
+	prog = strings.NewReplacer("||", " ", ">=", " ").Replace(prog)
 	first := strings.Index(prog, "print")
 	if first < 0 {
 		first = len(prog)
 	}
 	prog = strings.ReplaceAll(prog[:first], ">", " ") + prog[first:]
-	for _, bad := range []string{"system", "getline", "|", ">", "close", "fflush", "ARGV", "ARGC"} {
+	for _, bad := range []string{"system", "getline", "|", ">", "close", "fflush", "ARGV", "ARGC", "SYMTAB", "FUNCTAB", "PROCINFO"} {
 		if strings.Contains(prog, bad) {
 			return "the program may write files, read others or run commands"
 		}
@@ -665,6 +730,9 @@ func roJQ(st *roState, c *roCall) string {
 	if reJQModule.MatchString(c.pos(0)) {
 		return "the program loads another file"
 	}
+	if reJQEnv.MatchString(c.pos(0)) {
+		return "env shows a variable without its name, and it may be a secret"
+	}
 	return st.deniedAny(c.Pos[1:])
 }
 
@@ -672,6 +740,9 @@ func roYQ(st *roState, c *roCall) string {
 	for _, p := range c.Pos {
 		if strings.Contains(p.Text, "load") || reJQModule.MatchString(p.Text) || reYQEval.MatchString(p.Text) {
 			return "the expression may load another file"
+		}
+		if reJQEnv.MatchString(p.Text) || reYQEnv.MatchString(p.Text) {
+			return "env shows a variable without its name, and it may be a secret"
 		}
 	}
 	return st.deniedAny(c.Pos)
@@ -690,15 +761,19 @@ func (st *roState) deniedAny(files []roWord) string {
 func roTar(_ *roState, c *roCall) string {
 	files := c.vals("-f", "--file")
 	list := c.has("-t", "--list")
-	if !list && len(c.Pos) > 0 && !strings.HasPrefix(c.pos(0), "-") {
-		// the old style without a dash: tar tzf backup.tgz
-		mode := c.pos(0)
-		if strings.Trim(mode, "tvzjJZapPRf") != "" {
+	if len(c.Args) > 0 && !strings.HasPrefix(c.Args[0].Text, "-") {
+		// The old style without a dash: tar tzf backup.tgz. The first word is always letters for
+		// tar, also when -t follows: tar If "sh -c x" a.tar -t runs sh.
+		mode := c.Args[0].Text
+		if strings.Trim(mode, "tvzjJZapPRf") != "" || strings.Count(mode, "f") > 1 {
 			return "only tar -t (list) is read-only"
 		}
 		list = strings.Contains(mode, "t")
 		if strings.Contains(mode, "f") {
-			files = append(files, c.pos(1))
+			if len(c.Args) < 2 || strings.HasPrefix(c.Args[1].Text, "-") {
+				return "write the archive right after " + mode
+			}
+			files = append(files, c.Args[1].Text)
 		}
 	}
 	if !list {
@@ -735,6 +810,9 @@ func roPs(_ *roState, c *roCall) string {
 			return env
 		}
 	}
+	if psReadsBSD(c) {
+		return env
+	}
 	columns := c.vals("-o", "-O", "--format")
 	for i := 0; i < len(c.Pos); i++ {
 		w := c.pos(i)
@@ -766,10 +844,61 @@ func roPs(_ *roState, c *roCall) string {
 	return ""
 }
 
+// psReadsBSD reports whether ps may read the line in the BSD way and show the environment: with an
+// x in one of the words it drops the dashes of all of them, and "ps -ax -ue" is "ps ax ue".
+func psReadsBSD(c *roCall) bool {
+	// the letters of a word before one that takes the rest of it as its value
+	letters := func(w string) string {
+		if i := strings.IndexAny(w, "oOkptqUN"); i >= 0 {
+			return w[:i]
+		}
+		return w
+	}
+	x, e := false, false
+	for _, a := range c.Args {
+		if w := a.Text; len(w) > 1 && w[0] == '-' && w[1] != '-' {
+			x = x || strings.Contains(letters(w[1:]), "x")
+			e = e || strings.Contains(letters(w[1:]), "e")
+		}
+	}
+	for _, v := range c.vals("-u", "-g", "-G", "-s", "-C") {
+		e = e || strings.Trim(v, "aAcCfghHjlLmnrsSTuvwxXZe") == "" && strings.Contains(v, "e")
+	}
+	return x && e
+}
+
+// roUnzip: unzip reads its options before the archive. After it come the files to unpack, and
+// after -x those to leave out: unzip a.zip -x -l unpacks everything but "-l".
+func roUnzip(_ *roState, c *roCall) string {
+	for _, a := range c.Args {
+		w := a.Text
+		if !strings.HasPrefix(w, "-") || w == "--" || strings.Contains(w, "x") {
+			break
+		}
+		if strings.ContainsAny(w, "lvZtpc") {
+			return ""
+		}
+	}
+	return "only unzip -l, -v, -Z, -t and -p are read-only, and the option stands before the archive"
+}
+
+// roCompose: docker compose also takes a file from a Git server or a registry.
+func roCompose(subs map[string]*roSpec) func(*roState, *roCall) string {
+	return func(st *roState, c *roCall) string {
+		for _, f := range c.vals("-f", "--file") {
+			if strings.ContainsAny(f, ":@#") || strings.Contains(f, ".git") || strings.HasPrefix(f, "github.com/") {
+				return f + " may be on another machine"
+			}
+		}
+		return roSubs(subs)(st, c)
+	}
+}
+
 // roIP: ip accepts every verb abbreviated ("ip l s eth0 down" is set), so only the reading
 // verbs are accepted, as they are usually written.
 func roIP(_ *roState, c *roCall) string {
-	if c.has("-V") {
+	// ip reads options only before the object: in "ip route del default -V" the -V is one more word
+	if c.has("-V") && len(c.Pos) == 0 {
 		return ""
 	}
 	obj, verb := c.pos(0), c.pos(1)
@@ -792,7 +921,7 @@ func roIP(_ *roState, c *roCall) string {
 	return "ip " + obj + " " + verb + " may change the network"
 }
 
-func roRPM(_ *roState, c *roCall) string {
+func roRPM(st *roState, c *roCall) string {
 	first := ""
 	if len(c.Args) > 0 {
 		first = c.Args[0].Text
@@ -811,6 +940,10 @@ func roRPM(_ *roState, c *roCall) string {
 	if c.has("-p", "--package") {
 		if verify {
 			return "verifying a package file runs its scripts"
+		}
+		// a file that is no package is read as a list of packages, and the errors show its words
+		if why := st.deniedAny(c.Pos); why != "" {
+			return why
 		}
 		for _, p := range c.Pos {
 			if strings.Contains(p.Text, "://") {
@@ -865,7 +998,7 @@ func roDocker() *roSpec {
 			return ""
 		}),
 		"system": ro("+first", roWords, roSubs(map[string]*roSpec{"df": ro("-v --verbose --format=", roNone, nil), "info": info})),
-		"compose": ro("+first -f< -p: --file=< --project-name= --project-directory= --profile= --ansi= --compatibility", roWords, roSubs(map[string]*roSpec{
+		"compose": ro("+first -f< -p: --file=< --project-name= --project-directory= --profile= --ansi= --compatibility", roWords, roCompose(map[string]*roSpec{
 			"ps": ro("-aq --all --quiet --services --status= --format= --filter= --orphans=? --no-trunc", roWords, nil), "logs": logs, "images": ls, "ls": ls, "version": info, "port": plain,
 			"top": plain, "stats": stats,
 			// the whole configuration holds the values of .env
@@ -877,7 +1010,10 @@ func roDocker() *roSpec {
 		subs[g] = ro("+first", roWords, group)
 	}
 	return ro("+first -c: -l: -n: --context= --log-level= --namespace= --version", roWords, func(st *roState, c *roCall) string {
-		if c.has("--version") {
+		if c.has("--version") { // docker --version rm -f web removes the container
+			if len(c.Pos) > 0 {
+				return "--version does not stop the command after it"
+			}
 			return ""
 		}
 		if c.pos(0) == "secret" {
@@ -889,6 +1025,9 @@ func roDocker() *roSpec {
 
 func roKubectl(_ *roState, c *roCall) string {
 	sub := c.pos(0)
+	if why := roGlobalOptions(c, "", "-n --namespace --context --cluster --user --request-timeout"); why != "" {
+		return why
+	}
 	for _, o := range c.vals("-o", "--output") {
 		if strings.Contains(o, "-file") {
 			return "-o " + o + " reads a file"
