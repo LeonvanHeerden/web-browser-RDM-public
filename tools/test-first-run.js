@@ -19,7 +19,7 @@ test('first run: an error while the administrator is created', {skip: !url && 'W
   try {
     for (const [name, lang, answer, existsThen, want] of [
       ['nothing stored', 'en', {status: 503, body: '{"error":"The database is not reachable, try again"}'}, false, /not reachable/],
-      ['only the sign-in failed', 'hr', {status: 503, headers: {'X-WRM-Account-Created': '1'}, body: '{"error":"x"}'}, true, /Račun je stvoren/],
+      ['only the sign-in failed', 'hr', {status: 503, headers: {'X-WRM-Account-Created': '1', 'X-WRM-Restart-Required': '1'}, body: '{"error":"x"}'}, true, /Račun je stvoren.*HTTPS_SELF_SIGNED/],
       ['no answer', 'en', null, true, /exists already/],
       ['sent twice', 'hr', {status: 403, body: '{"error":"Registration is disabled."}'}, true, /već postoji/],
     ]) {

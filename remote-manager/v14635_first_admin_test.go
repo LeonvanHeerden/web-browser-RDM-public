@@ -16,7 +16,7 @@ import (
 func TestV14635FirstAdminAllOrNothing(t *testing.T) {
 	keepSecuritySettings(t)
 	d := newV1454DB(t)
-	keys := []string{"install_profile", "access_mode", "access_allow_cidrs", "security_level", "require_https", "require_2fa"}
+	keys := []string{"install_profile", "access_mode", "access_allow_cidrs", "security_level", "require_https", "require_2fa", "password_min_length"}
 	fresh := func() string {
 		d.failOn(func(string) bool { return false })
 		for _, q := range []string{`DELETE FROM users`, `DELETE FROM security_deviations`} {
@@ -125,14 +125,39 @@ func TestV14635FirstAdminAllOrNothing(t *testing.T) {
 	if w := post("/api/auth/register", code); w.Code != 503 {
 		t.Errorf("unknown outcome: %d %s", w.Code, w.Body)
 	}
+	// Until it is settled, the administrator signs in and changes the password and the allowlist.
+	for _, q := range []string{`UPDATE users SET password_hash='changed'`, `UPDATE app_settings SET value='198.51.100.0/24' WHERE key='access_allow_cidrs'`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
 	d.failOn(func(string) bool { return false })
 	for range 250 {
-		if settingBool("require_2fa") {
+		if settingBool("require_2fa") || getSetting("require_2fa") == "all" {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	complete("unknown outcome")
+	if securityLevel() != "business" || accessMode() != accessModeAllowlist || getSetting("access_allow_cidrs") != "198.51.100.0/24" || getSetting("require_2fa") != "all" {
+		t.Errorf("unknown outcome: level %s, access %s from %q, 2FA %q", securityLevel(), accessMode(), getSetting("access_allow_cidrs"), getSetting("require_2fa"))
+	}
+
+	// A level from the environment counts, not the one of the form.
+	fresh()
+	t.Setenv("WRM_SECURITY_LEVEL", "home")
+	if settingLocked("security_level") {
+		r := httptest.NewRequest("POST", "/api/auth/register", strings.NewReader(`{"username":"demo-boss","password":"Ten-chars1","security_level":"business"}`))
+		r.RemoteAddr = "127.0.0.1:5000"
+		r.Host = "localhost"
+		w := httptest.NewRecorder()
+		apiAuthRegisterHandler(w, r)
+		if w.Code != 200 {
+			t.Errorf("level from the environment: %d %s", w.Code, w.Body)
+		}
+	} else {
+		t.Error("WRM_SECURITY_LEVEL does not lock the level")
+	}
+	os.Unsetenv("WRM_SECURITY_LEVEL")
 
 	// The first password meets the chosen level, and an unknown level is not passed over.
 	code = fresh()

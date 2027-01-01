@@ -5,7 +5,7 @@ The first start of WRM when the database fails.
 ### Fixed
 
 - **First start:** the administrator account, the installation profile, the access mode with its allowlist and the security level are stored in one transaction. Before, the account came first and errors of the rest were ignored: WRM answered that all was well, but could be reachable from every address at the level *Home* although an allowlist and *Business* had been chosen. Now nothing is stored when something fails, and the same form with the same setup code can be sent again.
-- When the answer of the database to the last step is lost, WRM looks whether the account was stored and then applies the chosen limits, in the background if it has to.
+- When the answer of the database to the last step is lost, WRM looks whether the account was stored and then applies the limits, in the background if it has to. What the administrator has changed meanwhile stays.
 - When the account was created and only the sign-in after it failed, the first-run screen says so and offers the sign-in. Before, it showed "Server error", and another attempt ended with "Registration is disabled", as if WRM had to be installed again.
 - The first password must be as long as the chosen security level asks (12 characters at *Business*, 14 at *Enterprise*).
 - An unknown security level or an allowlist that is too long is refused with the reason.

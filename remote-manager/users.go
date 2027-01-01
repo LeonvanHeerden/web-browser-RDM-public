@@ -750,7 +750,7 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// The chosen level asks for a longer password, the administrator's own included.
-		if min, _ := strconv.Atoi(levelNeed(level, "password_min_length")); ok && !levelChosen() && !settingLocked("password_min_length") && len([]rune(payload.Password)) < min {
+		if min, _ := strconv.Atoi(levelNeed(level, "password_min_length")); ok && !levelChosen() && !settingLocked("security_level") && !settingLocked("password_min_length") && len([]rune(payload.Password)) < min {
 			jsonError(w, fmt.Sprintf("password must be at least %d characters", min), 400)
 			return
 		}
@@ -852,7 +852,7 @@ func apiAuthRegisterHandler(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	var id int
 	if first {
-		id, err = createFirstAdmin(r, payload.Username, hash, now, firstRunChoices{profile: firstProfile, mode: firstMode, cidrs: firstCIDRs, level: payload.SecurityLevel})
+		id, err = createFirstAdmin(r, payload.Username, hash, now, firstRunChoices{profile: firstProfile, mode: firstMode, cidrs: firstCIDRs, level: payload.SecurityLevel, selfSigned: payload.SelfSignedTLS && !tlsConfigured()})
 	} else {
 		var res sql.Result
 		if res, err = db.Exec(`INSERT INTO users (username, password_hash, is_admin, created_at, password_changed_at) VALUES (?,?,0,?,?)`, payload.Username, hash, now, now); err == nil {

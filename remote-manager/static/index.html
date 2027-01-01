@@ -8901,7 +8901,9 @@ async function accountMadeAnyway(res) {
   authConfig.first_run = false;
   switchAuthTab('login');
   await loadAuthConfig();
-  authErr('auth-error', t(made ? 'auth_created_sign_in' : 'auth_exists_sign_in'));
+  // A toast would stay hidden behind the sign-in page.
+  const restart = made && res.headers.get('X-WRM-Restart-Required') === '1' ? ' ' + t('sec_https_restart') : '';
+  authErr('auth-error', t(made ? 'auth_created_sign_in' : 'auth_exists_sign_in') + restart);
   return true;
 }
 
@@ -8938,9 +8940,9 @@ async function doAuth() {
       body: JSON.stringify(body)
     });
     const data = await res.json().catch(() => ({}));
-    if (res.headers.get('X-WRM-Restart-Required') === '1') setTimeout(() => { if (typeof showToast === 'function') showToast(t('sec_https_restart'), 'info', 12000); }, 900);
     if (!res.ok && await accountMadeAnyway(res)) return;
     if (!res.ok) { authErr('auth-error', data.error || t('auth_failed')); return; }
+    if (res.headers.get('X-WRM-Restart-Required') === '1') setTimeout(() => { if (typeof showToast === 'function') showToast(t('sec_https_restart'), 'info', 12000); }, 900);
     if (data.mfa_required) { showMFAStep(data.mfa_token, data.mfa_methods); return; }
     document.getElementById('auth-pass').value = '';
     if (data.pending_confirmation) {

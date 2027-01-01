@@ -16,7 +16,10 @@ import (
 var errFirstAdminExists = errors.New("The administrator account was just created. Sign in, or ask the administrator for an account.")
 
 // firstRunChoices is what the first-run screen sends besides the account; "" was not chosen.
-type firstRunChoices struct{ profile, mode, cidrs, level string }
+type firstRunChoices struct {
+	profile, mode, cidrs, level string
+	selfSigned                  bool
+}
 
 const firstRunHTTPNote = "Chosen on the first-run screen over plain HTTP. Turn on HTTPS, then remove this deviation."
 
@@ -67,65 +70,74 @@ func createFirstAdmin(r *http.Request, username, hash, now string, c firstRunCho
 		return 0, err
 	}
 
-	// done makes the stored choices count in the running server. by is nil in the background.
-	done := func(by *http.Request, id int) {
-		settingsWrite.Lock()
-		settingsStore.Lock()
-		for _, s := range chosen {
-			settingsStore.values[s[0]] = s[1]
-		}
-		settingsStore.Unlock()
-		settingsWrite.Unlock()
+	settled := func(by *http.Request, id int) {
 		clearSetupCode()
 		if len(chosen) > 0 {
 			tellNodes(msgSettings, 0, nil)
 		}
-		auditLogAs(by, id, username, "auth.register", "", map[string]bool{"admin": true})
-		if c.profile != "" && !settingLocked("install_profile") {
-			auditLogAs(by, id, username, "access.install_profile_set", c.profile, map[string]string{"profile": c.profile, "access_mode": c.mode})
-		}
-		if level != "" {
-			auditLogAs(by, id, username, "security.level_changed", level, map[string]string{"from": "home", "to": level, "by": "first-run screen"})
-			if overHTTP {
-				auditDeviation(by, id, username, "require_https", https, level, firstRunHTTPNote)
+		if id != 0 {
+			auditLogAs(by, id, username, "auth.register", "", map[string]bool{"admin": true})
+			if c.profile != "" && !settingLocked("install_profile") {
+				auditLogAs(by, id, username, "access.install_profile_set", c.profile, map[string]string{"profile": c.profile, "access_mode": c.mode})
 			}
-			// What this cannot raise now, the next start raises.
+			if level != "" {
+				auditLogAs(by, id, username, "security.level_changed", level, map[string]string{"from": "home", "to": level, "by": "first-run screen"})
+				if overHTTP {
+					auditDeviation(by, id, username, "require_https", https, level, firstRunHTTPNote)
+				}
+			}
+		}
+		if level != "" { // what this cannot raise now, the next start raises
 			settingsChanged(id, enforceSecurityLevel(by, id, "first-run screen"))
 		}
 	}
-	if err == nil {
-		done(r, id)
-		return id, nil
-	}
-
-	// The database may have stored everything although its answer was lost. The salted hash says
-	// whether an account is the one of this request.
-	stored := func() (int, error) {
-		found := 0
-		err := db.QueryRow(`SELECT id FROM users WHERE username=? AND password_hash=?`, username, hash).Scan(&found)
-		return found, noRow(err)
-	}
-	found, readErr := stored()
-	if readErr == nil && found == 0 {
-		return 0, err
-	}
-	if readErr == nil {
-		done(r, found)
-		return found, nil
-	}
-	go func() {
-		for range 300 {
-			time.Sleep(firstAdminRetry)
-			if found, err := stored(); err == nil {
-				if found != 0 {
-					done(nil, found)
-				}
-				return
+	// The database may have stored everything although its answer was lost. The transaction waits
+	// for a COMMIT that is still on its way; the salted hash says whose account it is.
+	look := func() (id, accounts int, err error) {
+		err = inTx(func(tx *allOrNothing) {
+			if tx.err = noRow(tx.QueryRow(`SELECT id FROM users WHERE username=? AND password_hash=?`, username, hash).Scan(&id)); tx.err == nil {
+				tx.err = tx.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&accounts)
 			}
+		})
+		return id, accounts, err
+	}
+	if err != nil {
+		found, accounts, lookErr := look()
+		if lookErr != nil {
+			go func() {
+				defer recoverGo("first administrator")
+				for wait := firstAdminRetry; ; wait = min(wait+wait/10, 30*time.Second) {
+					time.Sleep(wait)
+					if found, accounts, lookErr = look(); lookErr == nil {
+						break
+					}
+				}
+				// Somebody may have signed in and changed settings or the password since: what the
+				// database holds now counts, not what was chosen then.
+				if accounts > 0 {
+					followSettings()
+					settled(nil, found)
+				}
+			}()
+			if c.selfSigned {
+				logLine("first run: self-signed HTTPS was not set up, because the database did not answer; turn it on in the admin panel")
+			}
+			return 0, err
 		}
-		logLine("first run: the database does not say whether the administrator account was stored; restart WRM when it answers")
-	}()
-	return 0, err
+		if found == 0 {
+			return 0, err
+		}
+		id = found
+	}
+	settingsWrite.Lock()
+	settingsStore.Lock()
+	for _, s := range chosen {
+		settingsStore.values[s[0]] = s[1]
+	}
+	settingsStore.Unlock()
+	settingsWrite.Unlock()
+	settled(r, id)
+	return id, nil
 }
 
 var firstAdminRetry = 2 * time.Second
