@@ -1,0 +1,25 @@
+namespace wrm.serve
+
+// The notification API as its own service (notify_routes.blood; Go's apiNotifyHandler for GET and PUT /api/notify).
+// WrmApi is at the derive's method limit, so these routes live here and WrmApi mounts them under /api (serve.blood,
+// notify_api). The paths below are relative to that mount. Every method checks the sign-in and its refusals itself.
+@derive(http.Api)
+service NotifyApi {
+    @http.get(path: "/notify")
+    @http.request(req)
+    fn notify_get_route(req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.put(path: "/notify")
+    @http.request(req)
+    fn notify_put_route(req: http.Request) -> http.Response fails { http.Answered }
+}
+
+priv layer NotifyApiLive: NotifyApi needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } {
+    fn notify_get_route(req: http.Request) -> http.Response fails { http.Answered } {
+        notify_get(req)?
+    }
+
+    fn notify_put_route(req: http.Request) -> http.Response fails { http.Answered } {
+        notify_put(req)?
+    }
+}
