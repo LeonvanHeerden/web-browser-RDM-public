@@ -253,3 +253,49 @@ pub fn guard_change(req: http.Request, user: i64, id: i64, next: Option<wrm.acce
         }
     }
 }
+
+// The checks of a folder change against an index that the change has made (the rest of jitGuardChange): every
+// connection whose rule the index after the change does not keep needs a grant, or the change is refused with
+// the rule's text, as for a connection change.
+priv fn guard_losses(req: http.Request, user: i64, ix: wrm.access_index.Index, after: wrm.access_index.Index, stored: Map<str, str>, env: Map<str, str>) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered, sql.Error } {
+    for other in ix.conns.clone() {
+        let lost = try { losing(user, ix, after, other)? } catch {
+            e => fail refusal(e.code, e.msg.clone()),
+        }
+        if lost {
+            let v = check_conn(req, user, ix, other, stored, env)?
+            if v.code != 0 {
+                let msg = if v.code == 403 { "${v.msg}${CHANGE_SUFFIX}" } else { v.msg.clone() }
+                fail refusal(v.code, msg)
+            }
+        }
+    }
+}
+
+// jitGuardChange for a folder that the request moves under the parent it names (parent 0: the top level), as
+// Go's updateFolder and the reorder do. Off, for an administrator, or with no rule: nothing is checked.
+pub fn guard_folder_move(req: http.Request, user: i64, id: i64, parent: i64, stored: Map<str, str>, env: Map<str, str>) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered, sql.Error } {
+    if !wrm.settings.setting_bool("jit_enabled", stored, env) || jit_is_admin(user)? {
+        return
+    }
+    let ix = ix_load()?
+    if ix.rules.len() == 0 {
+        return
+    }
+    let after = wrm.access_index.with_folder_parent(ix.clone(), id, parent)
+    guard_losses(req, user, ix, after, stored, env)?
+}
+
+// jitGuardChange for a folder that the request deletes: the connections in it and below it leave the index
+// (Go's delete of the folder's connections). The same checks as for a move.
+pub fn guard_folder_delete(req: http.Request, user: i64, id: i64, stored: Map<str, str>, env: Map<str, str>) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, wrm.audit_queue.AuditQueue } fails { http.Answered, sql.Error } {
+    if !wrm.settings.setting_bool("jit_enabled", stored, env) || jit_is_admin(user)? {
+        return
+    }
+    let ix = ix_load()?
+    if ix.rules.len() == 0 {
+        return
+    }
+    let after = wrm.access_index.without_folder_conns(ix.clone(), id)
+    guard_losses(req, user, ix, after, stored, env)?
+}

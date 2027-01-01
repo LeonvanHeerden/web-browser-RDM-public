@@ -435,7 +435,7 @@ priv fn tag_match(tags: Vec<str>, value: str) -> bool {
 
 // inFolder: the connection is in the folder or in one of its subfolders. A folder of another owner
 // breaks the walk, and so does a walk of more than 64 steps (a cycle or a missing parent).
-priv fn in_folder(folders: Vec<FolderNode>, m: ConnMeta, folder_id: i64) -> bool {
+pub fn in_folder(folders: Vec<FolderNode>, m: ConnMeta, folder_id: i64) -> bool {
     if folder_id <= 0 {
         return false
     }
