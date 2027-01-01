@@ -548,24 +548,38 @@ func pendingGitSource(userID int, st gitSettings) *gitSourceOffer {
 
 // answerGitOffer accepts a shared source, or declines it (also to stop using an accepted one).
 func answerGitOffer(w http.ResponseWriter, r *http.Request, uid, id int, accept bool) {
-	var name string
+	var name, addr string
 	var owner, accepted int
-	if db.QueryRow(`SELECT s.name, s.user_id, m.accepted FROM git_relay_members m JOIN git_relay_meta r ON r.source_id=m.source_id JOIN git_sources s ON s.id=m.source_id
-		WHERE m.source_id=? AND m.user_id=? AND (r.enabled=1 OR ?=0)`, id, uid, accept).Scan(&name, &owner, &accepted) != nil {
+	var in struct {
+		URL string `json:"url"` // the address the user saw in the offer
+	}
+	json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&in)
+	if db.QueryRow(`SELECT s.name, s.url, s.user_id, m.accepted FROM git_relay_members m JOIN git_relay_meta r ON r.source_id=m.source_id JOIN git_sources s ON s.id=m.source_id
+		WHERE m.source_id=? AND m.user_id=? AND (r.enabled=1 OR ?=0)`, id, uid, accept).Scan(&name, &addr, &owner, &accepted) != nil {
 		jsonError(w, "Git source not found", 404)
 		return
 	}
 	event := "git.source_offer_accepted"
-	q := `UPDATE git_relay_members SET accepted=1 WHERE source_id=? AND user_id=?`
+	q, args := `UPDATE git_relay_members SET accepted=1 WHERE source_id=? AND user_id=? AND EXISTS(SELECT 1 FROM git_sources WHERE id=source_id AND url=?)`, []interface{}{id, uid, addr}
 	if !accept {
 		event = "git.source_offer_declined"
 		if accepted == 1 {
 			event = "git.source_left"
 		}
-		q = `DELETE FROM git_relay_members WHERE source_id=? AND user_id=?`
+		q, args = `DELETE FROM git_relay_members WHERE source_id=? AND user_id=?`, []interface{}{id, uid}
 	}
-	if _, err := db.Exec(q, id, uid); err != nil {
-		databaseDown(w, "save the answer", err)
+	moved := accept && in.URL != "" && in.URL != redactURLText(addr)
+	if !moved {
+		res, err := db.Exec(q, args...)
+		if err != nil {
+			databaseDown(w, "save the answer", err)
+			return
+		}
+		n, _ := res.RowsAffected()
+		moved = accept && n == 0
+	}
+	if moved {
+		jsonError(w, "The address of this source has changed meanwhile: look at the offer again", 409)
 		return
 	}
 	if !accept { // the settings do not name it any more

@@ -501,12 +501,12 @@ func mdLinks(uid int, cfg *mdConfig, conns []mdConnChoice) map[string]mdLinkView
 	return out
 }
 
-// mdProdServer: one of the destinations is on a connection tagged as production (env:prod…).
+// mdProdServer: one of the destinations is production, see prodPlaces.
 // Such a deployment or rollback needs the typed environment name like one with confirm: true.
 func mdProdServer(uid int, cfg *mdConfig, dests []*mdDestination) bool {
-	links := mdLinks(uid, cfg, mdUserConnections(uid))
+	links, prod := mdLinks(uid, cfg, mdUserConnections(uid)), loadProdPlaces(uid)
 	for _, d := range dests {
-		if l, ok := links[d.Server]; ok && l.ConnID != 0 && prodConn(l.ConnID) {
+		if l, ok := links[d.Server]; ok && l.ConnID != 0 && prod.prod(l.ConnID, d.appDir()) {
 			return true
 		}
 	}
@@ -646,6 +646,7 @@ type mdPlanResult struct {
 	Build       *string        `json:"build"`
 	SourceFrom  string         `json:"source_from"` // git_source | original
 	SourceName  string         `json:"source_name,omitempty"`
+	sourceID    int            // the Git source src came from
 	Files       int            `json:"files"`
 	Confirm     bool           `json:"confirm"`
 	RefAllowed  bool           `json:"ref_allowed"`
@@ -866,7 +867,7 @@ func mdExecute(uid int, req mdPlanRequest, stage func(string)) (*mdPlanResult, m
 		cleanup = out.cleanup
 		src = out.Tree
 		res.BuildLocation, res.BuildServer, res.BuildUser, res.BuildPlatform, res.BuildArch, res.BuildLog = out.Location, out.Server, out.User, out.Platform, out.Arch, out.Log
-		res.SourceFrom, res.SourceName = "git_source", match.src.Name
+		res.SourceFrom, res.SourceName, res.sourceID = "git_source", match.src.Name, match.src.ID
 	}
 	res.RefAllowed = target.AllowedRefs == nil || mdRefAllowed(res.Ref, target.AllowedRefs)
 	if !res.RefAllowed {

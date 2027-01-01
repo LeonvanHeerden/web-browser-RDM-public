@@ -341,11 +341,22 @@ func TestV14637NetGuestNames(t *testing.T) {
 	for name, want := range map[string]string{
 		"net37-room-boss": "net37-room-boss (guest)", "NET37-ROOM-BOSS": "NET37-ROOM-BOSS (guest)",
 		"šefica žana": "šefica žana (guest)", "Visitor": "Visitor",
+		"net37-\u200broom-boss": "net37-room-boss (guest)", "\u202enet37-room-boss\u2069": "net37-room-boss (guest)", // what shows nothing
+		"net37-room-boss\ufe0f\u034f": "net37-room-boss (guest)", "Ana 👩\u200d💻": "Ana 👩💻", "דנה": "דנה",
 	} {
 		guest.WriteJSON(map[string]string{"type": "set-name", "name": name})
 		if got := read(guest, "renamed")["name"]; got != want {
 			t.Errorf("the guest asked for %q and is %q, want %q", name, got, want)
 		}
+	}
+	guest.WriteJSON(map[string]string{"type": "set-name", "name": "\u200b\u202e"}) // nothing is left: no answer
+	guest.WriteJSON(map[string]string{"type": "set-name", "name": "אבי"})
+	if got := read(guest, "renamed")["name"]; got != "אבי" {
+		t.Errorf("an invisible name: %q", got)
+	}
+	// The system messages keep the direction of a name inside it.
+	for text := ""; !strings.HasSuffix(text, "is now \u2068אבי\u2069"); {
+		text = fmt.Sprint(read(guest, "system")["text"])
 	}
 	sharer.WriteJSON(map[string]interface{}{"type": "screen", "action": "start", "sid": "w1", "title": "web"})
 	read(guest, "screen")
@@ -376,6 +387,13 @@ func TestV14637NetGuestNames(t *testing.T) {
 	guest = join(byID, guestHdr)
 	if n := read(guest, "welcome")["name"]; n != "net37-room-boss (guest)" {
 		t.Errorf("the guest came back as %q", n)
+	}
+	guest.Close()
+	waitUntil(t, "the guest to leave", func() bool { return roomOnlineCount(share.ID) == 1 })
+	db.Exec(`UPDATE share_participants SET name=? WHERE share_id=? AND name='net37-room-boss'`, "net37\u200d-room-boss", share.ID)
+	guest = join(byID, guestHdr)
+	if n := read(guest, "welcome")["name"]; n != "net37-room-boss (guest)" {
+		t.Errorf("the guest with a stored name came back as %q", n)
 	}
 	guest.Close()
 	sharer.Close()
@@ -510,5 +528,41 @@ func TestV14637NetDisableDuringUpdate(t *testing.T) {
 	}
 	if r := addonPost(user, "/api/addons/install", pack("1.0.2")); r.Code != 200 || r.Body["enabled"] != true {
 		t.Errorf("an ordinary update: %d %s", r.Code, r.Raw)
+	}
+}
+
+// An addon's request enters the tunnel of the user who makes it, also when an administrator approved
+// the address, and no other one.
+func TestV14637NetAddonRequestKeepsOutOfForeignTunnels(t *testing.T) {
+	srv := newTestServer(t)
+	admin := newTestUser(t, srv, "net37-ah-admin", true)
+	alice := newTestUser(t, srv, "net37-ah-alice", false)
+	setSetting("addon_personal", "all")
+	setSetting("addon_http", "all")
+	up := addonUpstream(t, false, nil)
+	if r := addonPost(alice, "/api/addons/install", addonHTTPZip(t, "demo.tunnel", "1.0.0", fmt.Sprintf("%q", up.URL))); r.Code != 200 {
+		t.Fatalf("install: %d %s", r.Code, r.Raw)
+	}
+	t.Cleanup(func() { addonReq(admin, "DELETE", fmt.Sprintf("/api/addons/users/%d/demo.tunnel", alice.userID), "") })
+	addonReq(alice, "POST", "/api/addons/~demo.tunnel/enable", `{"private":[]}`)
+	iid := int(addonReq(alice, "POST", "/api/addons/~demo.tunnel/instances", `{"name":"mine"}`).Body["id"].(float64))
+	if r := addonReq(admin, "POST", fmt.Sprintf("/api/addons/users/%d/demo.tunnel/http", alice.userID), fmt.Sprintf(`{"private":[%q]}`, up.URL)); r.Code != 200 {
+		t.Fatalf("approval: %d %s", r.Code, r.Raw)
+	}
+	ask := func(path string) addonResp {
+		return addonProxy(alice, "~demo.tunnel", iid, map[string]interface{}{"method": "GET", "url": up.URL + path})
+	}
+	addonEcho(t, ask("/api/echo?local=1")) // a local service that is no tunnel
+	addr := strings.TrimPrefix(up.URL, "http://")
+	registerTestTunnelOwner(t, addr, admin.userID)
+	if r := ask("/api/echo?foreign=1"); r.Body["ok"] == true || !strings.Contains(r.Raw, "another user's tunnel") {
+		t.Errorf("the tunnel of another user: %d %s", r.Code, r.Raw)
+	}
+	registerTestTunnelOwner(t, addr, alice.userID) // the same key: now it is their own
+	addonEcho(t, ask("/api/echo?own=1"))
+	d := &addonHTTPDialer{allowPrivate: map[string]bool{addr: true}}
+	if c, err := d.DialContext(context.Background(), "tcp", addr); err == nil {
+		c.Close()
+		t.Error("a request without a user entered a tunnel")
 	}
 }

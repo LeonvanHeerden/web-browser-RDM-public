@@ -22465,15 +22465,19 @@ function handleControlMsg(m) {
     if (w._hasControl) { focusWindow(w.id); try { w.viewerTerm.focus(); } catch(_) {} }
   });
   if (m.granted) {
-    showToast('🎮 ' + t('control_granted_by').replace('{n}', m.by || ''), 'success', 4000);
+    showToast('🎮 ' + t('control_granted_by').replace('{n}', () => isolatedText(m.by)), 'success', 4000);
     if (!(screenViewers[key] || []).length) startScreenViewer(m.sharer, m.sid);
   } else showToast('🔒 ' + t('control_ended'), 'info');
 }
 
+// A name inside a sentence keeps its writing direction to itself (isolate … pop), as the room's
+// system messages do (isolated in collab.go).
+function isolatedText(s) { return '\u2068' + String(s || '').replace(/[\u202a-\u202e\u2066-\u2069]/g, '') + '\u2069'; }
+
 function showControlRequest(m) {
   // A guest chooses the name freely: say that it is one.
-  const who = m.guest ? `${m.name.replace(/ \(guest\)$/, '')} (${t('guest')})` : m.name;
-  showActionToast(`🎮 ${t('control_request_msg').replace('{t}', () => m.title || '').replace('{n}', () => who)}`, [
+  const who = m.guest ? `${isolatedText(m.name.replace(/ \(guest\)$/, ''))} (${t('guest')})` : isolatedText(m.name);
+  showActionToast(`🎮 ${t('control_request_msg').replace('{t}', () => isolatedText(m.title)).replace('{n}', () => who)}`, [
     {label: t('allow'), fn: () => grantControl(m.from, m.sid)},
     {label: t('deny'), fn: () => {}, sec: true},
   ], 20000);

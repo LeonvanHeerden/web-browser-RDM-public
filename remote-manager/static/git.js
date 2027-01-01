@@ -31,7 +31,7 @@ Object.assign(LANGS.en, { hf_runtime:'Runtime', hf_freshness:'Freshness', hf_sta
   git_units: 'Units', git_no_units: 'No systemd or supervisor unit mentions this directory.', git_diff: 'Diff', git_diff_title: 'Server → target', git_binary: 'Binary file',
   git_no_diff: 'No differences in the text (line endings or whitespace only).', git_capped: 'Only the first 5000 files were checked.', git_files_only: 'Show only changes',
   gso_title: 'Shared Git sources', gso_offer: '{owner} shares this source with you.', gso_h: 'Whoever shares a source decides what its repositories hold, so a deployment from it runs their code. Until you accept, it is not used anywhere.',
-  gso_accept: 'Accept', gso_decline: 'Decline', gso_accepted: 'Accepted. To deploy from it, choose it as the source in the settings.', gso_leave: 'Stop using', gso_leave_q: 'Stop using the shared source {name}?', gso_shared: 'shared with you', gso_waiting: 'waits for your answer', gso_auto: 'your first source',
+  gso_accept: 'Accept', gso_accept_use: 'Accept and use', gso_in_use: 'Accepted. {name} is the source chosen in your settings now.', gso_decline: 'Decline', gso_accepted: 'Accepted. To deploy from it, choose it as the source in the settings.', gso_leave: 'Stop using', gso_leave_q: 'Stop using the shared source {name}?', gso_shared: 'shared with you', gso_waiting: 'waits for your answer', gso_auto: 'your first source',
   git_sources: 'Git sources', git_add_source: 'Add source', git_kind: 'Kind', git_url: 'Address', git_token: 'Read-only token', git_token_keep: 'leave empty to keep the stored token',
   git_test: 'Test', git_projects_found: '{n} projects', git_bundles: 'Offline bundles', git_import_bundle: 'Import bundle (.tar.gz)', git_bundle_age: 'created {d}',
   git_bundle_imported: 'Bundle imported: {n} files', git_source_mode: 'Targets from', git_mode_auto: 'Automatic (Git API, otherwise the newest bundle)', git_mode_live: 'Git API',
@@ -70,7 +70,7 @@ Object.assign(LANGS.hr, { hf_runtime:'Izvršavanje', hf_freshness:'Svježina', h
   git_units: 'Jedinice', git_no_units: 'Nijedna systemd ili supervisor jedinica ne spominje ovaj direktorij.', git_diff: 'Razlike', git_diff_title: 'Server → cilj', git_binary: 'Binarna datoteka',
   git_no_diff: 'Nema razlika u tekstu (samo završeci redaka ili razmaci).', git_capped: 'Provjereno je samo prvih 5000 datoteka.', git_files_only: 'Prikaži samo promjene',
   gso_title: 'Dijeljeni Git izvori', gso_offer: '{owner} dijeli ovaj izvor s vama.', gso_h: 'Tko dijeli izvor, odlučuje što je u njegovim repozitorijima, pa isporuka iz njega pokreće njegov kod. Dok ne prihvatite, izvor se nigdje ne koristi.',
-  gso_accept: 'Prihvati', gso_decline: 'Odbij', gso_accepted: 'Prihvaćeno. Za isporuke iz njega odaberite ga kao izvor u postavkama.', gso_leave: 'Prestani koristiti', gso_leave_q: 'Prestati koristiti dijeljeni izvor {name}?', gso_shared: 'dijeljen s vama', gso_waiting: 'čeka vaš odgovor', gso_auto: 'vaš prvi izvor',
+  gso_accept: 'Prihvati', gso_accept_use: 'Prihvati i koristi', gso_in_use: 'Prihvaćeno. {name} je sada izvor odabran u vašim postavkama.', gso_decline: 'Odbij', gso_accepted: 'Prihvaćeno. Za isporuke iz njega odaberite ga kao izvor u postavkama.', gso_leave: 'Prestani koristiti', gso_leave_q: 'Prestati koristiti dijeljeni izvor {name}?', gso_shared: 'dijeljen s vama', gso_waiting: 'čeka vaš odgovor', gso_auto: 'vaš prvi izvor',
   git_sources: 'Git izvori', git_add_source: 'Dodaj izvor', git_kind: 'Vrsta', git_url: 'Adresa', git_token: 'Token samo za čitanje', git_token_keep: 'ostavite prazno za zadržavanje spremljenog tokena',
   git_test: 'Testiraj', git_projects_found: '{n} projekata', git_bundles: 'Offline bundleovi', git_import_bundle: 'Uvezi bundle (.tar.gz)', git_bundle_age: 'izrađen {d}',
   git_bundle_imported: 'Bundle uvezen: {n} datoteka', git_source_mode: 'Ciljevi iz', git_mode_auto: 'Automatski (Git API, inače najnoviji bundle)', git_mode_live: 'Git API',
@@ -1898,20 +1898,29 @@ Object.assign(LANGS.hr, {
   }
 
   // ── settings ──
-  // Sources that others share with this user: nothing uses them until the user accepts.
+  // Sources that others share with this user: nothing uses them until the user accepts. Shown in
+  // every view, because the settings cannot be reached from all of them. Who has no source of their
+  // own (and uses no other shared one) chooses it with the same button.
+  function offerUse(id) {
+    const s = G.state, st = s.settings;
+    return st.source_id === id || !s.sources.some(x => x.kind !== 'bundle' && (x.owned || x.id === st.source_id));
+  }
   function offersHTML() {
     const list = (G.state || {}).source_offers || [];
     return list.length ? `<div class="g-card"><h3>${esc(t('gso_title'))}</h3><div class="g-mut" style="margin-bottom:6px">${esc(t('gso_h'))}</div>
-      <table>${list.map(o => `<tr><td><b>${esc(o.name)}</b><div class="g-mono g-mut">${esc(o.url)}</div><div>${esc(tf('gso_offer', {owner: o.owner}))}</div></td>
-        <td style="white-space:nowrap"><button class="btn-sm" onclick="gitWorkspace.answerOffer(${o.id},true)">${esc(t('gso_accept'))}</button> <button class="btn-sec btn-sm" onclick="gitWorkspace.answerOffer(${o.id},false)">${esc(t('gso_decline'))}</button></td></tr>`).join('')}</table></div>` : '';
+      <table>${list.map(o => `<tr><td style="overflow-wrap:anywhere"><b>${esc(o.name)}</b><div class="g-mono g-mut">${esc(o.url)}</div><div>${esc(tf('gso_offer', {owner: o.owner}))}</div></td>
+        <td style="white-space:nowrap"><button class="btn-sm" onclick="gitWorkspace.answerOffer(${o.id},true)">${esc(t(offerUse(o.id) ? 'gso_accept_use' : 'gso_accept'))}</button> <button class="btn-sec btn-sm" onclick="gitWorkspace.answerOffer(${o.id},false)">${esc(t('gso_decline'))}</button></td></tr>`).join('')}</table></div>` : '';
   }
   async function answerOffer(id, accept) {
     const used = (G.state.sources || []).find(x => x.id === id);
     if (used && !accept && !(await uiConfirm(tf('gso_leave_q', {name: used.name}), {okText: t('gso_leave')}))) return;
-    const r = await fetch(`/api/git/client/${id}/${accept ? 'accept' : 'decline'}`, {method: 'POST'});
-    if (!r.ok) { showToast(await apiError(r), 'error'); return; }
-    G.state = await r.json(); render();
-    if (accept) showToast(t('gso_accepted'), 'success', 8000);
+    const offer = (G.state.source_offers || []).find(x => x.id === id), use = accept && offerUse(id);
+    // the address the user saw: after a change of it the offer is a new one
+    const r = await fetch(`/api/git/client/${id}/${accept ? 'accept' : 'decline'}`, json('POST', {url: (offer || {}).url || ''}));
+    if (!r.ok) { showToast(await apiError(r), 'error'); await load(); render(); return; }
+    G.state = await r.json();
+    if (use && G.state.settings.source_id !== id) { if (!(await putSettings({source_id: id}))) { render(); return; } } else render();
+    if (accept) showToast(use ? tf('gso_in_use', {name: (offer || {}).name || ''}) : t('gso_accepted'), 'success', 8000);
   }
   function settingsHTML() {
     const s = G.state, st = s.settings, cat = s.catalog;
@@ -3341,7 +3350,7 @@ Object.assign(LANGS.hr, {
     if (!body || G.mode !== 'medium') return;
     if (!body.querySelector('#medium-status')) {
       const fileBtn = (kind, id) => `<label class="btn-sec btn-sm"${id ? ` id="${id}"` : ''} tabindex="0" role="button" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.querySelector('input').click()}">⇪ ${esc(t('gm_import'))}<input type="file" accept=".zip" hidden onchange="gitWorkspace.mediumUpload('${kind}',this)"></label>`;
-      body.innerHTML = `<div class="g-card gm-overview"><h3>${esc(t('gm_two_title'))}</h3><div class="gm-two">
+      body.innerHTML = `<div id="gm-offers"></div><div class="g-card gm-overview"><h3>${esc(t('gm_two_title'))}</h3><div class="gm-two">
         <div><b>🛠 ${esc(t('gm_title'))}</b><p>${esc(t('gm_two_original'))}</p></div>
         <div><b>🔎 ${esc(t('mn_title'))}</b><p>${esc(t('gm_two_preview'))}</p></div></div></div>
       <details class="g-card" id="gm-original" open><summary class="gm-head"><h3>🛠 ${esc(t('gm_title'))}</h3><span id="gm-light"></span></summary>
@@ -3363,6 +3372,7 @@ Object.assign(LANGS.hr, {
       <div class="g-card" id="gm-activity"><div class="gm-head"><h3>📜 ${esc(t('gm_log_title'))}</h3><button class="btn-sec btn-sm" onclick="gitWorkspace.mediumActivity(true)">↻</button></div><p class="g-mut">${esc(t('gm_log_hint'))}</p><div id="gm-rows"></div></div>`;
       MS.lastOp = ''; MS.arranged = false;
     }
+    $('gm-offers').innerHTML = offersHTML();
     await mediumRefresh();
   }
   // several WRM nodes: the user's files are on the disk of another one
@@ -4150,7 +4160,7 @@ Object.assign(LANGS.hr, {
 
   function simpleHTML() {
     const ov = E.ov;
-    let html = `<div class="gs-wrap"><div class="hint-box">${esc(t('gs_intro'))}</div>
+    let html = `<div class="gs-wrap">${offersHTML()}<div class="hint-box">${esc(t('gs_intro'))}</div>
       <div class="g-bar" style="margin-bottom:10px"><button class="btn-sec btn-sm" onclick="gitWorkspace.simpleRefresh()">↻ ${esc(t('gs_refresh'))}</button><button class="btn-sec btn-sm" onclick="gitWorkspace.showFunctionality()">${esc(t('git_tab_functionality'))}</button>${vmdBox()}</div>`;
     if (!ov) return html + `<div class="hint-box">⏳</div></div>`;
     if (ov.services.length) html += simpleFilterHTML() + `<div id="gs-confidence">${simpleConfidenceHTML()}</div>`;

@@ -98,34 +98,61 @@ func (e gitEnvironment) needsConfirm() bool {
 	return e.Confirm || prodEnvNames[strings.ToLower(e.Name)]
 }
 
-// prodConn: the connection is tagged as a production server (env:prod…).
-func prodConn(connID int) bool { return isProdInstall(gitInstall{Tags: connTags(connID)}) }
-
-// prodConnNames are the lower-case names of the user's connections tagged as production.
-func prodConnNames(userID int) map[string]bool {
-	out := map[string]bool{}
-	rows, err := db.Query(`SELECT name, COALESCE(tags,'') FROM connections WHERE user_id=? AND COALESCE(tags,'')<>''`, userID)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var name, tags string
-		rows.Scan(&name, &tags)
-		if isProdInstall(gitInstall{Tags: parseTags(tags)}) {
-			out[strings.ToLower(name)] = true
-		}
-	}
-	return out
+// prodPlaces knows a user's production destinations: a connection tagged as production (env:prod…),
+// or an installation at the same connection and path that is production (isProdInstall). The plan,
+// the overview and the start of a run ask it, in environments and in Medium, so the name is asked
+// for wherever it is needed.
+type prodPlaces struct {
+	conns map[int]bool
+	names map[string][]int // lower-case connection name
+	paths map[string]bool  // place(conn, path)
 }
 
-// prodServers lists the destinations among those connections; a deploy or rollback on them needs
+func (p prodPlaces) place(connID int, dir string) string {
+	return strconv.Itoa(connID) + ":" + path.Clean(dir)
+}
+
+func loadProdPlaces(userID int) prodPlaces {
+	p := prodPlaces{conns: map[int]bool{}, names: map[string][]int{}, paths: map[string]bool{}}
+	if rows, err := db.Query(`SELECT id, name, COALESCE(tags,'') FROM connections WHERE user_id=?`, userID); err == nil {
+		for rows.Next() {
+			var id int
+			var name, tags string
+			rows.Scan(&id, &name, &tags)
+			name = strings.ToLower(name)
+			p.names[name] = append(p.names[name], id)
+			p.conns[id] = isProdInstall(gitInstall{Tags: parseTags(tags)})
+		}
+		rows.Close()
+	}
+	if rows, err := db.Query(`SELECT conn_id, path, env FROM git_installs WHERE user_id=?`, userID); err == nil {
+		for rows.Next() {
+			var id int
+			var dir, env string
+			rows.Scan(&id, &dir, &env)
+			if isProdInstall(gitInstall{Env: env}) {
+				p.paths[p.place(id, dir)] = true
+			}
+		}
+		rows.Close()
+	}
+	return p
+}
+
+// prod tells whether a directory on a connection is a production destination.
+func (p prodPlaces) prod(connID int, dir string) bool {
+	return p.conns[connID] || p.paths[p.place(connID, dir)]
+}
+
+// prodServers lists the servers of the production destinations; a deploy or rollback on them needs
 // the typed environment name too, whatever the environment is called.
-func (e gitEnvironment) prodServers(prod map[string]bool) []string {
+func (e gitEnvironment) prodServers(p prodPlaces) []string {
 	out := []string{}
 	for _, d := range e.Destinations {
-		if prod[strings.ToLower(d.Server)] && !oneOf(d.Server, out...) {
-			out = append(out, d.Server)
+		for _, id := range p.names[strings.ToLower(d.Server)] {
+			if p.prod(id, d.Path) && !oneOf(d.Server, out...) {
+				out = append(out, d.Server)
+			}
 		}
 	}
 	return out
@@ -611,7 +638,7 @@ type gitEnvPlan struct {
 	RefName    string                     `json:"ref_name"`
 	Target     gitTargetBrief             `json:"target"`
 	Confirm    bool                       `json:"confirm"`
-	Prod       []string                   `json:"prod_servers"` // destinations tagged as production
+	Prod       []string                   `json:"prod_servers"` // servers of the production destinations
 	PostDeploy string                     `json:"post_deploy,omitempty"`
 	Dests      []*gitEnvDestPlan          `json:"dests"`
 	Excluded   map[string]gitEnvExclusion `json:"excluded"` // remembered per-run exclusions
@@ -1176,7 +1203,7 @@ func envPlanRequest(userID int, app, env, ref string) (*gitEnvPlan, int, error) 
 	if err != nil {
 		return nil, 400, err
 	}
-	prod := e.prodServers(prodConnNames(userID))
+	prod := e.prodServers(loadProdPlaces(userID))
 	p := &gitEnvPlan{ID: randomID(12), App: app, Env: env, Ref: strings.TrimSpace(ref), RefName: refName(t), Target: t.brief(), Confirm: e.needsConfirm() || len(prod) > 0, Prod: prod,
 		PostDeploy: e.PostDeploy, Dests: []*gitEnvDestPlan{}, Errors: []string{}, CreatedAt: nowStamp(), userID: userID, created: time.Now(), target: t,
 		Excluded: loadEnvExclusions(userID, app, env)}
@@ -1718,7 +1745,7 @@ func apiGitEnv(w http.ResponseWriter, r *http.Request, userID int, rest string) 
 			App  string     `json:"app"`
 			Envs []envBrief `json:"envs"`
 		}
-		prod := prodConnNames(userID)
+		prod := loadProdPlaces(userID)
 		list := []svc{}
 		names := map[string]bool{}
 		var order []string
