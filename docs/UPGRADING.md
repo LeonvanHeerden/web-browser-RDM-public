@@ -2,6 +2,11 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.63.4
+
+- **Database and settings:** no change. Accounts and limits of existing installations stay as they are.
+- **Scripts that create the first administrator** (`POST /api/auth/register`) get 400 for an unknown `security_level` and for a password shorter than the chosen level asks. After an error, the header `X-WRM-Account-Created: 1` says that the account exists: sign in instead of registering again.
+
 ## Upgrading from v14.63.3
 
 - **Database and settings:** no change. Existing shares stay as they are.
