@@ -8234,7 +8234,7 @@ Object.assign(LANGS.en, { share_fold:'Open or close {name}' });
 Object.assign(LANGS.hr, { share_fold:'Otvori ili zatvori {name}' });
 Object.assign(LANGS.en, {
   sudo_title: 'Sudo access',
-  sudo_help: 'Stored sudo credentials let WRM run privileged operations on this server — file permissions, terminal commands that ask for a password, service restarts and security setup. The password is encrypted on the server and never shown in the browser.',
+  sudo_help: 'Stored sudo credentials let WRM run privileged operations on this server — file permissions, AI and script commands that ask for a password, service restarts and security setup. The password is encrypted on the server, never shown in the browser and never typed into the terminal.',
   sudo_enable: 'Enable sudo on this connection',
   sudo_pw_mode: 'Sudo password',
   sudo_mode_current: "Current password — the connection's login password",
@@ -8245,7 +8245,7 @@ Object.assign(LANGS.en, {
   sudo_pw_stored: 'Stored and encrypted — leave empty to keep it.',
   sudo_facilities: 'Facilities that may use sudo',
   sudo_fac_ai: 'AI assistant commands',
-  sudo_fac_scripts: 'Terminal (answers sudo prompts)',
+  sudo_fac_scripts: 'Terminal (shows a hint when root is needed)',
   sudo_fac_security: 'Security checks',
   sudo_fac_install: 'Software installations',
   sudo_fac_system: 'System changes',
@@ -8255,7 +8255,7 @@ Object.assign(LANGS.en, {
   sudo_os_auto: 'Auto (detect)',
   sudo_os_darwin: 'macOS (Darwin)',
   sudo_os_windows: 'Windows (never uses sudo)',
-  sudo_os_help: 'Each operating system asks for the sudo password in its own words; WRM matches the exact prompt before answering in the terminal. With Auto the terminal helper stays off and the automated flows run sudo without prompt matching.',
+  sudo_os_help: 'Each operating system words the "needs root" message in its own way; WRM matches the exact message in the terminal. With Auto the terminal hint stays off.',
   sudo_pill: 'sudo',
   sudo_access: 'Sudo access',
   sudo_access_d: 'This account may use stored sudo credentials on connections it owns. Administrators always have it.',
@@ -8266,7 +8266,7 @@ Object.assign(LANGS.en, {
 });
 Object.assign(LANGS.hr, {
   sudo_title: 'Sudo pristup',
-  sudo_help: 'Spremljeni sudo podaci omogućuju WRM-u pokretanje privilegiranih operacija na ovom poslužitelju — dopuštenja datoteka, terminalski nalozi koji traže lozinku, ponovno pokretanje servisa i sigurnosnu postavu. Lozinka je šifrirana na poslužitelju i nikad se ne prikazuje u pregledniku.',
+  sudo_help: 'Spremljeni sudo podaci omogućuju WRM-u pokretanje privilegiranih operacija na ovom poslužitelju — dopuštenja datoteka, AI i skriptne naredbe koje traže lozinku, ponovno pokretanje servisa i sigurnosnu postavu. Lozinka je šifrirana na poslužitelju, nikad se ne prikazuje u pregledniku i nikad se ne upisuje u terminal.',
   sudo_enable: 'Uključi sudo na ovoj vezi',
   sudo_pw_mode: 'Sudo lozinka',
   sudo_mode_current: 'Trenutna lozinka — lozinka za prijavu na vezu',
@@ -8277,7 +8277,7 @@ Object.assign(LANGS.hr, {
   sudo_pw_stored: 'Spremljeno i šifrirano — ostavite prazno da se zadrži.',
   sudo_facilities: 'Sustavi koji smiju koristiti sudo',
   sudo_fac_ai: 'Nalozi AI asistenta',
-  sudo_fac_scripts: 'Terminal (odgovara na sudo upite)',
+  sudo_fac_scripts: 'Terminal (savjet kad treba root)',
   sudo_fac_security: 'Sigurnosne provjere',
   sudo_fac_install: 'Instalacije softvera',
   sudo_fac_system: 'Sistemske promjene',
@@ -8287,7 +8287,7 @@ Object.assign(LANGS.hr, {
   sudo_os_auto: 'Auto (detekcija)',
   sudo_os_darwin: 'macOS (Darwin)',
   sudo_os_windows: 'Windows (nikad ne koristi sudo)',
-  sudo_os_help: 'Svaki operativni sustav traži sudo lozinku svojim riječima; WRM prepoznaje točan upit prije odgovora u terminalu. Uz Auto terminalski pomoćnik ostaje isključen, a automatizirani tokovi pokreću sudo bez prepoznavanja upita.',
+  sudo_os_help: 'Svaki operativni sustav poruku o potrebi za rootom ispisuje na svoj način; WRM prepoznaje točnu poruku u terminalu. Uz Auto savjet u terminalu ostaje isključen.',
   sudo_pill: 'sudo',
   sudo_access: 'Sudo pristup',
   sudo_access_d: 'Ovaj račun može koristiti spremljene sudo podatke na vezama koje posjeduje. Administratori ga uvijek imaju.',

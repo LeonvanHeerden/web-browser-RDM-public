@@ -251,8 +251,9 @@ func sshCAInstallOnConnection(connID int, actor *sshCAActor) (sshCAInstallResult
 	script, stdin := sshCAInstallScript(), trusted
 	if cfg, pw := sudoForRequest(actor.UserID, c.ID, "security"); cfg != nil && pw != "" && cfg.OSHint != "windows" {
 		// Run the whole script under sudo so its privilege probe sees uid 0 and
-		// leaves $SU empty; the password line is consumed by sudo -S and the CA
-		// key that follows reaches the script's stdin.
+		// leaves $SU empty; the wrapper consumes the password line (passing it to
+		// sudo only when sudo asks for it) and the CA key that follows reaches the
+		// script's stdin.
 		wrapped, _ := sudoWrapScript(script, pw)
 		script = wrapped
 		stdin = sudoStdin(pw, trusted)

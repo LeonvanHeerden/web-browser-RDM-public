@@ -244,20 +244,33 @@ func sudoHasPassword(s *connectionSudo) bool {
 	return s.Mode == "specific" && s.PasswordEnc != ""
 }
 
-// sudoWrapScript wraps a script so it runs with the connection's stored sudo
-// password: sudo reads the password from standard input and runs the script as
-// root. With no password the script is returned unchanged — a script that has
-// its own passwordless-sudo prelude (git deploys, the SSH CA installer) applies
-// it, and one that does not simply runs without sudo, as before.
+// sudoWrapScript wraps a script so it runs as root with the connection's stored
+// sudo password, and so the password can reach sudo and nothing else. The
+// caller sends the password as the first line of standard input (sudoStdin);
+// the wrapper reads that line first, then:
+//
+//   - if sudo needs no password here (NOPASSWD, or a cached ticket: sudo -n -v
+//     succeeds), the script runs under sudo -n and the password is dropped;
+//   - otherwise the password line goes to sudo -S alone, followed by the rest of
+//     the input, so sudo consumes exactly that line and the script never sees it.
+//
+// So a script cannot print or read the password, and a password is never typed
+// into a program that did not ask for it. The remote runs the result with
+// sh -c, so the wrapper is POSIX shell. With no password the script is returned
+// unchanged — a script that has its own passwordless-sudo prelude applies it,
+// and one that does not simply runs without sudo, as before.
 func sudoWrapScript(script, pw string) (string, string) {
 	if pw == "" {
 		return script, ""
 	}
-	return "sudo -S -p '' sh -c " + shellQuote(script), pw + "\n"
+	q := shellQuote(script)
+	inner := "IFS= read -r sudo_pw; if sudo -n -v 2>/dev/null; then sudo -n sh -c " + q +
+		"; else (printf '%s\\n' \"$sudo_pw\"; cat) | sudo -S -p '' sh -c " + q + "; fi"
+	return "sh -c " + shellQuote(inner), pw + "\n"
 }
 
-// sudoStdin prefixes a sudo password line for sudo -S, keeping the command's
-// own input after it (sudo reads exactly one line for the password).
+// sudoStdin puts the sudo password line in front of the command's own input;
+// sudoWrapScript's wrapper reads that line first.
 func sudoStdin(pw, input string) string {
 	if pw == "" {
 		return input

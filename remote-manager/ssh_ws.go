@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -255,22 +254,15 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// ── sudo password injection (v14.65.0) ──
-	// When the connection stores sudo settings for Scripts, the account has sudo
-	// access and the OS family is declared, the output pump recognises a genuine
-	// sudo password prompt and sends the stored password to the stdin writer,
-	// which passes it to the remote without recording it. Consoles and serial
-	// ports never take part: they reach hardware, not this account's system.
-	var sudoPwLine string
+	// ── sudo "needs root" hint (v14.65.0) ──
+	// The terminal never answers a password prompt and never receives the stored
+	// sudo password: a program on the server must not be able to make WRM type it.
+	// The output is only scanned for errors that say a command needs root, so the
+	// user gets one hint. Consoles and serial ports never take part.
 	var sudoOS string
-	var sudoPwCh chan string
 	if console == "" && !serial && userMaySudo(actorID) {
-		if cfg, err := loadSudoConfig(c.ID); err == nil && cfg.Enabled && sudoFacilityAllowed(cfg, "scripts") && cfg.OSHint != "" {
-			if pw := sudoPassword(cfg, c); pw != "" {
-				sudoOS = cfg.OSHint
-				sudoPwLine = pw + "\n"
-				sudoPwCh = make(chan string, 1)
-			}
+		if cfg, err := loadSudoConfig(c.ID); err == nil && cfg.Enabled && sudoFacilityAllowed(cfg, "scripts") {
+			sudoOS = cfg.OSHint
 		}
 	}
 
@@ -357,12 +349,6 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 				if _, err := tio.stdin.Write(msg); err != nil {
 					return
 				}
-			case pw := <-sudoPwCh:
-				// The stored sudo password goes straight to the remote: it is not
-				// something the user typed, so it never reaches the recording.
-				if _, err := io.WriteString(tio.stdin, pw); err != nil {
-					return
-				}
 			case <-done:
 				return
 			}
@@ -394,33 +380,16 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	sendCtl(map[string]interface{}{"type": "status", "state": "connected", "host": c.Host, "recording": recorded, "session_id": ta.ID, "console": firstNonEmpty(console, map[bool]string{true: "serial"}[serial])})
 
-	// ── sudo prompt scan (stdout pump only) ──
-	// Keeps the tail of the previous output so a prompt split across reads is
-	// still recognised. A genuine prompt is answered at most three times per
-	// session, with a cooldown between answers, so a failing prompt cannot loop.
-	// Root-needed errors are shown once as a hint — nothing reads a password
-	// there, so no credential is ever injected for them.
+	// ── sudo "needs root" scan (stdout pump only) ──
+	// Keeps the tail of the previous output so an error split across reads is
+	// still recognised. The hint is shown once per session.
 	var sudoScanTail []byte
-	var sudoInjections int
-	var lastSudoInject time.Time
 	var sudoHinted bool
 	scanForSudo := func(chunk []byte) {
 		combined := make([]byte, 0, len(sudoScanTail)+len(chunk))
 		combined = append(combined, sudoScanTail...)
 		combined = append(combined, chunk...)
-		pw, root := sudoPromptScan(sudoOS, combined)
-		if pw && sudoInjections < 3 && time.Since(lastSudoInject) > 8*time.Second {
-			select {
-			case sudoPwCh <- sudoPwLine:
-				sudoInjections++
-				lastSudoInject = time.Now()
-				auditLogRef(r, actorID, actorName, "terminal.sudo_answered", c.Name,
-					map[string]interface{}{"os": sudoOS, "facility": "scripts"},
-					auditRef{ConnID: c.ID, SessionID: int(ta.ID)})
-			default: // the writer is busy; the cap and the cooldown cover retries
-			}
-		}
-		if root && !sudoHinted {
+		if root := sudoPromptScan(sudoOS, combined); root && !sudoHinted {
 			sudoHinted = true
 			printTerm("\r\n\x1b[33m[sudo] This output says a command needs root. The connection's sudo settings answer password prompts, not errors.\x1b[0m\r\n")
 			auditLogRef(r, actorID, actorName, "terminal.sudo_hint", c.Name,
@@ -455,7 +424,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 			n, err := src.Read(buf)
 			if n > 0 {
 				lastOutput.Store(time.Now().UnixNano())
-				if signal != nil && sudoPwLine != "" {
+				if signal != nil && sudoOS != "" {
 					scanForSudo(buf[:n])
 				}
 				ta.output(buf[:n])

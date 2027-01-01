@@ -5,6 +5,10 @@ import (
 	"errors"
 	"io"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -62,15 +66,16 @@ func TestSudoWrapAndStdin(t *testing.T) {
 	if script != "echo hi" || stdin != "" {
 		t.Errorf("sudoWrapScript with empty pw should pass through, got %q / %q", script, stdin)
 	}
-	// a password wraps the script so sudo reads it from stdin
-	script, stdin = sudoWrapScript("echo hi", "pw")
-	if !strings.HasPrefix(script, "sudo -S -p '' sh -c ") {
-		t.Errorf("wrapped script missing the sudo -S prefix: %q", script)
+	// a password wraps the script; the password is the first stdin line and
+	// never part of the script text
+	script, stdin = sudoWrapScript("echo hi", "s3cret-pw")
+	if !strings.HasPrefix(script, "sh -c ") {
+		t.Errorf("wrapped script should run through sh -c: %q", script)
 	}
-	if !strings.Contains(script, "echo hi") {
-		t.Errorf("wrapped script lost the inner command: %q", script)
+	if strings.Contains(script, "s3cret-pw") {
+		t.Errorf("the password leaked into the script text: %q", script)
 	}
-	if stdin != "pw\n" {
+	if stdin != "s3cret-pw\n" {
 		t.Errorf("stdin = %q, want the password on its own line", stdin)
 	}
 	if got := sudoStdin("pw", "input"); got != "pw\ninput" {
@@ -78,6 +83,80 @@ func TestSudoWrapAndStdin(t *testing.T) {
 	}
 	if got := sudoStdin("", "input"); got != "input" {
 		t.Errorf("sudoStdin with empty pw should pass through, got %q", got)
+	}
+}
+
+// fakeSudo is a sudo stand-in for the wrapper test. Mode "nopasswd" behaves like
+// NOPASSWD sudo (no password asked, sudo -n -v succeeds); mode "password" asks
+// for the password on standard input (sudo -S) and checks it against FAKE_SUDO_PW.
+const fakeSudo = `#!/bin/sh
+if [ "$1" = "-n" ] && [ "$2" = "-v" ]; then
+  [ "$FAKE_SUDO_MODE" = "nopasswd" ] && exit 0
+  echo "sudo: a password is required" >&2; exit 1
+fi
+if [ "$1" = "-n" ]; then
+  shift
+  [ "$FAKE_SUDO_MODE" = "nopasswd" ] || { echo "sudo: a password is required" >&2; exit 1; }
+  exec "$@"
+fi
+if [ "$1" = "-S" ]; then
+  shift 3
+  IFS= read -r pw
+  [ "$pw" = "$FAKE_SUDO_PW" ] || { echo "sorry, try again" >&2; exit 1; }
+  exec "$@"
+fi
+exit 1
+`
+
+// TestSudoWrapRuns runs the real wrapper under sh against the fake sudo, in
+// both sudo modes. The password must never reach the script's standard input
+// or output, even when the script tries to read or print it.
+func TestSudoWrapRuns(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the wrapper is POSIX shell")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh on this machine")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(fakeSudo), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const secret = "s3cret-pw"
+	cases := []struct {
+		name, mode, script, input string
+		want                      string // expected output when the script runs
+	}{
+		{"nopasswd runs the script", "nopasswd", "cat", "INPUT", "INPUT"},
+		{"password reaches sudo only", "password", "cat", "INPUT", "INPUT"},
+		{"nopasswd: script never reads the password", "nopasswd", "read x; echo \"got:$x\"", "INPUT\n", "got:INPUT\n"},
+		{"password: script never reads the password", "password", "read x; echo \"got:$x\"", "INPUT\n", "got:INPUT\n"},
+		{"a prompt printed by the script gets no password", "nopasswd",
+			"echo '[sudo] password for leon:'; read x; echo \"got:$x\"", "INPUT\n", "[sudo] password for leon:\ngot:INPUT\n"},
+		{"the script cannot print the shell variable", "password", "echo \"v=$sudo_pw\"; cat", "INPUT", "v=\nINPUT"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			wrapped, pwLine := sudoWrapScript(c.script, secret)
+			cmd := exec.Command("sh", "-c", wrapped)
+			cmd.Stdin = strings.NewReader(sudoStdin(secret, c.input))
+			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"FAKE_SUDO_MODE="+c.mode, "FAKE_SUDO_PW="+secret)
+			var out, errb strings.Builder
+			cmd.Stdout, cmd.Stderr = &out, &errb
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("run: %v (stderr %q)", err, errb.String())
+			}
+			if out.String() != c.want {
+				t.Errorf("output = %q, want %q", out.String(), c.want)
+			}
+			if strings.Contains(out.String(), secret) || strings.Contains(errb.String(), secret) {
+				t.Errorf("the password appeared in the output: %q / %q", out.String(), errb.String())
+			}
+			if pwLine != secret+"\n" {
+				t.Errorf("unexpected password line %q", pwLine)
+			}
+		})
 	}
 }
 
@@ -104,43 +183,33 @@ func TestAiUsesSudo(t *testing.T) {
 
 func TestSudoPromptScan(t *testing.T) {
 	// an undeclared or Windows connection never matches anything
-	if pw, rn := sudoPromptScan("", []byte("[sudo] password for leon:")); pw || rn {
+	if sudoPromptScan("", []byte("you cannot perform this operation unless you are root")) {
 		t.Error("empty OS hint should match nothing")
 	}
-	if pw, rn := sudoPromptScan("windows", []byte("[sudo] password for leon:")); pw || rn {
+	if sudoPromptScan("windows", []byte("you cannot perform this operation unless you are root")) {
 		t.Error("windows should match nothing")
-	}
-	// the shared sudo wording matches every Unix family
-	for _, os := range []string{"linux", "darwin", "freebsd"} {
-		if pw, rn := sudoPromptScan(os, []byte("[sudo] password for leon:")); !pw || rn {
-			t.Errorf("%s: sudo password prompt pw=%v rn=%v, want true/false", os, pw, rn)
-		}
-	}
-	// the polkit banner belongs to Linux only
-	if pw, _ := sudoPromptScan("linux", []byte("==== AUTHENTICATING FOR")); !pw {
-		t.Error("pkexec banner should match linux")
-	}
-	if pw, _ := sudoPromptScan("darwin", []byte("==== AUTHENTICATING FOR")); pw {
-		t.Error("pkexec banner should not match darwin")
-	}
-	if pw, _ := sudoPromptScan("freebsd", []byte("==== AUTHENTICATING FOR")); pw {
-		t.Error("pkexec banner should not match freebsd")
 	}
 	// root-needed errors match any Unix family
 	for _, os := range []string{"linux", "darwin", "freebsd"} {
-		if _, rn := sudoPromptScan(os, []byte("error: you cannot perform this operation unless you are root")); !rn {
+		if !sudoPromptScan(os, []byte("error: you cannot perform this operation unless you are root")) {
 			t.Errorf("%s: root-needed error should match", os)
 		}
 	}
 	// the "a password is required" rule is Linux-only
-	if _, rn := sudoPromptScan("linux", []byte("sudo: a password is required")); !rn {
+	if !sudoPromptScan("linux", []byte("sudo: a password is required")) {
 		t.Error("linux sudo -n error should match")
 	}
-	if _, rn := sudoPromptScan("freebsd", []byte("sudo: a password is required")); rn {
+	if sudoPromptScan("freebsd", []byte("sudo: a password is required")) {
 		t.Error("the linux-only rule should not match freebsd")
 	}
+	// a password prompt is never a trigger any more: the terminal does not answer it
+	for _, text := range []string{"[sudo] password for leon:", "==== AUTHENTICATING FOR"} {
+		if sudoPromptScan("linux", []byte(text)) {
+			t.Errorf("%q should not match: the terminal never answers prompts", text)
+		}
+	}
 	// ordinary output matches nothing
-	if pw, rn := sudoPromptScan("linux", []byte("hello world, nothing special")); pw || rn {
+	if sudoPromptScan("linux", []byte("hello world, nothing special")) {
 		t.Error("ordinary output should not match")
 	}
 }
