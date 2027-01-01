@@ -174,7 +174,7 @@ func init() {
 		t[n] = grep
 	}
 	// bzgrep is a script that collects its options in one variable and splits it at spaces
-	add("bzgrep", "-chilnosvwEF -e: -A: -B:", roChecked, func(st *roState, c *roCall) string {
+	add("bzgrep", "+reads -chilnosvwEF -e: -A: -B:", roChecked, func(st *roState, c *roCall) string {
 		for _, v := range c.vals("-A", "-B") {
 			if !isAllDigits(v) {
 				return "unexpected value " + v
