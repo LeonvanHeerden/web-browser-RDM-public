@@ -2,7 +2,7 @@
 //
 // The terminal never answers a password prompt. The stored sudo password is
 // used only by WRM's own flows, which pass it to sudo -S on standard input
-// (sudoWrapScript), so a program on the server can never cause it to be typed
+// (sudo_grant.go), so a program on the server can never cause it to be typed
 // anywhere. The terminal only scans its output for errors that say a command
 // needs root, and shows the user a hint once.
 

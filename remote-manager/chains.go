@@ -675,7 +675,7 @@ func observeChainServer(ctx context.Context, owner int, n chainNode, checks []ch
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	res, err := runChainNode(runCtx, cl, conn.ID, checks)
+	res, err := runChainNode(runCtx, cl, sudoFor(nil, owner, conn.ID, "monitoring"), checks)
 	if err != nil {
 		st, r := fail(err.Error())
 		st.State = "up" // SSH answered; the checks themselves failed

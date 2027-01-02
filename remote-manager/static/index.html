@@ -2369,7 +2369,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
     </details>
     <details class="tun-box own-only" id="m-sudo-box" style="display:none;">
       <summary>🔑 <span data-i18n="sudo_title">Sudo access</span> <span class="pill" id="m-sudo-pill" style="display:none;"></span></summary>
-      <div class="muted-text" data-i18n="sudo_help">Stored sudo credentials let WRM run privileged operations on this server — file permissions, terminal commands that ask for a password, service restarts and security setup. The password is encrypted on the server and never shown in the browser.</div>
+      <div class="muted-text" data-i18n="sudo_help">Stored sudo credentials let WRM run privileged operations on this server — file permissions, approved AI commands, service restarts and security setup. The password is encrypted on the server, never shown in the browser and used only for the owner of the connection.</div>
       <label class="check-row"><input type="checkbox" id="m-sudo-on" onchange="sudoUIChange()"> <span><b data-i18n="sudo_enable">Enable sudo on this connection</b></span></label>
       <div id="m-sudo-fields" style="display:none;">
         <div class="field"><label data-i18n="sudo_pw_mode" for="m-sudo-mode">Sudo password</label>
@@ -2377,23 +2377,24 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
             <option value="current" data-i18n="sudo_mode_current">Current password — the connection's login password</option>
             <option value="specific" data-i18n="sudo_mode_specific">Set a specific password</option>
             <option value="none" data-i18n="sudo_mode_none">Passwordless (sudo -n)</option>
+            <option value="prompt" data-i18n="sudo_mode_prompt">Prompt — type it each time</option>
           </select>
           <div class="muted-text" style="margin-top:4px;" id="m-sudo-mode-help"></div></div>
         <div class="field" id="field-sudo-pass" style="display:none;"><label data-i18n="sudo_pw" for="m-sudo-pass">Sudo password</label><input type="password" id="m-sudo-pass" autocomplete="new-password">
           <div class="muted-text" id="m-sudo-pass-note" style="display:none;margin-top:4px;">🔒 <span data-i18n="sudo_pw_stored">Stored and encrypted — leave empty to keep it.</span></div></div>
-        <div class="field"><label data-i18n="sudo_facilities">Facilities that may use sudo</label>
+        <div class="field" id="field-sudo-facs"><label data-i18n="sudo_facilities">Facilities that may use sudo</label>
           <div class="sudo-facs" id="m-sudo-facs">
             <label><input type="checkbox" id="m-sudo-fac-ai" onchange="sudoUIChange()"> <span data-i18n="sudo_fac_ai">AI assistant commands</span></label>
-            <label><input type="checkbox" id="m-sudo-fac-scripts" onchange="sudoUIChange()"> <span data-i18n="sudo_fac_scripts">Terminal (answers sudo prompts)</span></label>
+            <label><input type="checkbox" id="m-sudo-fac-scripts" onchange="sudoUIChange()"> <span data-i18n="sudo_fac_scripts">Terminal (shows a hint when root is needed)</span></label>
             <label><input type="checkbox" id="m-sudo-fac-security" onchange="sudoUIChange()"> <span data-i18n="sudo_fac_security">Security checks</span></label>
             <label><input type="checkbox" id="m-sudo-fac-install" onchange="sudoUIChange()"> <span data-i18n="sudo_fac_install">Software installations</span></label>
             <label><input type="checkbox" id="m-sudo-fac-system" onchange="sudoUIChange()"> <span data-i18n="sudo_fac_system">System changes</span></label>
             <label><input type="checkbox" id="m-sudo-fac-monitoring" onchange="sudoUIChange()"> <span data-i18n="sudo_fac_monitoring">Monitoring checks</span></label>
           </div>
           <div class="muted-text" style="margin-top:4px;" data-i18n="sudo_fac_help">The file manager uses the stored credentials for privileged file operations whenever sudo is enabled.</div></div>
-        <div class="field"><label data-i18n="sudo_os" for="m-sudo-os">Operating system family</label>
+        <div class="field" id="field-sudo-os"><label data-i18n="sudo_os" for="m-sudo-os">Operating system family</label>
           <select id="m-sudo-os" onchange="sudoUIChange()">
-            <option value="" data-i18n="sudo_os_auto">Auto (detect)</option>
+            <option value="" data-i18n="sudo_os_auto">Auto</option>
             <option value="linux">Linux</option>
             <option value="darwin" data-i18n="sudo_os_darwin">macOS (Darwin)</option>
             <option value="freebsd">FreeBSD</option>
@@ -8256,12 +8257,18 @@ Object.assign(LANGS.hr, { no_admin_left:'Ništa nije promijenjeno: nakon toga se
 
 Object.assign(LANGS.en, {
   sudo_title: 'Sudo access',
-  sudo_help: 'Stored sudo credentials let WRM run privileged operations on this server — file permissions, AI and script commands that ask for a password, service restarts and security setup. The password is encrypted on the server, never shown in the browser and never typed into the terminal.',
+  sudo_help: 'Stored sudo credentials let WRM run privileged operations on this server for the owner of the connection — file permissions, approved AI commands, service restarts and security setup. The password is encrypted on the server, never shown in the browser and never typed into the terminal.',
   sudo_enable: 'Enable sudo on this connection',
   sudo_pw_mode: 'Sudo password',
   sudo_mode_current: "Current password — the connection's login password",
   sudo_mode_specific: 'Set a specific password',
   sudo_mode_none: 'Passwordless (sudo -n)',
+  sudo_mode_prompt: 'Prompt — type it each time',
+  sudo_prompt_help: 'Nothing is stored. The file manager asks for the password when it needs it.',
+  sudo_prompt_limit: 'The request is cancelled after 60 seconds without an answer.',
+  sudo_prompt_expired: 'No password was entered in time. Nothing was changed.',
+  sudo_blocked: 'The server did not accept the stored password, so WRM stopped using it. Check it and save again.',
+  p_sudo_enabled: 'Stored sudo passwords', p_sudo_enabled_d: 'When off, no account can store a sudo password on a connection or have WRM use one. Typing a password in the file manager still works.',
   sudo_no_login_pw: 'This connection has no login password, so the current-password option has nothing to send. Set a specific password or use passwordless sudo instead.',
   sudo_pw: 'Sudo password',
   sudo_pw_stored: 'Stored and encrypted — leave empty to keep it.',
@@ -8274,7 +8281,7 @@ Object.assign(LANGS.en, {
   sudo_fac_monitoring: 'Monitoring checks',
   sudo_fac_help: 'The file manager uses the stored credentials for privileged file operations whenever sudo is enabled.',
   sudo_os: 'Operating system family',
-  sudo_os_auto: 'Auto (detect)',
+  sudo_os_auto: 'Auto',
   sudo_os_darwin: 'macOS (Darwin)',
   sudo_os_windows: 'Windows (never uses sudo)',
   sudo_os_help: 'Each operating system words the "needs root" message in its own way; WRM matches the exact message in the terminal. With Auto, WRM reads the system type from the server when the terminal connects.',
@@ -8288,12 +8295,18 @@ Object.assign(LANGS.en, {
 });
 Object.assign(LANGS.hr, {
   sudo_title: 'Sudo pristup',
-  sudo_help: 'Spremljeni sudo podaci omogućuju WRM-u pokretanje privilegiranih operacija na ovom poslužitelju — dopuštenja datoteka, AI i skriptne naredbe koje traže lozinku, ponovno pokretanje servisa i sigurnosnu postavu. Lozinka je šifrirana na poslužitelju, nikad se ne prikazuje u pregledniku i nikad se ne upisuje u terminal.',
+  sudo_help: 'Spremljeni sudo podaci omogućuju WRM-u pokretanje privilegiranih operacija na ovom poslužitelju za vlasnika veze — dopuštenja datoteka, odobrene AI naredbe, ponovno pokretanje servisa i sigurnosnu postavu. Lozinka je šifrirana na poslužitelju, nikad se ne prikazuje u pregledniku i nikad se ne upisuje u terminal.',
   sudo_enable: 'Uključi sudo na ovoj vezi',
   sudo_pw_mode: 'Sudo lozinka',
   sudo_mode_current: 'Trenutna lozinka — lozinka za prijavu na vezu',
   sudo_mode_specific: 'Postavi specifičnu lozinku',
   sudo_mode_none: 'Bez lozinke (sudo -n)',
+  sudo_mode_prompt: 'Upit — upisuje se svaki put',
+  sudo_prompt_help: 'Ništa se ne sprema. Upravitelj datoteka pita za lozinku kad mu zatreba.',
+  sudo_prompt_limit: 'Zahtjev se otkazuje nakon 60 sekundi bez odgovora.',
+  sudo_prompt_expired: 'Lozinka nije upisana na vrijeme. Ništa nije promijenjeno.',
+  sudo_blocked: 'Poslužitelj nije prihvatio spremljenu lozinku pa ju je WRM prestao koristiti. Provjerite je i spremite ponovno.',
+  p_sudo_enabled: 'Spremljene sudo lozinke', p_sudo_enabled_d: 'Kad je isključeno, nijedan račun ne može spremiti sudo lozinku na vezi niti je WRM može koristiti. Upisivanje lozinke u upravitelju datoteka i dalje radi.',
   sudo_no_login_pw: 'Ova veza nema lozinku za prijavu, pa opcija trenutne lozinke nema što poslati. Postavite specifičnu lozinku ili koristite sudo bez lozinke.',
   sudo_pw: 'Sudo lozinka',
   sudo_pw_stored: 'Spremljeno i šifrirano — ostavite prazno da se zadrži.',
@@ -8306,7 +8319,7 @@ Object.assign(LANGS.hr, {
   sudo_fac_monitoring: 'Monitoring provjere',
   sudo_fac_help: 'File manager koristi spremljene podatke za privilegirane operacije nad datotekama dok je sudo uključen.',
   sudo_os: 'Porodica operativnog sustava',
-  sudo_os_auto: 'Auto (detekcija)',
+  sudo_os_auto: 'Auto',
   sudo_os_darwin: 'macOS (Darwin)',
   sudo_os_windows: 'Windows (nikad ne koristi sudo)',
   sudo_os_help: 'Svaki operativni sustav poruku o potrebi za rootom ispisuje na svoj način; WRM prepoznaje točnu poruku u terminalu. Uz Auto WRM pri spajanju terminala čita vrstu sustava s poslužitelja.',
@@ -10695,8 +10708,10 @@ function sudoSyncFields() {
   const mode = document.getElementById('m-sudo-mode').value;
   document.getElementById('m-sudo-fields').style.display = on ? '' : 'none';
   document.getElementById('field-sudo-pass').style.display = on && mode === 'specific' ? '' : 'none';
+  // Prompt stores nothing, so no facility can use it and no terminal hint is needed.
+  ['field-sudo-facs', 'field-sudo-os'].forEach(id => { document.getElementById(id).style.display = mode === 'prompt' ? 'none' : ''; });
   const c = conns.find(x => x.id === Number(document.getElementById('m-id').value));
-  document.getElementById('m-sudo-mode-help').textContent = mode === 'current' && c && !c.has_password ? t('sudo_no_login_pw') : '';
+  document.getElementById('m-sudo-mode-help').textContent = mode === 'prompt' ? t('sudo_prompt_help') : mode === 'current' && c && !c.has_password ? t('sudo_no_login_pw') : '';
 }
 
 function sudoUIChange() { sudoDirty = true; sudoSyncFields(); }
@@ -10728,6 +10743,7 @@ function sudoFormInit(c) {
     (s.facilities || []).forEach(f => { const el = document.getElementById('m-sudo-fac-' + f); if (el) el.checked = true; });
     document.getElementById('m-sudo-pass-note').style.display = s.has_password && s.mode === 'specific' ? '' : 'none';
     if (s.enabled) { pill.style.display = ''; pill.textContent = t('sudo_pill'); box.open = true; }
+    if (s.blocked) { err.textContent = t('sudo_blocked'); err.style.display = ''; box.open = true; }
     sudoSyncFields();
   }).catch(() => {});
 }
@@ -12579,7 +12595,7 @@ const POLICY_GROUPS = {
     ['pg_appearance', ['ui_mode_lock', 'appearance_default_theme', 'appearance_lock', 'appearance_custom_css']],
     ['pg_screen_lock', ['screen_lock_mode', 'screen_lock_max_minutes', 'screen_lock_pin', 'screen_lock_max_failures']],
     ['pg_sso', ['local_login', 'oidc_revalidate_minutes', 'oidc_unverified_hours']],
-    ['pg_connections', ['host_key_policy', 'allow_server_keys', 'max_upload_mb', 'allow_secret_export', 'bitwarden', 'bitwarden_idle_minutes']],
+    ['pg_connections', ['host_key_policy', 'sudo_enabled', 'allow_server_keys', 'max_upload_mb', 'allow_secret_export', 'bitwarden', 'bitwarden_idle_minutes']],
     ['pg_sharing', ['allow_link_shares', 'link_share_max_days', 'chat_file_max_mb']],
     ['pg_terminal', ['broadcast_enabled', 'terminal_clipboard_write', 'terminal_links', 'terminal_inline_images']],
     ['pg_status', ['status_enabled', 'status_interval_seconds', 'status_jump_checks', 'workboard_ssh_metrics']],
@@ -18393,7 +18409,7 @@ async function fmCtxPermissions() {
   try {
     let out = await send(false, '');
     if (out.res.status === 403 && out.body.need_sudo) {
-      const password = await uiPrompt(t('fm_sudo_password'), '', {okText: t('confirm'), password: true});
+      const password = await uiPrompt(t('fm_sudo_password'), '', {okText: t('confirm'), password: true, message: t('sudo_prompt_limit'), timeout: 60000});
       if (password == null) return;
       out = await send(true, password);
     }
@@ -19788,6 +19804,12 @@ function uiDialog(opts) {
     alt.style.display = opts.altText ? '' : 'none';
     alt.textContent = opts.altText || '';
     document.getElementById('modal-dialog').classList.add('open');
+    // A question with a time limit is cancelled when nobody answers it.
+    if (opts.timeout) setTimeout(() => {
+      if (_dialogResolve !== resolve) return;
+      dialogDone(false);
+      showToast(t('sudo_prompt_expired'), 'warning', 6000);
+    }, opts.timeout);
     setTimeout(() => {
       if (opts.input) {
         inp.focus();

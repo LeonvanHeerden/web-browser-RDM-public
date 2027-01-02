@@ -3,7 +3,8 @@
 
 // The sudo access box of the connection dialog in a real browser: an account without sudo access
 // never sees it and the server refuses its requests, the stored password is never echoed back,
-// the Croatian labels hold, the phone width fits, and the top bar keeps its shape at desktop widths.
+// Prompt stores nothing and its question gives up after a time, an administrator can switch the
+// feature off, the Croatian labels hold, the phone width fits, and the top bar keeps its shape at desktop widths.
 //
 //   WRM_URL=http://localhost:8780 WRM_USER=admin WRM_PASS=... node --test tools/test-sudo-ui.js
 //
@@ -116,6 +117,51 @@ test('sudo access in the connection dialog', {skip: !url && 'WRM_URL not set', t
       assert.deepEqual(errors, [], 'console errors: ' + errors.join(' | '));
     });
 
+    await t.test('Prompt stores nothing, and its question does not wait for ever', {timeout: 60000}, async () => {
+      const {page, errors} = await newPage(admin, adminPass, 'en', 1280, 900);
+      await page.waitForFunction(id => typeof conns !== 'undefined' && conns.some(c => c.id === id), cid);
+      await page.evaluate(id => openConnModal(id, false, null), cid);
+      await page.waitForSelector('#modal-conn.open');
+      await page.waitForFunction(() => { const p = document.getElementById('m-sudo-pill'); return p && getComputedStyle(p).display !== 'none'; });
+      await page.selectOption('#m-sudo-mode', 'prompt');
+      for (const id of ['field-sudo-pass', 'field-sudo-facs', 'field-sudo-os']) {
+        assert.ok(await page.evaluate(id => getComputedStyle(document.getElementById(id)).display === 'none', id), id + ' is shown in Prompt mode');
+      }
+      assert.match(await page.evaluate(() => document.getElementById('m-sudo-mode-help').textContent), /Nothing is stored/);
+      if (shots) {
+        await page.evaluate(() => { const b = document.getElementById('m-sudo-box'); b.open = true; b.scrollIntoView({block: 'center'}); });
+        await page.screenshot({path: `${shots}/en-sudo-prompt.png`});
+      }
+      await page.click('#conn-save-btn');
+      await page.waitForSelector('#modal-conn.open', {state: 'detached'});
+      const s = await api(page, 'GET', `/api/connections/${cid}/sudo`);
+      assert.equal(s.body.mode, 'prompt', JSON.stringify(s.body));
+      assert.equal(s.body.has_password, false);
+      // The question closes on its own, says so, and answers "cancelled".
+      const answer = await page.evaluate(() => uiPrompt('sudo', '', {password: true, timeout: 400}));
+      assert.equal(answer, null);
+      assert.ok(await page.evaluate(() => !document.getElementById('modal-dialog').classList.contains('open')), 'the dialog stayed open');
+      assert.ok(await page.evaluate(() => document.body.textContent.includes(t('sudo_prompt_expired'))), 'no message after the time limit');
+      assert.deepEqual(errors, [], 'console errors: ' + errors.join(' | '));
+    });
+
+    await t.test('an administrator switches the feature off', {timeout: 60000}, async () => {
+      const {page, errors} = await newPage(admin, adminPass, 'en', 1280, 900);
+      const off = await api(page, 'PUT', '/api/admin/settings', {sudo_enabled: '0'});
+      assert.ok(off.status < 300, `switch off: ${off.status} ${JSON.stringify(off.body)}`);
+      try {
+        await page.goto(url);
+        await page.waitForFunction(id => typeof currentUser !== 'undefined' && currentUser && typeof conns !== 'undefined' && conns.some(c => c.id === id), cid);
+        await page.evaluate(id => openConnModal(id, false, null), cid);
+        await page.waitForSelector('#modal-conn.open');
+        assert.ok(await page.evaluate(() => getComputedStyle(document.getElementById('m-sudo-box')).display === 'none'), 'the sudo box is shown while switched off');
+        assert.equal((await api(page, 'GET', `/api/connections/${cid}/sudo`)).status, 403);
+        assert.deepEqual(errors, [], 'console errors: ' + errors.join(' | '));
+      } finally {
+        await api(page, 'PUT', '/api/admin/settings', {sudo_enabled: '1'});
+      }
+    });
+
     await t.test('Croatian labels and the phone width', {timeout: 60000}, async () => {
       const {page, errors} = await newPage(admin, adminPass, 'hr', 390, 844);
       await page.waitForFunction(id => typeof conns !== 'undefined' && conns.some(c => c.id === id), cid);
@@ -128,9 +174,14 @@ test('sudo access in the connection dialog', {skip: !url && 'WRM_URL not set', t
       assert.equal(enable, 'Uključi sudo na ovoj vezi');
       const specific = await page.evaluate(() => document.querySelector('#m-sudo-mode option[value="specific"]').textContent);
       assert.equal(specific, 'Postavi specifičnu lozinku');
+      const prompt = await page.evaluate(() => document.querySelector('#m-sudo-mode option[value="prompt"]').textContent);
+      assert.ok(prompt.startsWith('Upit'), `hr prompt option missing: ${prompt}`);
       const fit = await page.evaluate(() => ({doc: document.documentElement.scrollWidth, vw: innerWidth}));
       assert.ok(fit.doc <= fit.vw + 2, `horizontal overflow at 390 px: ${fit.doc} > ${fit.vw}`);
-      if (shots) await page.screenshot({path: `${shots}/hr-sudo-390.png`});
+      if (shots) {
+        await page.evaluate(() => { const b = document.getElementById('m-sudo-box'); b.open = true; b.scrollIntoView({block: 'center'}); });
+        await page.screenshot({path: `${shots}/hr-sudo-390.png`});
+      }
       assert.deepEqual(errors, [], 'console errors: ' + errors.join(' | '));
     });
 

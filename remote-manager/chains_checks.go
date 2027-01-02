@@ -86,11 +86,11 @@ tab=$(printf '\t')
 while IFS="$tab" read -r id ty a; do
   case "$ty" in
   systemd|timer) v=$(systemctl is-active -- "$a" 2>/dev/null); [ -n "$v" ] || v=unknown ;;
-  docker) v=$(docker inspect -f '{{.State.Status}}' -- "$a" 2>/dev/null) || v=missing ;;
+  docker) v=$(docker inspect -f '{{.State.Status}}' -- "$a" 2>/dev/null || wrm_root docker inspect -f '{{.State.Status}}' -- "$a") || v=missing ;;
   process) v=$(pgrep -f -- "$a" 2>/dev/null | wc -l | tr -d ' ') ;;
   port) v=$( { ss -Hltn 2>/dev/null || netstat -ltn 2>/dev/null; } | awk '{print $4}' | grep -cE "[:.]$a\$") ;;
-  file) v=$(stat -c '%s %Y' -- "$a" 2>/dev/null) || v=missing ;;
-  dir_count) if [ -d "$a" ]; then v=$(find "$a" -mindepth 1 -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' '); else v=missing; fi ;;
+  file) v=$(wrm_as "$a" stat -c '%s %Y' -- "$a" 2>/dev/null) || v=missing ;;
+  dir_count) if wrm_dir "$a"; then v=$(wrm_as "$a" find "$a" -mindepth 1 -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' '); else v=missing; fi ;;
   config) printf '@@real %s %s\n' "$id" "$({ readlink -f -- "$a" 2>/dev/null || printf %s "$a"; } | tr '\n\r' '  ')"
     if [ -r "$a" ] && [ -f "$a" ]; then v=b64:$(head -c 262144 -- "$a" | base64 | tr -d '\n'); else v=missing; fi ;;
   mount) v=$(findmnt -n -o SOURCE,FSTYPE,OPTIONS -M "$a" 2>/dev/null | head -n 1); [ -n "$v" ] || v=missing ;;
@@ -145,11 +145,11 @@ func chainNodeInput(checks []chainCheck) string {
 }
 
 // runChainNode runs the server checks of one node over SSH and interprets the answers.
-func runChainNode(ctx context.Context, cl *ssh.Client, connID int, checks []chainCheck) (map[string]chainResult, error) {
+func runChainNode(ctx context.Context, cl *ssh.Client, g *sudoGrant, checks []chainCheck) (map[string]chainResult, error) {
 	input := chainNodeInput(checks)
 	raw := ""
 	if input != "" {
-		out, err := monitorSSHCommandInput(ctx, cl, connID, "sh -c "+shellQuote(chainNodeScript), input)
+		out, err := monitorSSHScript(ctx, cl, g, chainNodeScript, input)
 		if err != nil && !strings.Contains(out, "@@now ") {
 			return nil, fmt.Errorf("the checks did not run: %v", err)
 		}

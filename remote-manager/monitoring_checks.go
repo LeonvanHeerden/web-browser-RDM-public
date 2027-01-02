@@ -381,7 +381,7 @@ func monitorSuggestHandler(w http.ResponseWriter, r *http.Request, c Connection,
 		return
 	}
 	defer cl.Close()
-	out, err := monitorSSHCommand(ctx, cl, c.ID, monitorSuggestScript)
+	out, err := monitorSSHCommand(ctx, cl, monitorSuggestScript)
 	if err != nil && !strings.Contains(out, "@@end") {
 		jsonError(w, "Could not list services on the server", 502)
 		return

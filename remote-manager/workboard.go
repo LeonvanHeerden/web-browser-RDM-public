@@ -283,7 +283,7 @@ func wbCollect(ctx context.Context, c Connection) wbMetrics {
 		return wbMetrics{ConnID: c.ID, At: nowRFC(), Source: "ssh", Disks: []wbDisk{}, Error: "SSH: " + truncateStr(err.Error(), 300)}
 	}
 	defer cl.Close()
-	out, err := monitorSSHCommand(ctx, cl, c.ID, wbMetricsScript)
+	out, err := monitorSSHCommand(ctx, cl, wbMetricsScript)
 	m, perr := parseWBMetrics(out)
 	if perr != nil && err == nil {
 		err = perr

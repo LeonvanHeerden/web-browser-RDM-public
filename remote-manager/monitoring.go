@@ -324,9 +324,9 @@ func apiMonitoringHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer cl.Close()
-		raw, err := monitorSSHCommand(ctx, cl, c.ID, `uname -s; cat /etc/os-release 2>/dev/null; command -v zabbix_agent2; command -v zabbix_agentd; command -v zabbix_get; command -v apt-get; command -v dnf; command -v apk; true`)
+		raw, err := monitorSSHCommand(ctx, cl, `uname -s; cat /etc/os-release 2>/dev/null; command -v zabbix_agent2; command -v zabbix_agentd; command -v zabbix_get; command -v apt-get; command -v dnf; command -v apk; true`)
 		if err != nil {
-			raw, err = monitorSSHCommand(ctx, cl, c.ID, `powershell.exe -NoProfile -NonInteractive -Command "[Environment]::OSVersion.VersionString; Get-Service -Name '*Zabbix*' -ErrorAction SilentlyContinue | Select-Object Name,Status | Format-Table -HideTableHeaders"`)
+			raw, err = monitorSSHCommand(ctx, cl, `powershell.exe -NoProfile -NonInteractive -Command "[Environment]::OSVersion.VersionString; Get-Service -Name '*Zabbix*' -ErrorAction SilentlyContinue | Select-Object Name,Status | Format-Table -HideTableHeaders"`)
 		}
 		if err != nil {
 			jsonError(w, "Detection unavailable; inspect the operating system and installed agent manually", 409)

@@ -207,10 +207,9 @@ func createUnit(cl *ssh.Client, userID, connID int, u *gitUnitSpec, start bool) 
 	}
 	sb.WriteString("echo WRM_OK\n")
 	script, stdin := sb.String(), content
-	if cfg, pw := sudoForRequest(userID, connID, "install"); cfg != nil && pw != "" && cfg.OSHint != "windows" {
-		wrapped, _ := sudoWrapScript(script, pw)
-		script = wrapped
-		stdin = sudoStdin(pw, content)
+	if g := sudoFor(nil, userID, connID, "install"); g.check(cl) {
+		wrapped, line := g.rootScript(script)
+		script, stdin = wrapped, line+content
 	}
 	out, err := runRemoteScript(cl, script, stdin, gitStepTimeout)
 	var warns []string

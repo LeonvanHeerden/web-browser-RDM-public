@@ -294,7 +294,7 @@ func monitorLogsHandler(w http.ResponseWriter, r *http.Request, c Connection, ac
 		return
 	}
 	if cfg.Roots[root].Kind == "journal" {
-		monitorJournalLogHandler(w, r, c, cfg.Roots[root])
+		monitorJournalLogHandler(w, r, c, acc, cfg.Roots[root])
 		return
 	}
 	if !openFS() {
@@ -675,7 +675,7 @@ func monitorLogsDiscoverHandler(w http.ResponseWriter, r *http.Request, c Connec
 // matched against a strict name pattern, every other argument is generated here
 // and timestamps are formatted from parsed values, so no request text reaches
 // the remote shell.
-func monitorJournalLogHandler(w http.ResponseWriter, r *http.Request, c Connection, root monitorLogRoot) {
+func monitorJournalLogHandler(w http.ResponseWriter, r *http.Request, c Connection, acc *connAccess, root monitorLogRoot) {
 	if !monitorJournalUnit.MatchString(root.Unit) {
 		jsonError(w, "Invalid journal unit", 400)
 		return
@@ -716,7 +716,7 @@ func monitorJournalLogHandler(w http.ResponseWriter, r *http.Request, c Connecti
 	if v, err := strconv.Atoi(r.URL.Query().Get("lines")); err == nil && v > 0 {
 		lines = min(v, 2000)
 	}
-	args := []string{"journalctl", "--no-pager", "--output=short-iso", "--unit=" + shellQuote(root.Unit), "--lines=" + strconv.Itoa(lines)}
+	args := []string{"wrm_journal", "--no-pager", "--output=short-iso", "--unit=" + shellQuote(root.Unit), "--lines=" + strconv.Itoa(lines)}
 	if !lower.IsZero() {
 		// @seconds is timezone-free, so a browser timezone can never shift the
 		// window relative to the server's journal.
@@ -733,7 +733,8 @@ func monitorJournalLogHandler(w http.ResponseWriter, r *http.Request, c Connecti
 		return
 	}
 	defer cl.Close()
-	raw, err := monitorSSHCommand(ctx, cl, c.ID, strings.Join(args, " "))
+	uid, _ := acc.actor()
+	raw, err := monitorSSHScript(ctx, cl, sudoFor(r, uid, c.ID, "monitoring"), strings.Join(args, " "), "")
 	raw = strings.ToValidUTF8(raw, "�")
 	if err != nil && strings.TrimSpace(raw) == "" {
 		jsonError(w, "journalctl failed: "+truncateStr(redactText(err.Error()), 300), 502)

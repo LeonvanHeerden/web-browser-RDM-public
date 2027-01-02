@@ -25,11 +25,11 @@ var (
 
 // collectMonitorServices fills s.Services and s.Checks and adds a reason for
 // every check that is not ok, so the state and the notification name it.
-func collectMonitorServices(ctx context.Context, cl *ssh.Client, connID int, cfg monitorConfig, s *monitorSample) {
+func collectMonitorServices(ctx context.Context, cl *ssh.Client, cfg monitorConfig, s *monitorSample) {
 	list := cfg.Services
 	runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	out, err := monitorSSHCommand(runCtx, cl, connID, monitorServiceScript(list))
+	out, err := monitorSSHCommand(runCtx, cl, monitorServiceScript(list))
 	s.Services = map[string]string{}
 	s.Checks = map[string]monitorCheckResult{}
 	if err != nil && strings.TrimSpace(out) == "" {

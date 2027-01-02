@@ -46,7 +46,7 @@ func (s *aiSession) aiLogSource(ctx context.Context) (monitorRootCache, error) {
 	if set := loadLogSettings(s.conn.ID); set.Method != "sftp" {
 		key := logSettingsKey(s.conn.ID)
 		dctx, cancel := context.WithTimeout(ctx, time.Duration(set.TimeBudget)*time.Second)
-		res, err := logFastDiscover(dctx, cl, s.conn, set)
+		res, err := logFastDiscover(dctx, cl, s.conn, set, 0) // the assistant gets root only through an approved command
 		cancel()
 		if err == nil {
 			res.Config, res.Until = key, time.Now().Add(time.Hour)

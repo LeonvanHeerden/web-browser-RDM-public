@@ -119,20 +119,21 @@ while IFS='	' read -r pos mode p pat; do
     u=${p#journal:}; now=$(date +%s)
     echo "@@W $i $now"
     if [ "$pos" -gt 0 ]; then
-      journalctl --no-pager -o short-iso -u "$u" --since "@$pos" --until "@$now" 2>/dev/null | head -n 200000 | grep -$mode -e "$pat" 2>/dev/null |
+      wrm_journal --no-pager -o short-iso -u "$u" --since "@$pos" --until "@$now" 2>/dev/null | head -n 200000 | grep -$mode -e "$pat" 2>/dev/null |
         awk '{n++; l[n%3]=$0} END {print n+0; for (k=n-2; k<=n; k++) if (k>0) print "> " substr(l[k%3],1,400)}'
     else echo 0; fi
     echo "@@E" ;;
   *)
-    if [ ! -f "$p" ] || [ -h "$p" ] || [ ! -r "$p" ]; then echo "@@W $i -1"; echo "@@E"; continue; fi
-    sz=$(wc -c < "$p" 2>/dev/null); sz=$((sz+0))
+    if ! wrm_file "$p" || wrm_link "$p" || { [ ! -r "$p" ] && [ -z "$wrm_sudo" ]; }; then echo "@@W $i -1"; echo "@@E"; continue; fi
+    sz=$(wrm_as "$p" wc -c -- "$p" 2>/dev/null | awk '{print $1}')
+    if [ -z "$sz" ]; then echo "@@W $i -1"; echo "@@E"; continue; fi
     echo "@@W $i $sz"
     if [ "$pos" -lt 0 ]; then echo 0; echo "@@E"; continue; fi
     if [ "$pos" -gt "$sz" ]; then pos=0; echo "@@R"; fi
     take=$((sz-pos))
     if [ "$take" -gt 8388608 ]; then pos=$((sz-8388608)); take=8388608; fi
     if [ "$take" -gt 0 ]; then
-      tail -c +$((pos+1)) -- "$p" 2>/dev/null | head -c "$take" | grep -a -$mode -e "$pat" 2>/dev/null |
+      wrm_as "$p" tail -c +$((pos+1)) -- "$p" 2>/dev/null | head -c "$take" | grep -a -$mode -e "$pat" 2>/dev/null |
         awk '{n++; l[n%3]=$0} END {print n+0; for (k=n-2; k<=n; k++) if (k>0) print "> " substr(l[k%3],1,400)}'
     else echo 0; fi
     echo "@@E" ;;
@@ -214,7 +215,7 @@ func collectMonitorLogWatches(ctx context.Context, cl *ssh.Client, c Connection,
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	out, _ := monitorSSHCommandInput(runCtx, cl, c.ID, monitorLogWatchScript, input.String())
+	out, _ := monitorSSHScript(runCtx, cl, sudoFor(nil, c.UserID, c.ID, "monitoring"), monitorLogWatchScript, input.String())
 	res := parseMonitorLogWatch(out, len(watches))
 	now := time.Now().UTC()
 	for i, w := range watches {
@@ -258,7 +259,7 @@ func collectMonitorLogWatches(ctx context.Context, cl *ssh.Client, c Connection,
 // monitorSSHExtras runs the checks and log alerts over the poll's SSH client.
 func monitorSSHExtras(ctx context.Context, cl *ssh.Client, c Connection, cfg monitorConfig, s *monitorSample) {
 	if len(cfg.Services) > 0 {
-		collectMonitorServices(ctx, cl, c.ID, cfg, s)
+		collectMonitorServices(ctx, cl, cfg, s)
 	}
 	if len(cfg.LogWatches) > 0 {
 		collectMonitorLogWatches(ctx, cl, c, cfg.LogWatches, s)

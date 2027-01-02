@@ -260,7 +260,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	// The output is only scanned for errors that say a command needs root, so the
 	// user gets one hint. Consoles and serial ports never take part.
 	var sudoOS string
-	if console == "" && !serial && userMaySudo(actorID) {
+	if console == "" && !serial && actorID == c.UserID && userMaySudo(actorID) {
 		if cfg, err := loadSudoConfig(c.ID); err == nil && cfg.Enabled && sudoFacilityAllowed(cfg, "scripts") {
 			// With Auto the OS family is read from the server (no sudo, no user
 			// input); the stored setting stays Auto.

@@ -196,9 +196,9 @@ func logFindScript(paths []string, s logSettings) string {
 	depth := strconv.Itoa(s.MaxDepth)
 	return "LC_ALL=C; export LC_ALL\n" +
 		"if find / -maxdepth 0 -printf '' >/dev/null 2>&1; then\n" +
-		"  find -P " + strings.Join(args, " ") + " -maxdepth " + depth + " " + expr + `-printf '%s\t%T@\t%p\n' \) 2>/dev/null | head -n ` + limit + "\n" +
+		"  wrm_find -P " + strings.Join(args, " ") + " -maxdepth " + depth + " " + expr + `-printf '%s\t%T@\t%p\n' \) 2>/dev/null | head -n ` + limit + "\n" +
 		"else\n" +
-		"  find " + strings.Join(args, " ") + " -maxdepth " + depth + " " + expr + `-exec stat -c '%s %Y %n' {} + \) 2>/dev/null | head -n ` + limit + "\n" +
+		"  wrm_find " + strings.Join(args, " ") + " -maxdepth " + depth + " " + expr + `-exec stat -c '%s %Y %n' {} + \) 2>/dev/null | head -n ` + limit + "\n" +
 		"fi\n"
 }
 
@@ -215,9 +215,9 @@ func logListScript(dirs []string, s logSettings) string {
 	limit := strconv.Itoa(s.MaxFiles*4 + 100)
 	return "LC_ALL=C; export LC_ALL\n" +
 		"if find / -maxdepth 0 -printf '' >/dev/null 2>&1; then\n" +
-		"  find -P " + strings.Join(args, " ") + " -mindepth 1 -maxdepth 1 -type f" + size + ` -printf '%s\t%T@\t%p\n' 2>/dev/null | head -n ` + limit + "\n" +
+		"  wrm_find -P " + strings.Join(args, " ") + " -mindepth 1 -maxdepth 1 -type f" + size + ` -printf '%s\t%T@\t%p\n' 2>/dev/null | head -n ` + limit + "\n" +
 		"else\n" +
-		"  find " + strings.Join(args, " ") + " -mindepth 1 -maxdepth 1 -type f" + size + ` -exec stat -c '%s %Y %n' {} + 2>/dev/null | head -n ` + limit + "\n" +
+		"  wrm_find " + strings.Join(args, " ") + " -mindepth 1 -maxdepth 1 -type f" + size + ` -exec stat -c '%s %Y %n' {} + 2>/dev/null | head -n ` + limit + "\n" +
 		"fi\n"
 }
 
@@ -232,9 +232,10 @@ type logFoundFile struct {
 
 // logFastDiscover runs the SSH discovery. It returns an error when commands
 // cannot run on this server so the caller can fall back to SFTP.
-func logFastDiscover(ctx context.Context, cl *ssh.Client, c Connection, s logSettings) (monitorRootCache, error) {
+// sudoActor is the person the search runs for; 0 searches as the login user only.
+func logFastDiscover(ctx context.Context, cl *ssh.Client, c Connection, s logSettings, sudoActor int) (monitorRootCache, error) {
 	out := monitorRootCache{Owner: c.UserID, At: time.Now(), Method: "ssh"}
-	metaOut, err := monitorSSHCommand(ctx, cl, c.ID, logMetaScript)
+	metaOut, err := monitorSSHCommand(ctx, cl, logMetaScript)
 	if err != nil && !strings.Contains(metaOut, "##END") {
 		return out, fmt.Errorf("remote commands unavailable: %v", err)
 	}
@@ -329,7 +330,7 @@ func logFastDiscover(ctx context.Context, cl *ssh.Client, c Connection, s logSet
 	}
 	found := []logFoundFile{}
 	if len(scan) > 0 {
-		raw, err := monitorSSHCommand(ctx, cl, c.ID, logFindScript(scan, s))
+		raw, err := monitorSSHScript(ctx, cl, sudoFor(nil, sudoActor, c.ID, "monitoring"), logFindScript(scan, s), "")
 		if err != nil && strings.TrimSpace(raw) == "" {
 			if ctx.Err() != nil {
 				out.Warnings = append(out.Warnings, "Log discovery time budget reached; raise it in Log settings or narrow the scan paths")
@@ -389,7 +390,7 @@ func logFastDiscover(ctx context.Context, cl *ssh.Client, c Connection, s logSet
 		one := s
 		one.MaxDepth = 1
 		one.Exclude = nil
-		raw, _ := monitorSSHCommand(ctx, cl, c.ID, logListScript(dirs, one))
+		raw, _ := monitorSSHScript(ctx, cl, sudoFor(nil, sudoActor, c.ID, "monitoring"), logListScript(dirs, one), "")
 		known := map[string]bool{}
 		for _, f := range found {
 			known[f.path] = true
@@ -591,7 +592,7 @@ func logDiscover(ctx context.Context, c Connection) (monitorRootCache, error) {
 			return res, fmt.Errorf("SSH log access failed: %v", err)
 		}
 		stop := context.AfterFunc(ctx, func() { cl.Close() })
-		res, fastErr = logFastDiscover(ctx, cl, c, s)
+		res, fastErr = logFastDiscover(ctx, cl, c, s, c.UserID) // both callers refuse shares
 		stop()
 		cl.Close()
 		if fastErr == nil {

@@ -105,12 +105,17 @@ func logGrepHandler(w http.ResponseWriter, r *http.Request, c Connection, acc *c
 		flags = append(flags, "-C", strconv.Itoa(in.Context))
 	}
 	flags = append(flags, "-m", strconv.Itoa(in.Max))
+	uid, _ := acc.actor()
 	var sb strings.Builder
 	sb.WriteString("LC_ALL=C; export LC_ALL\nIFS= read -r WRM_Q || exit 0\n")
 	if len(files) > 0 {
 		// The paths follow the pattern on standard input, one per line; links
-		// that appeared since discovery are dropped.
-		sb.WriteString("while IFS= read -r f; do [ -f \"$f\" ] && [ ! -h \"$f\" ] && printf '%s\\0' \"$f\"; done | xargs -0 grep " + strings.Join(flags, " ") + " -e \"$WRM_Q\" -- 2>/dev/null | head -n 20000\n")
+		// that appeared since discovery are dropped. A file the login user
+		// cannot read is searched on its own, as root where sudo allows it.
+		grep := "grep " + strings.Join(flags, " ") + " -e \"$WRM_Q\""
+		sb.WriteString("{ while IFS= read -r f; do wrm_file \"$f\" && ! wrm_link \"$f\" || continue; " +
+			"if [ -r \"$f\" ] || [ -z \"$wrm_sudo\" ]; then printf '%s\\0' \"$f\"; else wrm_root " + grep + " -- \"$f\" >&3; fi; " +
+			"done | xargs -0 " + grep + " -- 2>/dev/null; } 3>&1 | head -n 20000\n")
 	}
 	for _, u := range units {
 		since := "-n 50000"
@@ -126,7 +131,7 @@ func logGrepHandler(w http.ResponseWriter, r *http.Request, c Connection, acc *c
 				jflags = append(jflags, f)
 			}
 		}
-		sb.WriteString("journalctl --no-pager --output=short-iso --unit=" + shellQuote(u) + " " + since + " 2>/dev/null | grep " + strings.Join(jflags, " ") + " -e \"$WRM_Q\" 2>/dev/null | head -n " + strconv.Itoa(in.Max*(1+2*in.Context)) + " | sed 's|^|journal:" + u + ":|'\n")
+		sb.WriteString("wrm_journal --no-pager --output=short-iso --unit=" + shellQuote(u) + " " + since + " 2>/dev/null | grep " + strings.Join(jflags, " ") + " -e \"$WRM_Q\" 2>/dev/null | head -n " + strconv.Itoa(in.Max*(1+2*in.Context)) + " | sed 's|^|journal:" + u + ":|'\n")
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
@@ -141,7 +146,7 @@ func logGrepHandler(w http.ResponseWriter, r *http.Request, c Connection, acc *c
 	if len(files) > 0 {
 		input += strings.Join(files, "\n") + "\n"
 	}
-	raw, err := monitorSSHCommandInput(ctx, cl, c.ID, sb.String(), input)
+	raw, err := monitorSSHScript(ctx, cl, sudoFor(r, uid, c.ID, "monitoring"), sb.String(), input)
 	if err != nil && strings.TrimSpace(raw) == "" && ctx.Err() == nil {
 		// grep exits 1 when nothing matched; that is not an error.
 		raw = ""
@@ -297,7 +302,7 @@ func logLinesHandler(w http.ResponseWriter, r *http.Request, c Connection, acc *
 	journal := len(units) == 1
 	if journal {
 		u := units[0]
-		cmd = "journalctl --no-pager --output=short-iso --show-cursor --unit=" + shellQuote(u) + " "
+		cmd = "wrm_journal --no-pager --output=short-iso --show-cursor --unit=" + shellQuote(u) + " "
 		switch mode {
 		case "since":
 			cur := q.Get("cursor")
@@ -313,20 +318,20 @@ func logLinesHandler(w http.ResponseWriter, r *http.Request, c Connection, acc *
 	} else {
 		// The path comes on standard input, so it is never part of the command.
 		f := "IFS= read -r f || exit 0\n" +
-			"find -P \"$f\" -maxdepth 0 -type f 2>/dev/null | grep -q . || { echo WRM-NOFILE; exit 0; }\n" +
-			"size=$(wc -c < \"$f\" 2>/dev/null | tr -d ' ')\n"
+			"wrm_file \"$f\" && ! wrm_link \"$f\" || { echo WRM-NOFILE; exit 0; }\n" +
+			"size=$(wrm_as \"$f\" wc -c -- \"$f\" 2>/dev/null | awk '{print $1}')\n"
 		switch mode {
 		case "tail":
-			cmd = f + "total=$(head -c \"$size\" \"$f\" 2>/dev/null | wc -l | tr -d ' ')\n" +
+			cmd = f + "total=$(wrm_as \"$f\" head -c \"$size\" \"$f\" 2>/dev/null | wc -l | tr -d ' ')\n" +
 				"printf 'WRM-HEAD %s %s\\n' \"$size\" \"$total\"\n" +
-				"head -c \"$size\" \"$f\" 2>/dev/null | tail -n " + strconv.Itoa(n) + " | tail -c " + strconv.Itoa(capBytes) + "\n"
+				"wrm_as \"$f\" head -c \"$size\" \"$f\" 2>/dev/null | tail -n " + strconv.Itoa(n) + " | tail -c " + strconv.Itoa(capBytes) + "\n"
 		case "around":
 			line := num("line", 1, 1, 1<<30)
 			first := max(1, line-num("before", 200, 0, 5000))
 			last := line + num("after", 300, 0, 5000)
-			cmd = f + "total=$(head -c \"$size\" \"$f\" 2>/dev/null | wc -l | tr -d ' ')\n" +
+			cmd = f + "total=$(wrm_as \"$f\" head -c \"$size\" \"$f\" 2>/dev/null | wc -l | tr -d ' ')\n" +
 				"printf 'WRM-HEAD %s %s\\n' \"$size\" \"$total\"\n" +
-				"sed -n '" + strconv.Itoa(first) + "," + strconv.Itoa(last) + "p;" + strconv.Itoa(last+1) + "q' \"$f\" 2>/dev/null | head -c " + strconv.Itoa(capBytes) + "\n"
+				"wrm_as \"$f\" sed -n '" + strconv.Itoa(first) + "," + strconv.Itoa(last) + "p;" + strconv.Itoa(last+1) + "q' \"$f\" 2>/dev/null | head -c " + strconv.Itoa(capBytes) + "\n"
 		case "since":
 			b, err := strconv.ParseInt(q.Get("bytes"), 10, 64)
 			if err != nil || b < 0 {
@@ -336,7 +341,7 @@ func logLinesHandler(w http.ResponseWriter, r *http.Request, c Connection, acc *
 			bs := strconv.FormatInt(b, 10)
 			cmd = f + "printf 'WRM-HEAD %s 0\\n' \"$size\"\n" +
 				"[ \"$size\" -ge " + bs + " ] 2>/dev/null || { echo WRM-RESET; exit 0; }\n" +
-				"tail -c +" + strconv.FormatInt(b+1, 10) + " \"$f\" 2>/dev/null | head -c " + strconv.Itoa(capBytes) + "\n"
+				"wrm_as \"$f\" tail -c +" + strconv.FormatInt(b+1, 10) + " \"$f\" 2>/dev/null | head -c " + strconv.Itoa(capBytes) + "\n"
 		}
 		cmd = "LC_ALL=C; export LC_ALL\n" + cmd
 	}
@@ -352,7 +357,8 @@ func logLinesHandler(w http.ResponseWriter, r *http.Request, c Connection, acc *
 	if !journal {
 		input = files[0] + "\n"
 	}
-	raw, err := monitorSSHCommandInput(ctx, cl, c.ID, cmd, input)
+	uid, _ := acc.actor()
+	raw, err := monitorSSHScript(ctx, cl, sudoFor(r, uid, c.ID, "monitoring"), cmd, input)
 	if err != nil && raw == "" {
 		jsonError(w, "Reading the log failed: "+err.Error(), 502)
 		return

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"io"
@@ -21,7 +22,7 @@ import (
 // ─── validators and pure helpers ───────────────────────────
 
 func TestSudoValidators(t *testing.T) {
-	for _, m := range []string{"", "current", "specific", "none"} {
+	for _, m := range []string{"", "current", "specific", "none", "prompt"} {
 		if !validSudoMode(m) {
 			t.Errorf("validSudoMode(%q) = false, want true", m)
 		}
@@ -64,104 +65,162 @@ func TestSudoValidators(t *testing.T) {
 	}
 }
 
-func TestSudoWrapAndStdin(t *testing.T) {
-	// no password → the script is passed through untouched
-	script, stdin := sudoWrapScript("echo hi", "")
-	if script != "echo hi" || stdin != "" {
-		t.Errorf("sudoWrapScript with empty pw should pass through, got %q / %q", script, stdin)
+// fakeSudo is a sudo stand-in. Like sudo without a terminal it remembers a
+// sign-in per parent process. The file "mode" beside it chooses the behaviour:
+// password, nopasswd, partial (a password for -v, none for commands) or
+// nomemory (timestamp_timeout=0). "protected.log" beside it stands for a file
+// that only root may read.
+const fakeSudo = `#!/bin/sh
+d='@DIR@'
+mode=$(cat "$d/mode")
+ticket="$d/ticket.$PPID"
+k= s= v=
+while :; do case "$1" in -k) k=1; shift;; -S) s=1; shift;; -n) shift;; -v) v=1; shift;; -p) shift 2;; --) shift; break;; *) break;; esac; done
+if [ -n "$k" ]; then rm -f "$ticket"; exit 0; fi
+ok=
+[ -f "$ticket" ] && ok=1
+[ "$mode" = nopasswd ] && ok=1
+[ "$mode" = partial ] && [ -z "$v" ] && ok=1
+if [ -z "$ok" ]; then
+  [ -n "$s" ] || { echo "sudo: a password is required" >&2; exit 1; }
+  IFS= read -r pw; echo read >> "$d/log"
+  [ "$pw" = '@PW@' ] || { echo "Sorry, try again." >&2; exit 1; }
+  [ "$mode" = nomemory ] || : > "$ticket"
+fi
+[ -n "$v" ] && exit 0
+echo "run $*" >> "$d/log"
+chmod u+r "$d/protected.log" 2>/dev/null
+FAKE_ROOT=1 "$@"
+rc=$?
+chmod u-r "$d/protected.log" 2>/dev/null
+exit $rc
+`
+
+const fakeSudoPW = "s3cret-pw"
+
+// installFakeSudo puts the fake sudo first on PATH and returns its folder.
+func installFakeSudo(t *testing.T, mode string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the scripts are POSIX shell")
 	}
-	// a password wraps the script; the password is the first stdin line and
-	// never part of the script text
-	script, stdin = sudoWrapScript("echo hi", "s3cret-pw")
-	if !strings.HasPrefix(script, "sh -c ") {
-		t.Errorf("wrapped script should run through sh -c: %q", script)
+	dir := t.TempDir()
+	script := strings.NewReplacer("@DIR@", dir, "@PW@", fakeSudoPW).Replace(fakeSudo)
+	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(script, "s3cret-pw") {
-		t.Errorf("the password leaked into the script text: %q", script)
-	}
-	if stdin != "s3cret-pw\n" {
-		t.Errorf("stdin = %q, want the password on its own line", stdin)
-	}
-	if got := sudoStdin("pw", "input"); got != "pw\ninput" {
-		t.Errorf("sudoStdin = %q, want pw\\ninput", got)
-	}
-	if got := sudoStdin("", "input"); got != "input" {
-		t.Errorf("sudoStdin with empty pw should pass through, got %q", got)
+	setFakeSudo(t, dir, mode)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return dir
+}
+
+func setFakeSudo(t *testing.T, dir, mode string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "mode"), []byte(mode), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// fakeSudo is a sudo stand-in for the wrapper test. Mode "nopasswd" behaves like
-// NOPASSWD sudo (no password asked, sudo -n -v succeeds); mode "password" asks
-// for the password on standard input (sudo -S) and checks it against FAKE_SUDO_PW.
-const fakeSudo = `#!/bin/sh
-if [ "$1" = "-n" ] && [ "$2" = "-v" ]; then
-  [ "$FAKE_SUDO_MODE" = "nopasswd" ] && exit 0
-  echo "sudo: a password is required" >&2; exit 1
-fi
-if [ "$1" = "-n" ]; then
-  shift
-  [ "$FAKE_SUDO_MODE" = "nopasswd" ] || { echo "sudo: a password is required" >&2; exit 1; }
-  exec "$@"
-fi
-if [ "$1" = "-S" ]; then
-  shift 3
-  IFS= read -r pw
-  [ "$pw" = "$FAKE_SUDO_PW" ] || { echo "sorry, try again" >&2; exit 1; }
-  exec "$@"
-fi
-exit 1
-`
+func fakeSudoLog(dir string) string {
+	b, _ := os.ReadFile(filepath.Join(dir, "log"))
+	return string(b)
+}
 
-// TestSudoWrapRuns runs the real wrapper under sh against the fake sudo, in
-// both sudo modes. The password must never reach the script's standard input
-// or output, even when the script tries to read or print it.
-func TestSudoWrapRuns(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the wrapper is POSIX shell")
+// runScript runs a wrapped script the way the server does, with each shell the
+// machine has: sh can be dash or bash, and they differ in when they replace
+// themselves with the last command.
+func runScript(t *testing.T, script, input string, check func(t *testing.T, out, errOut string, err error)) {
+	t.Helper()
+	for _, shell := range []string{"sh", "dash", "bash"} {
+		if _, err := exec.LookPath(shell); err != nil {
+			continue
+		}
+		cmd := exec.Command(shell, "-c", script)
+		cmd.Stdin = strings.NewReader(input)
+		var out, errb strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		err := cmd.Run()
+		if strings.Contains(out.String(), fakeSudoPW) || strings.Contains(errb.String(), fakeSudoPW) {
+			t.Errorf("%s: the password appeared in the output: %q / %q", shell, out.String(), errb.String())
+		}
+		check(t, out.String(), errb.String(), err)
 	}
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("no sh on this machine")
-	}
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(fakeSudo), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	const secret = "s3cret-pw"
-	cases := []struct {
-		name, mode, script, input string
-		want                      string // expected output when the script runs
-	}{
-		{"nopasswd runs the script", "nopasswd", "cat", "INPUT", "INPUT"},
-		{"password reaches sudo only", "password", "cat", "INPUT", "INPUT"},
-		{"nopasswd: script never reads the password", "nopasswd", "read x; echo \"got:$x\"", "INPUT\n", "got:INPUT\n"},
-		{"password: script never reads the password", "password", "read x; echo \"got:$x\"", "INPUT\n", "got:INPUT\n"},
-		{"a prompt printed by the script gets no password", "nopasswd",
-			"echo '[sudo] password for leon:'; read x; echo \"got:$x\"", "INPUT\n", "[sudo] password for leon:\ngot:INPUT\n"},
-		{"the script cannot print the shell variable", "password", "echo \"v=$sudo_pw\"; cat", "INPUT", "v=\nINPUT"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			wrapped, pwLine := sudoWrapScript(c.script, secret)
-			cmd := exec.Command("sh", "-c", wrapped)
-			cmd.Stdin = strings.NewReader(sudoStdin(secret, c.input))
-			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
-				"FAKE_SUDO_MODE="+c.mode, "FAKE_SUDO_PW="+secret)
-			var out, errb strings.Builder
-			cmd.Stdout, cmd.Stderr = &out, &errb
-			if err := cmd.Run(); err != nil {
-				t.Fatalf("run: %v (stderr %q)", err, errb.String())
+}
+
+// WRM's own scripts run as root, and never receive the password.
+func TestSudoRootScript(t *testing.T) {
+	g := &sudoGrant{pw: fakeSudoPW}
+	for _, mode := range []string{"password", "nopasswd", "partial"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := installFakeSudo(t, mode)
+			script, line := g.rootScript(`echo "root=$FAKE_ROOT pw=$sudo_pw"; read x; echo "got:$x"; cat`)
+			if strings.Contains(script, fakeSudoPW) || line != fakeSudoPW+"\n" {
+				t.Fatalf("the password belongs on the input line only: %q %q", script, line)
 			}
-			if out.String() != c.want {
-				t.Errorf("output = %q, want %q", out.String(), c.want)
-			}
-			if strings.Contains(out.String(), secret) || strings.Contains(errb.String(), secret) {
-				t.Errorf("the password appeared in the output: %q / %q", out.String(), errb.String())
-			}
-			if pwLine != secret+"\n" {
-				t.Errorf("unexpected password line %q", pwLine)
+			runScript(t, script, line+"FIRST\nREST", func(t *testing.T, out, errOut string, err error) {
+				if err != nil || out != "root=1 pw=\ngot:FIRST\nREST" {
+					t.Errorf("out=%q err=%v stderr=%q", out, err, errOut)
+				}
+			})
+			if left, _ := filepath.Glob(filepath.Join(dir, "ticket.*")); len(left) != 0 {
+				t.Errorf("the sign-in should be removed afterwards: %v", left)
 			}
 		})
 	}
+	for name, c := range map[string]struct{ mode, pw string }{
+		"wrong password": {"password", "not-it"},
+		"no memory":      {"nomemory", fakeSudoPW},
+	} {
+		t.Run(name, func(t *testing.T) {
+			installFakeSudo(t, c.mode)
+			script, line := (&sudoGrant{pw: c.pw}).rootScript("echo RAN; cat")
+			runScript(t, script, line+"INPUT", func(t *testing.T, out, errOut string, err error) {
+				if err == nil || out != "" {
+					t.Errorf("nothing may run: out=%q err=%v stderr=%q", out, err, errOut)
+				}
+			})
+		})
+	}
+	// passwordless: the script is left as it is
+	if script, line := (&sudoGrant{}).rootScript("echo hi"); script != "echo hi" || line != "" {
+		t.Errorf("passwordless: %q %q", script, line)
+	}
+}
+
+// A command the assistant wrote runs as the login user: only what it puts
+// behind sudo runs as root, and nothing in it can read the password.
+func TestSudoSignedInScript(t *testing.T) {
+	g := &sudoGrant{pw: fakeSudoPW}
+	root := `sh -c 'echo "root=$FAKE_ROOT"'`
+	cases := []struct{ name, command, want string }{
+		{"only the sudo part is root", `echo "root=$FAKE_ROOT"; sudo ` + root + `; echo "root=$FAKE_ROOT"`, "root=\nroot=1\nroot=\n"},
+		{"sudo last", `sudo ` + root, "root=1\n"},
+		{"command substitution", `x=$(sudo ` + root + `); echo "$x"`, "root=1\n"},
+		{"pipeline", `echo hi | sudo cat`, "hi\n"},
+		{"subshell", `(cd / && sudo ` + root + `)`, "root=1\n"},
+		{"twice", `sudo echo a && sudo -n echo b`, "a\nb\n"},
+		{"ends with a comment", `sudo echo c # done`, "c\n"},
+		{"the input is empty", `read x; echo "got:$x pw=$sudo_pw"; cat`, "got: pw=\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			installFakeSudo(t, "password")
+			script, line := g.signedInScript(c.command)
+			runScript(t, script, line, func(t *testing.T, out, errOut string, err error) {
+				if err != nil || out != c.want {
+					t.Errorf("out=%q want %q err=%v stderr=%q", out, c.want, err, errOut)
+				}
+			})
+		})
+	}
+	installFakeSudo(t, "password")
+	script, line := g.signedInScript(`sh -c 'exit 3'`)
+	runScript(t, script, line, func(t *testing.T, out, errOut string, err error) {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 3 {
+			t.Errorf("the exit status should survive: %v", err)
+		}
+	})
 }
 
 func TestAiUsesSudo(t *testing.T) {
@@ -425,92 +484,276 @@ func TestSudoUserMaySudo(t *testing.T) {
 	}
 }
 
-// ─── resolution ────────────────────────────────────────────
+// ─── who gets the password ─────────────────────────────────
 
-func TestSudoForRequest(t *testing.T) {
-	srv := httptest.NewServer(newRouter())
-	defer srv.Close()
-	u := newTestUser(t, srv, "sudo-forreq", false)
-	if _, err := db.Exec(`UPDATE users SET sudo_access=1 WHERE id=?`, u.userID); err != nil {
+// sudoEnv is an owner with sudo access and a connection to a host that runs
+// commands, with the fake sudo in front of them.
+type sudoEnv struct {
+	srv   *httptest.Server
+	owner *testClient
+	host  *fakeHost
+	conn  int
+	dir   string // of the fake sudo
+}
+
+func newSudoEnv(t *testing.T, name, mode, facilities string) *sudoEnv {
+	t.Helper()
+	e := &sudoEnv{srv: newTestServer(t), dir: installFakeSudo(t, "password")}
+	e.host = startFakeHost(t, testSSHUser, testSSHPass)
+	e.owner = newTestUser(t, e.srv, name, false)
+	if _, err := db.Exec(`UPDATE users SET sudo_access=1 WHERE id=?`, e.owner.userID); err != nil {
 		t.Fatal(err)
 	}
-	connID := u.addConnection("sudo-forreq-host", "example.com") // login password is testSSHPass
+	e.conn = e.owner.addConnection(name+"-host", e.host.addr)
+	e.save(t, mode, facilities, fakeSudoPW)
+	return e
+}
 
-	// no settings → nothing
-	if cfg, pw := sudoForRequest(u.userID, connID, "ai"); cfg != nil || pw != "" {
-		t.Error("a connection without sudo settings should give nothing")
+func (e *sudoEnv) save(t *testing.T, mode, facilities, pw string) {
+	t.Helper()
+	s := &connectionSudo{ConnID: e.conn, Enabled: true, Mode: mode, Facilities: facilities}
+	if mode == "specific" {
+		s.PasswordEnc = encryptValue(pw)
 	}
-	// the facility is not allowed → nothing
-	if err := saveSudoConfig(db, &connectionSudo{ConnID: connID, Enabled: true, Mode: "current", Facilities: "scripts"}); err != nil {
+	if err := storeSudoConfig(s); err != nil {
 		t.Fatal(err)
 	}
-	if cfg, _ := sudoForRequest(u.userID, connID, "ai"); cfg != nil {
+}
+
+func TestSudoFor(t *testing.T) {
+	e := newSudoEnv(t, "sudo-for", "specific", "scripts")
+	grant := func(facility string) *sudoGrant { return sudoFor(nil, e.owner.userID, e.conn, facility) }
+
+	if g := grant("scripts"); g == nil || g.pw != fakeSudoPW {
+		t.Fatalf("specific mode should give the stored password: %+v", g)
+	}
+	if grant("ai") != nil {
 		t.Error("a facility that is not allowed should give nothing")
 	}
-	// allowed, current mode → the connection's login password
-	if cfg, pw := sudoForRequest(u.userID, connID, "scripts"); cfg == nil || pw != testSSHPass {
-		t.Errorf("current mode should resolve to the login password, got cfg=%v pw=%q", cfg, pw)
+	if g := grant(sudoFiles); g == nil {
+		t.Error("the file manager needs no facility")
 	}
-	// specific mode → the stored password
-	if err := saveSudoConfig(db, &connectionSudo{ConnID: connID, Enabled: true, Mode: "specific", PasswordEnc: encryptValue("spw"), Facilities: "scripts"}); err != nil {
-		t.Fatal(err)
+	e.save(t, "current", "scripts", "")
+	if g := grant("scripts"); g == nil || g.pw != testSSHPass {
+		t.Errorf("current mode should give the login password: %+v", g)
 	}
-	if _, pw := sudoForRequest(u.userID, connID, "scripts"); pw != "spw" {
-		t.Errorf("specific mode should resolve to the stored password, got %q", pw)
+	e.save(t, "none", "scripts", "")
+	if g := grant("scripts"); g == nil || g.pw != "" {
+		t.Errorf("none mode should give a grant without a password: %+v", g)
 	}
-	// none mode → the settings but no password
-	if err := saveSudoConfig(db, &connectionSudo{ConnID: connID, Enabled: true, Mode: "none", Facilities: "scripts"}); err != nil {
-		t.Fatal(err)
+	e.save(t, "prompt", "", "")
+	if grant(sudoFiles) != nil {
+		t.Error("prompt mode stores nothing to use")
 	}
-	cfg2, pw2 := sudoForRequest(u.userID, connID, "scripts")
-	if cfg2 == nil || pw2 != "" {
-		t.Errorf("none mode should give the settings with an empty password, got cfg=%v pw=%q", cfg2, pw2)
+
+	// a share member with sudo access never gets the owner's password
+	e.save(t, "specific", "scripts", fakeSudoPW)
+	member := newTestUser(t, e.srv, "sudo-for-member", false)
+	db.Exec(`UPDATE users SET sudo_access=1 WHERE id=?`, member.userID)
+	share := mustShare(t, e.owner.userID, "members", RoleOperator, "")
+	db.Exec(`INSERT INTO share_members (share_id, user_id, role) VALUES (?,?,?)`, share.ID, member.userID, RoleOperator)
+	if sudoFor(nil, member.userID, e.conn, "scripts") != nil || sudoFor(nil, member.userID, e.conn, sudoFiles) != nil {
+		t.Error("a share must never use the owner's password")
 	}
-	// disabled → nothing
-	if err := saveSudoConfig(db, &connectionSudo{ConnID: connID, Enabled: false, Mode: "current", Facilities: "scripts"}); err != nil {
-		t.Fatal(err)
+	admin := newTestUser(t, e.srv, "sudo-for-admin", true)
+	if sudoFor(nil, admin.userID, e.conn, "scripts") != nil {
+		t.Error("an administrator does not use another owner's password")
 	}
-	if cfg, _ := sudoForRequest(u.userID, connID, "scripts"); cfg != nil {
-		t.Error("a disabled setting should give nothing")
+
+	// the administrators' switch
+	setSetting("sudo_enabled", "0")
+	defer setSetting("sudo_enabled", "1")
+	if grant("scripts") != nil || userMaySudo(e.owner.userID) {
+		t.Error("switched off, nobody may use sudo")
 	}
-	// a user without sudo access gets nothing even when settings exist
-	plain := newTestUser(t, srv, "sudo-forreq-plain", false)
-	plainConn := plain.addConnection("sudo-forreq-plain-host", "example.com")
-	if err := saveSudoConfig(db, &connectionSudo{ConnID: plainConn, Enabled: true, Mode: "current", Facilities: "scripts"}); err != nil {
-		t.Fatal(err)
+	if code := e.owner.jsonDo("GET", "/api/connections/"+strconv.Itoa(e.conn)+"/sudo", nil, nil); code != 403 {
+		t.Errorf("switched off: GET %d, want 403", code)
 	}
-	if cfg, _ := sudoForRequest(plain.userID, plainConn, "scripts"); cfg != nil {
+	setSetting("sudo_enabled", "1")
+
+	// without the permission
+	db.Exec(`UPDATE users SET sudo_access=0 WHERE id=?`, e.owner.userID)
+	if grant("scripts") != nil {
 		t.Error("a user without sudo access should get nothing")
 	}
 }
 
-func TestSudoForBackground(t *testing.T) {
-	srv := httptest.NewServer(newRouter())
-	defer srv.Close()
-	owner := newTestUser(t, srv, "sudo-bg-owner", false)
-	if _, err := db.Exec(`UPDATE users SET sudo_access=1 WHERE id=?`, owner.userID); err != nil {
+// A changed destination removes the stored password, however it changed.
+func TestSudoDroppedWhenDestinationChanges(t *testing.T) {
+	changes := map[string]func(e *sudoEnv){
+		"host":  func(e *sudoEnv) { db.Exec(`UPDATE connections SET host='other.example.com' WHERE id=?`, e.conn) },
+		"port":  func(e *sudoEnv) { db.Exec(`UPDATE connections SET host='127.0.0.1:1' WHERE id=?`, e.conn) },
+		"login": func(e *sudoEnv) { db.Exec(`UPDATE connections SET username='someone-else' WHERE id=?`, e.conn) },
+		"route": func(e *sudoEnv) {
+			jump := e.owner.addConnection("sudo-drop-jump", "jump.example.com")
+			db.Exec(`UPDATE connections SET jump_conn_id=? WHERE id=?`, jump, e.conn)
+		},
+	}
+	n := 0
+	for name, change := range changes {
+		n++
+		t.Run(name, func(t *testing.T) {
+			e := newSudoEnv(t, "sudo-drop-"+strconv.Itoa(n), "specific", "scripts")
+			change(e)
+			if sudoFor(nil, e.owner.userID, e.conn, "scripts") != nil {
+				t.Error("the password must not follow the connection")
+			}
+			if _, err := loadSudoConfig(e.conn); !errors.Is(err, sql.ErrNoRows) {
+				t.Errorf("the stored password should be removed: %v", err)
+			}
+		})
+	}
+	// the jump host itself moves
+	e := newSudoEnv(t, "sudo-drop-via", "specific", "scripts")
+	jump := e.owner.addConnection("sudo-via-jump", "jump.example.com")
+	db.Exec(`UPDATE connections SET jump_conn_id=? WHERE id=?`, jump, e.conn)
+	e.save(t, "specific", "scripts", fakeSudoPW)
+	if sudoFor(nil, e.owner.userID, e.conn, "scripts") == nil {
+		t.Fatal("saved with the jump host, the password is usable")
+	}
+	db.Exec(`UPDATE connections SET host='elsewhere.example.com' WHERE id=?`, jump)
+	sudoRecheck(nil, e.owner.userID, e.owner.userID)
+	if _, err := loadSudoConfig(e.conn); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("a moved jump host should remove the password: %v", err)
+	}
+}
+
+// sudo checks the password on its own, and a refused one is not tried again.
+func TestSudoWrongPasswordBlocks(t *testing.T) {
+	e := newSudoEnv(t, "sudo-block", "specific", "scripts")
+	e.save(t, "specific", "scripts", "wrong-one")
+	c, err := loadConnectionRaw(e.conn)
+	if err != nil {
 		t.Fatal(err)
 	}
-	connID := owner.addConnection("sudo-bg-host", "example.com")
-	if err := saveSudoConfig(db, &connectionSudo{ConnID: connID, Enabled: true, Mode: "current", Facilities: "monitoring"}); err != nil {
+	cl, err := dialSSH(c, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	// the owner has sudo access → the poller can use it
-	if cfg, pw := sudoForBackground(connID, "monitoring"); cfg == nil || pw != testSSHPass {
-		t.Errorf("background flow for an owner with sudo access should resolve, got cfg=%v pw=%q", cfg, pw)
+	defer cl.Close()
+	first, second := sudoFor(nil, e.owner.userID, e.conn, "scripts"), sudoFor(nil, e.owner.userID, e.conn, "scripts")
+	if first.check(cl) || second.check(cl) {
+		t.Error("a wrong password must not pass")
 	}
-	// the facility is not allowed → nothing
-	if cfg, _ := sudoForBackground(connID, "ai"); cfg != nil {
-		t.Error("a facility that is not allowed should give nothing")
+	if got := strings.Count(fakeSudoLog(e.dir), "read"); got != 1 {
+		t.Errorf("sudo was asked %d times, want 1", got)
 	}
-	// an owner without sudo access → nothing
-	other := newTestUser(t, srv, "sudo-bg-other", false)
-	otherConn := other.addConnection("sudo-bg-other-host", "example.com")
-	if err := saveSudoConfig(db, &connectionSudo{ConnID: otherConn, Enabled: true, Mode: "current", Facilities: "monitoring"}); err != nil {
+	if sudoFor(nil, e.owner.userID, e.conn, "scripts") != nil {
+		t.Error("the settings should be blocked")
+	}
+	var view struct {
+		Blocked bool `json:"blocked"`
+	}
+	if code := e.owner.jsonDo("GET", "/api/connections/"+strconv.Itoa(e.conn)+"/sudo", nil, &view); code != 200 || !view.Blocked {
+		t.Errorf("the owner should see the block: %d %+v", code, view)
+	}
+	e.save(t, "specific", "scripts", fakeSudoPW) // saving again allows the next try
+	if !sudoFor(nil, e.owner.userID, e.conn, "scripts").check(cl) {
+		t.Error("the right password should pass")
+	}
+}
+
+// Reading scripts use root only for the file the login user cannot read.
+func TestSudoHelpersReadOnlyWhatNeedsRoot(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	e := newSudoEnv(t, "sudo-helpers", "specific", "monitoring")
+	open, protected := filepath.Join(e.dir, "open.log"), filepath.Join(e.dir, "protected.log")
+	for _, p := range []string{open, protected} {
+		if err := os.WriteFile(p, []byte("ERROR one\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Chmod(protected, 0o200)
+	c, err := loadConnectionRaw(e.conn)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg, _ := sudoForBackground(otherConn, "monitoring"); cfg != nil {
-		t.Error("a background flow for an owner without sudo access should give nothing")
+	cl, err := dialSSH(c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	input := "0\tF\t" + open + "\tERROR\n0\tF\t" + protected + "\tERROR\n"
+	watch := func(g *sudoGrant) []monitorLogWatchResult {
+		out, err := monitorSSHScript(context.Background(), cl, g, monitorLogWatchScript, input)
+		if err != nil || strings.Contains(out, fakeSudoPW) {
+			t.Fatalf("%v %q", err, out)
+		}
+		return parseMonitorLogWatch(out, 2)
+	}
+	got := watch(nil)
+	if got[0].Count != 1 || !got[1].Missing {
+		t.Errorf("without sudo the protected file stays unread: %+v", got)
+	}
+	got = watch(sudoFor(nil, e.owner.userID, e.conn, "monitoring"))
+	if got[0].Count != 1 || got[1].Count != 1 {
+		t.Errorf("with sudo both are read: %+v", got)
+	}
+	log := fakeSudoLog(e.dir)
+	if !strings.Contains(log, protected) || strings.Contains(log, open) {
+		t.Errorf("only the protected file may be read as root:\n%s", log)
+	}
+}
+
+// The file manager: a typed password works for everybody, as before; the stored
+// one serves the owner only.
+func TestSudoChmod(t *testing.T) {
+	e := newSudoEnv(t, "sudo-chmod", "specific", "ai")
+	file := filepath.Join(e.host.home, "demo.sh")
+	if err := os.WriteFile(file, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	url := "/api/remote/chmod?id=" + strconv.Itoa(e.conn)
+	mode := func() os.FileMode {
+		st, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.Mode().Perm()
+	}
+	if code := e.owner.jsonDo("POST", url, map[string]interface{}{"path": file, "mode": "640", "sudo": true}, nil); code != 200 || mode() != 0o640 {
+		t.Fatalf("stored password: %d %o\n%s", code, mode(), fakeSudoLog(e.dir))
+	}
+	db.Exec(`UPDATE users SET sudo_access=0 WHERE id=?`, e.owner.userID)
+	var refused map[string]interface{}
+	if code := e.owner.jsonDo("POST", url, map[string]interface{}{"path": file, "mode": "600", "sudo": true, "sudo_password": fakeSudoPW}, &refused); code != 200 || mode() != 0o600 {
+		t.Fatalf("a typed password needs no permission: %d %o %v", code, mode(), refused)
+	}
+}
+
+func TestSudoApprovalNotice(t *testing.T) {
+	e := newSudoEnv(t, "sudo-notice", "specific", "ai")
+	c, err := loadConnectionRaw(e.conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &aiSession{UserID: e.owner.userID, ConnID: e.conn, conn: c}
+	if got := s.aiSudoNotice("sudo systemctl restart demo"); !strings.Contains(got, "Runs as root") || !strings.Contains(got, "stored password") {
+		t.Errorf("notice = %q", got)
+	}
+	if got := s.aiSudoNotice("echo sudo"); got != "" {
+		t.Errorf("no sudo, no notice: %q", got)
+	}
+}
+
+// An export without secrets carries no password, so the import stores the
+// setting switched off.
+func TestSudoImportWithoutPassword(t *testing.T) {
+	srv := newTestServer(t)
+	u := newTestUser(t, srv, "sudo-import", true)
+	var res map[string]interface{}
+	code := u.jsonDo("POST", "/api/config/import", map[string]interface{}{"connections": []map[string]interface{}{{
+		"id": 1, "name": "sudo-imported", "protocol": "SSH", "host": "demo.example.com", "username": "demo", "auth_method": "PASSWORD",
+		"sudo": map[string]interface{}{"enabled": true, "mode": "specific", "facilities": "ai"},
+	}}}, &res)
+	if code != 200 {
+		t.Fatalf("import: %d %v", code, res)
+	}
+	var enabled int
+	if err := db.QueryRow(`SELECT s.enabled FROM connection_sudo s JOIN connections c ON c.id=s.conn_id WHERE c.name='sudo-imported'`).Scan(&enabled); err != nil || enabled != 0 {
+		t.Errorf("enabled=%d err=%v, want a switched-off setting", enabled, err)
 	}
 }
 
@@ -635,5 +878,95 @@ func TestSudoHandler(t *testing.T) {
 	admin.jsonDo("GET", base, nil, &off)
 	if off.Enabled || off.Mode != "" || off.HasPassword || len(off.Facilities) != 0 {
 		t.Errorf("disabled settings should be cleared: %+v", off)
+	}
+}
+
+// ─── through the API ───────────────────────────────────────
+
+func sudoAuditCount(connID int, action string) (n int) {
+	db.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action=? AND details LIKE ?`, action, `%"id":`+strconv.Itoa(connID)+`%`).Scan(&n)
+	return n
+}
+
+// Saving a connection that now leads elsewhere removes the password at once,
+// and so does saving the jump host it goes through.
+func TestSudoDroppedByConnectionEdit(t *testing.T) {
+	keepRoleSettings(t)
+	setSetting("require_step_up", "0")
+	e := newSudoEnv(t, "sudo-edit", "specific", "scripts")
+	url := "/api/connections/" + strconv.Itoa(e.conn)
+	body := map[string]interface{}{"name": "sudo-edit-renamed", "protocol": "SSH", "host": e.host.addr,
+		"username": testSSHUser, "auth_method": "PASSWORD"}
+	if code := e.owner.jsonDo("PUT", url, body, nil); code != 200 {
+		t.Fatalf("rename: %d", code)
+	}
+	if _, err := loadSudoConfig(e.conn); err != nil {
+		t.Fatalf("a new name keeps the password: %v", err)
+	}
+	body["username"] = "someone-else"
+	if code := e.owner.jsonDo("PUT", url, body, nil); code != 200 {
+		t.Fatalf("new login: %d", code)
+	}
+	if _, err := loadSudoConfig(e.conn); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("a new login removes the password: %v", err)
+	}
+	if sudoAuditCount(e.conn, "connection.sudo_dropped") != 1 {
+		t.Error("the removal should be audited")
+	}
+}
+
+// The settings route stores Prompt without a facility or a password, and every
+// use of a stored password is audited without it.
+func TestSudoPromptModeAndAudit(t *testing.T) {
+	keepRoleSettings(t)
+	setSetting("require_step_up", "0")
+	e := newSudoEnv(t, "sudo-prompt", "specific", "scripts")
+	url := "/api/connections/" + strconv.Itoa(e.conn) + "/sudo"
+	c, err := loadConnectionRaw(e.conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl, err := dialSSH(c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	if !sudoFor(nil, e.owner.userID, e.conn, "scripts").check(cl) {
+		t.Fatal("the stored password should pass")
+	}
+	if sudoAuditCount(e.conn, "connection.sudo_used") != 1 {
+		t.Error("a use should be audited")
+	}
+	var leaked int
+	db.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE details LIKE ?`, "%"+fakeSudoPW+"%").Scan(&leaked)
+	if leaked != 0 {
+		t.Error("the audit log holds the password")
+	}
+	var view struct {
+		Mode        string `json:"mode"`
+		HasPassword bool   `json:"has_password"`
+	}
+	if code := e.owner.jsonDo("POST", url, map[string]interface{}{"enabled": true, "mode": "prompt", "password": "ignored-here"}, &view); code != 200 || view.Mode != "prompt" || view.HasPassword {
+		t.Fatalf("save prompt: %d %+v", code, view)
+	}
+	s, err := loadSudoConfig(e.conn)
+	if err != nil || s.PasswordEnc != "" {
+		t.Errorf("prompt stores no password: %+v %v", s, err)
+	}
+}
+
+// Where just-in-time access covers the connection, the password waits for the grant.
+func TestSudoNeedsJITGrant(t *testing.T) {
+	keepJIT(t)
+	e := newSudoEnv(t, "sudo-jit", "specific", "scripts")
+	if sudoFor(nil, e.owner.userID, e.conn, "scripts") == nil {
+		t.Fatal("without a rule the password is usable")
+	}
+	setSetting("require_step_up", "0")
+	setSetting("jit_enabled", "1")
+	admin := newTestUser(t, e.srv, "sudo-jit-admin", true)
+	jitCreateRule(t, admin, map[string]interface{}{"scope_kind": "connection", "scope_value": strconv.Itoa(e.conn)})
+	if sudoFor(nil, e.owner.userID, e.conn, "scripts") != nil {
+		t.Error("a protected connection needs its grant")
 	}
 }

@@ -41,7 +41,7 @@ import (
 var staticFiles embed.FS
 
 // AppVersion can be overridden at build time with -ldflags "-X main.AppVersion=..."
-var AppVersion = "v14.65.0"
+var AppVersion = "v14.63.8"
 
 const sessionCookieName = "wrm_session"
 
@@ -1911,7 +1911,9 @@ func createSchema() {
 		 password TEXT NOT NULL DEFAULT '',
 		 facilities TEXT NOT NULL DEFAULT '',
 		 os_hint TEXT NOT NULL DEFAULT '',
-		 updated_at TEXT NOT NULL DEFAULT '')`,
+		 updated_at TEXT NOT NULL DEFAULT '',
+		 target TEXT NOT NULL DEFAULT '',
+		 blocked TEXT NOT NULL DEFAULT '')`,
 		"conn_id", "enabled", "mode", "password", "facilities", "os_hint", "updated_at")
 
 	// Safe migrations (columns added over time)
@@ -1996,6 +1998,8 @@ func createSchema() {
 		`ALTER TABLE scim_clients ADD COLUMN provider_id INTEGER DEFAULT NULL`,   // v14.58.0: the provider its accounts sign in at (scimBindProviders)
 		// v14.65.0: per-user sudo access permission (sudo.go); administrators always have it
 		`ALTER TABLE users ADD COLUMN sudo_access INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE connection_sudo ADD COLUMN target TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE connection_sudo ADD COLUMN blocked TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			log.Printf("Migration warning: %v", err)
@@ -2823,6 +2827,10 @@ func apiConnectionByIDHandler(w http.ResponseWriter, r *http.Request) {
 			unchanged(w, "change a connection", err)
 			return
 		}
+		if slices.Contains(changed, "password") {
+			sudoUnblock(id)
+		}
+		sudoRecheck(r, userID, userID) // this connection, and those that go through it
 		if c.Options != nil {
 			if oldPin, newPin := cur.Options["winrm_pin"], c.Options["winrm_pin"]; newPin != oldPin {
 				auditWinrmPin(r, userID, c.Name, id, oldPin, newPin)
@@ -3483,7 +3491,7 @@ func apiExportHandler(w http.ResponseWriter, r *http.Request) {
 		// when the export carries secrets and the connection is not JIT-locked.
 		if s, serr := loadSudoConfig(conns[i].ID); serr == nil {
 			sx := connectionSudoExport{Enabled: s.Enabled, Mode: s.Mode, Facilities: s.Facilities, OSHint: s.OSHint}
-			if s.Mode == "specific" && withSecrets && !locked[conns[i].ID] {
+			if s.Mode == "specific" && withSecrets && !locked[conns[i].ID] && userMaySudo(userID) {
 				sx.Password = decryptValue(s.PasswordEnc)
 			}
 			conns[i].Sudo = &sx
@@ -3563,6 +3571,7 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 	proxiesImported, notStored := importProxies(r, userID, payload.Proxies, false, nil)
 	allowServerKeys := serverKeysAllowed(userID)
 	importMaySudo := userMaySudo(userID)
+	var sudoImported []int // bound to their destinations after the commit
 	// What asks the database comes before the transaction, which holds a connection.
 	reroutes, err := foldersRerouted(userID, payload.Folders, order)
 	if err != nil {
@@ -3719,11 +3728,18 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 				s := &connectionSudo{ConnID: int(nid), Enabled: c.Sudo.Enabled, Mode: mode, Facilities: facilities, OSHint: osHint}
 				if !s.Enabled {
 					s.Mode, s.Facilities, s.PasswordEnc = "", "", ""
-				} else if s.Mode == "specific" && strings.TrimSpace(c.Sudo.Password) != "" {
-					s.PasswordEnc = encryptValue(strings.TrimSpace(c.Sudo.Password))
+				} else if s.Mode == "specific" {
+					if pw := strings.TrimSpace(c.Sudo.Password); pw != "" {
+						s.PasswordEnc = encryptValue(pw)
+					}
+					// an export without secrets carries no password: nothing to enable
+					s.Enabled = s.PasswordEnc != ""
 				}
 				if err := saveSudoConfig(tx, s); err != nil && failed == nil {
 					failed = err
+				}
+				if s.Enabled && sudoStoresPassword(s.Mode) {
+					sudoImported = append(sudoImported, int(nid))
 				}
 			}
 		}
@@ -3816,6 +3832,10 @@ func apiImportHandler(w http.ResponseWriter, r *http.Request) {
 			noProxy++
 		}
 	}
+	for _, id := range sudoImported {
+		sudoBind(id) // the routes are complete now
+	}
+	sudoRecheck(r, userID, userID) // an import can fill a folder's jump host or proxy
 	// Snippets are added after the commit, so their folder/connection checks see the new rows.
 	oldFolders := map[int]int{}
 	for _, f := range payload.Folders {

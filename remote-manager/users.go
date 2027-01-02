@@ -515,7 +515,7 @@ func mePayload(r *http.Request, userID int, restricted string) map[string]interf
 			"desktop_clipboard":        settingBool("desktop_clipboard"),
 			"desktop_file_transfer":    settingBool("desktop_file_transfer"),
 			// v14.65.0: sudo access — administrators always have it (sudo.go)
-			"sudo": u.IsAdmin || u.SudoAccess,
+			"sudo": sudoSwitchedOn() && (u.IsAdmin || u.SudoAccess),
 		},
 	}
 }

@@ -174,7 +174,7 @@ func discoverChainServers(ctx context.Context, r *http.Request, userID int, conn
 				return
 			}
 			defer cl.Close()
-			raw, err := monitorSSHCommandInput(runCtx, cl, c.ID, "sh -c "+shellQuote(chainDiscoveryScript), "")
+			raw, err := monitorSSHCommandInput(runCtx, cl, "sh -c "+shellQuote(chainDiscoveryScript), "")
 			if err != nil && !strings.Contains(raw, "@os ") && !strings.Contains(raw, "@host ") {
 				out[i] = chainServerFacts{ConnID: c.ID, Name: c.Name, Error: chainShortErr(err)}
 				return

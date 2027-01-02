@@ -1,17 +1,12 @@
-// sudo.go — per-connection sudo access (v14.65.0).
+// sudo.go — per-connection sudo access (v14.65.0): the settings and their storage.
 //
 // A connection can store sudo settings in its own table (connection_sudo):
-// whether sudo is enabled, which password to use (the login password, a
-// specific stored password, or passwordless), which WRM facilities may use it,
-// and which OS family the host belongs to. The specific password is encrypted
-// at rest like every other secret and is never sent to the browser.
+// whether sudo is enabled, where the password comes from (the login password, a
+// specific stored one, none, or typed at the time of use), which WRM facilities
+// may use it, and which OS family the host belongs to. The specific password is
+// encrypted at rest like every other secret and is never sent to the browser.
 //
-// Every use of the stored credentials re-checks the permission server-side:
-// a request-driven flow needs the signed-in user's sudo access (users.sudo_access,
-// administrators always have it), a background flow (the monitoring poller, which
-// has no session) needs the connection owner's sudo access. A response that
-// carries sudo details is checked the same way, so a direct request without the
-// normal UI flow cannot obtain them.
+// A stored password is only given out by sudoFor (sudo_grant.go).
 
 package main
 
@@ -52,8 +47,9 @@ func normalizeSudoFacilities(list string) string {
 }
 
 // sudoModes are the password choices: empty (off), the connection's login
-// password, a specific stored password, or passwordless sudo.
-var sudoModes = []string{"", "current", "specific", "none"}
+// password, a specific stored password, passwordless sudo, or a password the
+// person types each time (nothing is stored; the file manager only).
+var sudoModes = []string{"", "current", "specific", "none", "prompt"}
 
 func validSudoMode(m string) bool {
 	for _, s := range sudoModes {
@@ -80,12 +76,17 @@ func validSudoOSHint(h string) bool {
 type connectionSudo struct {
 	ConnID      int
 	Enabled     bool
-	Mode        string // "" off, "current", "specific", "none"
+	Mode        string // "" off, "current", "specific", "none", "prompt"
 	PasswordEnc string // encrypted (specific mode only); never sent to the browser
 	Facilities  string // canonical CSV subset of sudoFacilities
 	OSHint      string // "" linux darwin freebsd windows
 	UpdatedAt   string
+	Target      string // where the stored password may go (sudoTarget)
+	Blocked     string // when sudo refused the password; empty = usable
 }
+
+// sudoStoresPassword reports whether a mode gives WRM a password to use.
+func sudoStoresPassword(mode string) bool { return mode == "current" || mode == "specific" }
 
 // connectionSudoExport is a connection's sudo configuration as it appears in a
 // configuration export. The settings themselves are not secret; the specific
@@ -105,9 +106,9 @@ type connectionSudoExport struct {
 func loadSudoConfig(connID int) (*connectionSudo, error) {
 	var s connectionSudo
 	var enabled int
-	err := db.QueryRow(`SELECT conn_id, enabled, mode, password, facilities, os_hint, updated_at
+	err := db.QueryRow(`SELECT conn_id, enabled, mode, password, facilities, os_hint, updated_at, target, blocked
 		FROM connection_sudo WHERE conn_id=?`, connID).
-		Scan(&s.ConnID, &enabled, &s.Mode, &s.PasswordEnc, &s.Facilities, &s.OSHint, &s.UpdatedAt)
+		Scan(&s.ConnID, &enabled, &s.Mode, &s.PasswordEnc, &s.Facilities, &s.OSHint, &s.UpdatedAt, &s.Target, &s.Blocked)
 	if err != nil {
 		return nil, err
 	}
@@ -121,15 +122,35 @@ type sqlExecutor interface {
 	Exec(query string, args ...interface{}) (sql.Result, error)
 }
 
-// saveSudoConfig writes a connection's sudo settings (insert or replace).
+// storeSudoConfig saves a connection's sudo settings with the stored password
+// bound to where the connection leads now.
+func storeSudoConfig(s *connectionSudo) error {
+	s.Target = ""
+	if sudoStoresPassword(s.Mode) {
+		c, err := loadConnectionRaw(s.ConnID)
+		if err != nil {
+			return err
+		}
+		if s.Target, err = sudoTarget(c); err != nil {
+			return err
+		}
+	}
+	return saveSudoConfig(db, s)
+}
+
+// saveSudoConfig writes a connection's sudo settings (insert or replace). A save
+// ends a block. It reads nothing, so it can run inside a transaction; there the
+// caller binds the password after the commit (sudoBind). An unbound password is
+// never used.
 func saveSudoConfig(exec sqlExecutor, s *connectionSudo) error {
 	s.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	_, err := exec.Exec(`INSERT INTO connection_sudo (conn_id, enabled, mode, password, facilities, os_hint, updated_at)
-		VALUES (?,?,?,?,?,?,?)
+	s.Blocked = ""
+	_, err := exec.Exec(`INSERT INTO connection_sudo (conn_id, enabled, mode, password, facilities, os_hint, updated_at, target, blocked)
+		VALUES (?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(conn_id) DO UPDATE SET enabled=excluded.enabled, mode=excluded.mode,
 		password=excluded.password, facilities=excluded.facilities, os_hint=excluded.os_hint,
-		updated_at=excluded.updated_at`,
-		s.ConnID, boolToInt(s.Enabled), s.Mode, s.PasswordEnc, s.Facilities, s.OSHint, s.UpdatedAt)
+		updated_at=excluded.updated_at, target=excluded.target, blocked=excluded.blocked`,
+		s.ConnID, boolToInt(s.Enabled), s.Mode, s.PasswordEnc, s.Facilities, s.OSHint, s.UpdatedAt, s.Target, s.Blocked)
 	return err
 }
 
@@ -138,86 +159,20 @@ func deleteSudoConfig(connID int) {
 	db.Exec(`DELETE FROM connection_sudo WHERE conn_id=?`, connID)
 }
 
-// userMaySudo reports whether an account may use stored sudo credentials.
-// Administrators always may; everyone else needs the sudo_access permission.
+// sudoSwitchedOn is the administrators' switch for the whole feature.
+func sudoSwitchedOn() bool { return settingBool("sudo_enabled") }
+
+// userMaySudo reports whether an account may use stored sudo credentials: the
+// feature is on and the account is an administrator or has the permission.
 func userMaySudo(userID int) bool {
-	if userID <= 0 {
+	if userID <= 0 || !sudoSwitchedOn() {
 		return false
 	}
 	u, err := loadUser("id=?", userID)
 	if err != nil {
 		return false
 	}
-	return u.IsAdmin || u.SudoAccess
-}
-
-// sudoForRequest returns the connection's sudo configuration and the resolved
-// password for a flow the signed-in user drives, or nil when sudo is not
-// available to this user for this facility. The connection is loaded here
-// because a "current" password comes from it. The database itself failing is
-// an error; "not allowed" is not.
-func sudoForRequest(userID, connID int, facility string) (*connectionSudo, string) {
-	if !userMaySudo(userID) {
-		return nil, ""
-	}
-	s, err := loadSudoConfig(connID)
-	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			logLine("sudo: connection #%d: %v", connID, err)
-		}
-		return nil, ""
-	}
-	if !s.Enabled || !sudoFacilityAllowed(s, facility) {
-		return nil, ""
-	}
-	switch s.Mode {
-	case "current":
-		c, err := loadConnectionRaw(connID)
-		if err != nil {
-			logLine("sudo: connection #%d: %v", connID, err)
-			return nil, ""
-		}
-		return s, c.Password
-	case "specific":
-		return s, decryptValue(s.PasswordEnc)
-	}
-	return s, ""
-}
-
-// sudoForBackground is sudoForRequest for flows with no signed-in user (the
-// monitoring poller): the connection's owner must have sudo access. The
-// connection is loaded here because a "current" password comes from it.
-func sudoForBackground(connID int, facility string) (*connectionSudo, string) {
-	var ownerID int
-	if err := db.QueryRow(`SELECT COALESCE(user_id, 0) FROM connections WHERE id=?`, connID).Scan(&ownerID); err != nil {
-		logLine("sudo: connection #%d: %v", connID, err)
-		return nil, ""
-	}
-	if !userMaySudo(ownerID) {
-		return nil, ""
-	}
-	s, err := loadSudoConfig(connID)
-	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			logLine("sudo: connection #%d: %v", connID, err)
-		}
-		return nil, ""
-	}
-	if !s.Enabled || !sudoFacilityAllowed(s, facility) {
-		return nil, ""
-	}
-	switch s.Mode {
-	case "current":
-		c, err := loadConnectionRaw(connID)
-		if err != nil {
-			logLine("sudo: connection #%d: %v", connID, err)
-			return nil, ""
-		}
-		return s, c.Password
-	case "specific":
-		return s, decryptValue(s.PasswordEnc)
-	}
-	return s, ""
+	return !u.Disabled && (u.IsAdmin || u.SudoAccess)
 }
 
 // sudoFacilityAllowed reports whether a configuration lists the facility.
@@ -225,57 +180,10 @@ func sudoFacilityAllowed(s *connectionSudo, facility string) bool {
 	return strings.Contains(","+s.Facilities+",", ","+facility+",")
 }
 
-// sudoPassword resolves the password a configuration supplies: the connection's
-// login password (already decrypted by the loaders), the stored specific
-// password, or nothing for passwordless sudo.
-func sudoPassword(s *connectionSudo, c Connection) string {
-	switch s.Mode {
-	case "current":
-		return c.Password
-	case "specific":
-		return decryptValue(s.PasswordEnc)
-	}
-	return ""
-}
-
 // sudoHasPassword reports whether a configuration stores a specific password
 // (for the UI; the password itself never leaves the server).
 func sudoHasPassword(s *connectionSudo) bool {
 	return s.Mode == "specific" && s.PasswordEnc != ""
-}
-
-// sudoWrapScript wraps a script so it runs as root with the connection's stored
-// sudo password, and so the password can reach sudo and nothing else. The
-// caller sends the password as the first line of standard input (sudoStdin);
-// the wrapper reads that line first, then:
-//
-//   - if sudo needs no password here (NOPASSWD, or a cached ticket: sudo -n -v
-//     succeeds), the script runs under sudo -n and the password is dropped;
-//   - otherwise the password line goes to sudo -S alone, followed by the rest of
-//     the input, so sudo consumes exactly that line and the script never sees it.
-//
-// So a script cannot print or read the password, and a password is never typed
-// into a program that did not ask for it. The remote runs the result with
-// sh -c, so the wrapper is POSIX shell. With no password the script is returned
-// unchanged — a script that has its own passwordless-sudo prelude applies it,
-// and one that does not simply runs without sudo, as before.
-func sudoWrapScript(script, pw string) (string, string) {
-	if pw == "" {
-		return script, ""
-	}
-	q := shellQuote(script)
-	inner := "IFS= read -r sudo_pw; if sudo -n -v 2>/dev/null; then sudo -n sh -c " + q +
-		"; else (printf '%s\\n' \"$sudo_pw\"; cat) | sudo -S -p '' sh -c " + q + "; fi"
-	return "sh -c " + shellQuote(inner), pw + "\n"
-}
-
-// sudoStdin puts the sudo password line in front of the command's own input;
-// sudoWrapScript's wrapper reads that line first.
-func sudoStdin(pw, input string) string {
-	if pw == "" {
-		return input
-	}
-	return pw + "\n" + input
 }
 
 // aiUsesSudo reports whether a shell line invokes sudo in a command position
@@ -326,6 +234,7 @@ func connectionSudoHandler(w http.ResponseWriter, r *http.Request, userID int, c
 	}
 	switch r.Method {
 	case http.MethodGet:
+		sudoRecheckConnection(r, userID, cur.ID)
 		s, err := loadSudoConfig(cur.ID)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -343,6 +252,7 @@ func connectionSudoHandler(w http.ResponseWriter, r *http.Request, userID int, c
 			"facilities":   splitCSV(s.Facilities),
 			"os_hint":      s.OSHint,
 			"has_password": sudoHasPassword(s),
+			"blocked":      s.Blocked != "",
 		})
 	case http.MethodPost:
 		if _, ok := jitRequire(w, r, userID, cur.ID, "sudo"); !ok {
@@ -363,7 +273,7 @@ func connectionSudoHandler(w http.ResponseWriter, r *http.Request, userID int, c
 			return
 		}
 		if !validSudoMode(strings.TrimSpace(in.Mode)) {
-			jsonError(w, "Sudo password mode must be current, specific or none", 400)
+			jsonError(w, "Sudo password mode must be current, specific, none or prompt", 400)
 			return
 		}
 		if !validSudoOSHint(strings.TrimSpace(in.OSHint)) {
@@ -375,7 +285,7 @@ func connectionSudoHandler(w http.ResponseWriter, r *http.Request, userID int, c
 		if !in.Enabled {
 			s.Facilities = ""
 		} else {
-			if facilities == "" {
+			if facilities == "" && s.Mode != "prompt" {
 				jsonError(w, "Choose at least one facility that may use sudo", 400)
 				return
 			}
@@ -417,7 +327,7 @@ func connectionSudoHandler(w http.ResponseWriter, r *http.Request, userID int, c
 			s.Mode = ""
 			s.PasswordEnc = ""
 		}
-		if err := saveSudoConfig(db, s); err != nil {
+		if err := storeSudoConfig(s); err != nil {
 			databaseDown(w, "save the sudo settings", err)
 			return
 		}

@@ -110,26 +110,23 @@ func zabbixValue(b []byte) (string, bool, error) {
 	}
 	return text, false, nil
 }
-func monitorSSHCommand(ctx context.Context, cl *ssh.Client, connID int, cmd string) (string, error) {
-	return monitorSSHCommandInput(ctx, cl, connID, cmd, "")
+func monitorSSHCommand(ctx context.Context, cl *ssh.Client, cmd string) (string, error) {
+	return monitorSSHCommandInput(ctx, cl, cmd, "")
+}
+
+// monitorSSHScript runs one of WRM's reading scripts with the sudo helpers in
+// front of it (sudo_grant.go). It goes through sh, whatever the login shell is.
+// g may be nil: everything then runs as the login user.
+func monitorSSHScript(ctx context.Context, cl *ssh.Client, g *sudoGrant, script, input string) (string, error) {
+	helpers, sudoLine := sudoHelpers(cl, g)
+	arg, in := fitRemoteScript(helpers+script, sudoLine+input)
+	return monitorSSHCommandInput(ctx, cl, "sh -c "+shellQuote(arg), in)
 }
 
 // monitorSSHCommandInput runs cmd with input on its standard input, so text a
 // user typed (a search pattern) reaches the remote shell as data and never as
 // part of the command line.
-//
-// When the connection stores sudo settings for the monitoring facility, the
-// command runs under sudo with the stored password (v14.65.0). The check is
-// the connection owner's sudo access — the poller has no session — and the
-// command is only wrapped when a password is actually supplied.
-func monitorSSHCommandInput(ctx context.Context, cl *ssh.Client, connID int, cmd, input string) (string, error) {
-	if connID > 0 {
-		if s, pw := sudoForBackground(connID, "monitoring"); s != nil && pw != "" && s.OSHint != "windows" {
-			wrapped, _ := sudoWrapScript(cmd, pw)
-			cmd = wrapped
-			input = sudoStdin(pw, input)
-		}
-	}
+func monitorSSHCommandInput(ctx context.Context, cl *ssh.Client, cmd, input string) (string, error) {
 	sess, err := cl.NewSession()
 	if err != nil {
 		return "", err
@@ -165,7 +162,7 @@ func collectMonitor(ctx context.Context, c Connection, cfg monitorConfig) monito
 			return s
 		}
 		defer cl.Close()
-		collectAgentless(ctx, cl, c.ID, &s)
+		collectAgentless(ctx, cl, &s)
 		if s.State != "failed" {
 			monitorSSHExtras(ctx, cl, c, cfg, &s)
 		}
@@ -207,7 +204,13 @@ func collectMonitor(ctx context.Context, c Connection, cfg monitorConfig) monito
 		if cfg.TLS == "psk-helper" {
 			host, port, _ := net.SplitHostPort(cfg.Address)
 			cmd := "zabbix_get -s " + shellQuote(host) + " -p " + shellQuote(port) + " -t 5 --tls-connect psk --tls-psk-identity " + shellQuote(cfg.PSKIdentity) + " --tls-psk-file " + shellQuote(cfg.PSKFile) + " -k " + shellQuote(key)
-			out, e := monitorSSHCommand(qctx, cl, c.ID, cmd)
+			var out string
+			var e error
+			if cfg.PSKFile != "" {
+				out, e = monitorSSHScript(qctx, cl, sudoFor(nil, c.UserID, c.ID, "monitoring"), "wrm_as "+shellQuote(cfg.PSKFile)+" "+cmd, "")
+			} else {
+				out, e = monitorSSHCommand(qctx, cl, cmd)
+			}
 			if e != nil {
 				return "", fmt.Errorf("remote zabbix_get failed; check installed helper, PSK file permissions, agent allowlist and TLS identity")
 			}

@@ -369,7 +369,7 @@ func TestChainNodeScriptRuns(t *testing.T) {
 		{ID: "none", Type: "file", Target: filepath.Join(dir, "missing; echo injected")},
 		{ID: "proc", Type: "process", Target: "this-process-does-not-exist-" + strconv.Itoa(os.Getpid())},
 	}
-	cmd := exec.Command(sh, "-c", chainNodeScript)
+	cmd := exec.Command(sh, "-c", sudoNoHelpers+chainNodeScript)
 	cmd.Stdin = strings.NewReader(chainNodeInput(checks))
 	out, err := cmd.CombinedOutput()
 	if err != nil {

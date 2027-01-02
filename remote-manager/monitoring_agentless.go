@@ -265,10 +265,10 @@ func parseAgentless(out string, s *monitorSample) (bool, string) {
 }
 
 // collectAgentless reads one sample over an open SSH client.
-func collectAgentless(ctx context.Context, cl *ssh.Client, connID int, s *monitorSample) {
+func collectAgentless(ctx context.Context, cl *ssh.Client, s *monitorSample) {
 	runCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	out, err := monitorSSHCommand(runCtx, cl, connID, monitorAgentlessScript)
+	out, err := monitorSSHCommand(runCtx, cl, monitorAgentlessScript)
 	ok, why := parseAgentless(out, s)
 	if !ok {
 		s.State = "failed"

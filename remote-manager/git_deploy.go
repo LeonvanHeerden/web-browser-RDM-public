@@ -1276,10 +1276,8 @@ one() { printf '%s' "$1" | tr '\n\t\r' '   ' | cut -c1-300; }
 	}
 	sb.WriteString("echo WRM_DONE\n")
 	script, stdin := sb.String(), ""
-	if cfg, pw := sudoForRequest(userID, connID, "system"); cfg != nil && pw != "" && cfg.OSHint != "windows" {
-		wrapped, _ := sudoWrapScript(script, pw)
-		script = wrapped
-		stdin = sudoStdin(pw, "")
+	if g := sudoFor(nil, userID, connID, "system"); g.check(cl) {
+		script, stdin = g.rootScript(script)
 	}
 	out, err := runRemoteScript(cl, script, stdin, gitStepTimeout)
 	if err != nil {

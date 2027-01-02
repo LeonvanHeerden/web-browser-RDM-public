@@ -42,7 +42,7 @@ func terminalDirectoryStart(cl *ssh.Client, c Connection, directory string, logF
 	if c.Options["terminal_shell"] == "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		out, err := monitorSSHCommand(ctx, cl, c.ID, "cmd.exe /c ver")
+		out, err := monitorSSHCommand(ctx, cl, "cmd.exe /c ver")
 		windows = err == nil && strings.Contains(strings.ToLower(out), "windows")
 	}
 	if file != "" {

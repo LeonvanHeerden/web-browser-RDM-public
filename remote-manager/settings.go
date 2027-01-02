@@ -64,6 +64,8 @@ var settingSpecs = []settingSpec{
 	{Key: "jit_max_minutes", Default: "480", Kind: "int", Min: 15, Max: 1440},
 	{Key: "jit_default_minutes", Default: "60", Kind: "int", Min: 1, Max: 1440},
 	{Key: "jit_require_reason", Default: "1", Kind: "bool"},
+	// Stored sudo passwords (sudo_grant.go). Off: no account can store or use one.
+	{Key: "sudo_enabled", Default: "1", Kind: "bool"},
 	// WRM as SSH certificate authority (v14.48.0, ssh_ca.go). Off by default: no
 	// existing login changes until a CA key is created and a connection chooses WRM_CA.
 	{Key: "ssh_ca_enabled", Default: "0", Kind: "bool"},

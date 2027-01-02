@@ -326,10 +326,10 @@ func logPatternsHandler(w http.ResponseWriter, r *http.Request, c Connection, ac
 	var sb strings.Builder
 	sb.WriteString("LC_ALL=C; export LC_ALL\n")
 	if len(files) > 0 {
-		sb.WriteString("while IFS= read -r f; do [ -f \"$f\" ] && [ ! -h \"$f\" ] && { printf '%s %s\\n' '" + marker + "' \"$f\"; tail -n " + strconv.Itoa(per) + " -- \"$f\" 2>/dev/null | cut -c1-2000; }; done\n")
+		sb.WriteString("while IFS= read -r f; do wrm_file \"$f\" && ! wrm_link \"$f\" && { printf '%s %s\\n' '" + marker + "' \"$f\"; wrm_as \"$f\" tail -n " + strconv.Itoa(per) + " -- \"$f\" 2>/dev/null | cut -c1-2000; }; done\n")
 	}
 	for _, u := range units {
-		sb.WriteString("printf '%s %s\\n' '" + marker + "' " + shellQuote("journal:"+u) + "; journalctl --no-pager --output=short-iso --unit=" + shellQuote(u) + " -n " + strconv.Itoa(per) + " 2>/dev/null | cut -c1-2000\n")
+		sb.WriteString("printf '%s %s\\n' '" + marker + "' " + shellQuote("journal:"+u) + "; wrm_journal --no-pager --output=short-iso --unit=" + shellQuote(u) + " -n " + strconv.Itoa(per) + " 2>/dev/null | cut -c1-2000\n")
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
@@ -340,7 +340,8 @@ func logPatternsHandler(w http.ResponseWriter, r *http.Request, c Connection, ac
 	}
 	defer cl.Close()
 	start := time.Now()
-	raw, _ := monitorSSHCommandInput(ctx, cl, c.ID, sb.String(), strings.Join(files, "\n")+"\n")
+	uid, _ := acc.actor()
+	raw, _ := monitorSSHScript(ctx, cl, sudoFor(r, uid, c.ID, "monitoring"), sb.String(), strings.Join(files, "\n")+"\n")
 	raw = strings.ToValidUTF8(raw, "�")
 	byFile := map[string][]string{}
 	cur := ""

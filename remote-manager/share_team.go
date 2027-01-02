@@ -466,6 +466,10 @@ func shareTeamUpdateConn(w http.ResponseWriter, r *http.Request, sa *ShareAccess
 		changed = append(changed, "notes")
 	}
 	statusMon.poke()
+	if slices.Contains(changed, "password") {
+		sudoUnblock(cur.ID)
+	}
+	sudoRecheck(r, sa.UserID, owner) // a changed destination drops the owner's sudo password
 	if len(changed) > 0 {
 		restartTunnels(cur.ID) // as after the owner's own change: they use the new settings
 	}
