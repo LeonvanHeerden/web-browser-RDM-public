@@ -1,28 +1,26 @@
-## [14.65.0] - 2027-01-02
-
-Sudo access, stored per connection and granted per account.
+## [Unreleased]
 
 ### Added
 
-- **Sudo access.** An administrator can give an account the *sudo access* permission (Users → 🔑 Sudo access, or the field when creating or editing the account); administrators always have it. On connections an account owns, the connection dialog then shows a **Sudo** box:
-  - **Sudo password:** the connection's *current password* (login+password connections), a *specific password* encrypted at rest and never sent to the browser, or *no password* for servers whose sudo does not ask (`NOPASSWD`).
-  - **Facilities that may use sudo**, each on or off: AI assistant commands, the terminal (shows a hint when a command says it needs root), security checks (the WRM SSH CA helper), software installations (systemd units during a Git workspace install), system changes (service restarts after a Git deploy) and monitoring checks.
-  - **Operating system family** (Linux, macOS, FreeBSD, Windows, or Auto): the terminal hint recognises the "needs root" messages of that family, including the localized "a password is required" message of `sudo`. With Auto, WRM reads the family from the server when the terminal connects. On Windows sudo is never used.
-  The file manager uses the stored data for privileged file operations (like `chmod` on a file the user does not own) while sudo is on. The server re-checks the permission on every request, audits every change and every use, and the specific password leaves the server only in an export that carries secrets for a connection that is not locked at that moment; an import restores sudo settings only for an importer that has sudo access and skips invalid ones.
-- Help article *Sudo access* in English and Croatian, and a `sudo` flag in the session payload the UI reads.
+- **Sudo access.** An administrator can give an account the *sudo access* permission (administrators always have it). The owner of an SSH connection can then fill in a **Sudo** box on it:
+  - **Sudo password:** the connection's login password, a specific password (encrypted, never sent to the browser), *passwordless* (`sudo -n`), or *Prompt*: nothing is stored, the file manager asks, and the request is cancelled after 60 seconds.
+  - **Facilities that may use sudo:** AI assistant commands, a terminal hint when a command needs root, the SSH CA helper, Git installations, service restarts after a Git deploy, and monitoring, log and dependency-chain reads. The file manager uses the stored password whenever sudo is enabled.
+  - **Operating system family** for the terminal hint, including the localized "a password is required" message of `sudo`.
+- Administrators can switch stored sudo passwords off (Settings → Connections).
+- Help article *Sudo access* in English and Croatian.
 
 ### Security
 
-- The stored sudo password is never typed into a terminal. The terminal no longer answers password prompts, so a program on the server that prints a sudo-like prompt cannot make WRM send the password.
-- WRM's own sudo flows send the password to `sudo` alone, and only when `sudo` asks for it. A script no longer receives the password on its standard input when sudo needs no password (NOPASSWD or a cached ticket).
-
-### Fixed
-
-- A stop that runs over its time limit is always written to the log. When the last steps ended at once while the first ones were stuck, the line was sometimes missing.
+- The stored password is used only for the **owner** of the connection, never through a share. Just-in-time access applies at the time of use.
+- It is removed when the host, port, login, jump host or proxy of the connection changes.
+- It is never typed into a terminal.
+- `sudo` checks it on its own before use. A refused password is not tried again until the settings are saved or the login password changes, so it does not lock the account.
+- Root is used narrowly: in an AI command only what is behind `sudo`, and only after a person approved it (the approval card says so); in reading scripts only for a file or journal the login user cannot read.
+- The audit log records changes, uses, refusals and removals, without the password.
 
 ### Database
 
-- New table `connection_sudo` (one row per connection, removed with the connection) and new column `users.sudo_access`. Additive only; the previous version still starts on the new database.
+- New table `connection_sudo` (one row per connection, removed with the connection), new column `users.sudo_access` and new setting `sudo_enabled`. Additive only; the previous version still starts on the new database.
 
 ## [14.63.8] - 2027-01-02
 

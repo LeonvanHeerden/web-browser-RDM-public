@@ -1,28 +1,8 @@
-## Web Remote Manager PRO v14.65.0 - sudo access, stored per connection
-
-### Added
-
-- **Sudo access.** An administrator can give an account the *sudo access* permission; administrators always have it. On connections an account owns, the connection dialog then shows a **Sudo** box where the account stores a sudo password — the connection's login password, a specific one encrypted on the server, or none — and chooses which facilities may use it: AI assistant commands, the terminal (which shows a hint when a command needs root), security checks, software installations, system changes and monitoring checks.
-- **The operating system family** (Linux, macOS, FreeBSD, Windows, or Auto) tells the terminal hint which "needs root" messages to recognise; with Auto, WRM reads it from the server. WRM never types the stored password into a terminal. On Windows sudo is never used.
-- The file manager uses the stored data for privileged file operations, like `chmod` on a file the user does not own.
-- Sudo settings travel with a connection in exports and imports: the specific password only in an export that carries secrets for a connection that is not locked, and an import restores them only for an importer that has sudo access.
-- Help article *Sudo access* in English and Croatian.
-
-### Fixed
-
-- A stop that runs over its time limit is always written to the log. When the last steps ended at once while the first ones were stuck, the line was sometimes missing.
-
-### Upgrade
-
-Use WRM's update action or replace the executable/container with the matching [v14.65.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.65.0) download. The database gains one table and one column at the first start, both additive; the previous version still starts on it. The new permission is off for everyone except administrators until an administrator turns it on, and nothing changes on a server until its sudo box is filled in.
-
-[Full changelog](CHANGELOG.md)
-
-## Included from v14.63.8 - the security audit, published
+## Web Remote Manager PRO v14.63.8 - the security audit, published
 
 v14.63.7 was never published, so this is the first version with its fixes. They are listed below.
 
-#### Upgrade
+### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.63.8](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.8) download. Two new database columns, no new settings. **If you use shared Git sources, LDAP or single sign-on, read [UPGRADING](docs/UPGRADING.md) first.**
 
@@ -180,5 +160,23 @@ Use WRM's update action or replace the executable/container with the matching [v
 #### Upgrade
 
 Use WRM's update action or replace the executable/container with the matching [v14.61.0](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.61.0) download. No database change. See [UPGRADING](docs/UPGRADING.md).
+
+## Included from v14.60.1 - fixes from a new review of the whole code
+
+#### Fixed
+
+- **Git updates and symbolic links:** an installation folder that is a symbolic link was read as empty, so an update replaced its files without a backup. WRM now reads it, and never replaces linked files.
+- **Password rotation:** the new password is stored in the vault before the first server gets it. A crash, a full disk or a broken connection can no longer lose it.
+- **Command palette (Ctrl+K):** it lists its entries again.
+- A key path of `~`, a wrong ignore pattern of Medium or an incomplete command from an assistant can no longer end WRM.
+
+#### Security
+
+- **AI in automatic mode with `*`:** the guard against destructive commands also looks behind `if`, `then` and `do`, into quoted scripts, and follows `cd`. Deletes that depend on the current directory, and commands that take the network down, ask you first.
+- *Files it must not change* also covers deleting, moving and changing the rights of a file.
+
+#### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.60.1](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.60.1) download. No database change. Assistants in automatic mode ask a little more often than before; see [UPGRADING](docs/UPGRADING.md).
 
 Earlier versions are in the [full changelog](CHANGELOG.md).

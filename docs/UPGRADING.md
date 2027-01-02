@@ -2,14 +2,6 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
-## Upgrading from v14.63.8
-
-- **Database:** one new table (`connection_sudo`, one row per connection, removed with the connection) and one new column (`users.sudo_access`), added at the first start. Both are additive; the previous version still starts on the new database.
-- **New permission:** *Sudo access* is off for every account except administrators. Until an administrator turns it on (Users → 🔑 Sudo access, or the field when creating or editing an account), no sudo box is shown and the server refuses every sudo request.
-- **No behaviour change unless you opt in:** sudo wrapping, the terminal hint and privileged file operations only happen on connections whose sudo box is filled in and whose facilities are ticked. Connections without sudo settings behave exactly as before.
-- **Export and import:** connection exports now carry sudo metadata. A specific password is included only in an export that carries secrets and whose connection is not locked at that moment; an import restores sudo settings only for an importer that has sudo access and skips invalid ones.
-- **Settings:** no new global settings. With *Confirm dangerous actions (step-up)* on, saving sudo settings asks for your password first, like other sensitive changes.
-
 ## Upgrading from v14.63.7
 
 - Nothing to do. v14.63.7 was not published, so you most likely come from v14.63.6: read the next section.

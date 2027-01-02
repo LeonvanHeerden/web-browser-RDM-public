@@ -13,11 +13,7 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.65.0** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
-
-## What's new in v14.65.0
-
-**Sudo, without typing it every time.** Some work on a server needs root: changing file permissions, restarting services, installing software. An administrator can give an account the *sudo access* permission. On connections it owns, a **Sudo** box then stores a password (the connection's login password, a specific one encrypted on the server, or none) and chooses which facilities may use it — AI commands, the terminal (which shows a hint when a command needs root), security checks, software installations, system changes and monitoring checks. WRM never types the stored password into a terminal, so a program on the server cannot trick it into sending it. Passwords never reach the browser, every use is audited, and an export carries one only when it carries secrets.
+**Current version: v14.63.8** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
 
 ## What's new in v14.63.8
 
@@ -34,6 +30,10 @@ The first download with the fixes of v14.63.7 below, whose release could not be 
 ## What's new in v14.63.5
 
 - **First start:** the administrator account and the limits chosen on the first-run screen (who may reach WRM, security level) are stored together or not at all. When something fails you can send the form again, and when only the sign-in fails WRM says that the account exists.
+
+## What's new in v14.63.4
+
+- **Share dialog:** folders and connections are one tree, sorted by name. Open the folder you need and choose all of it, a subfolder or single connections (#209).
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -215,21 +215,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.65.0-linux-amd64
-   ./wrm-pro-v14.65.0-linux-amd64
+   chmod +x wrm-pro-v14.63.8-linux-amd64
+   ./wrm-pro-v14.63.8-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.65.0-windows-amd64.exe
+   .\wrm-pro-v14.63.8-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.65.0-linux-amd64.AppImage
-   ./wrm-pro-v14.65.0-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.65.0-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.63.8-linux-amd64.AppImage
+   ./wrm-pro-v14.63.8-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.63.8-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -238,8 +238,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.65.0/wrm-pro-v14.65.0-android-arm64
-   chmod +x wrm-pro-v14.65.0-android-arm64 && ./wrm-pro-v14.65.0-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.63.8/wrm-pro-v14.63.8-android-arm64
+   chmod +x wrm-pro-v14.63.8-android-arm64 && ./wrm-pro-v14.63.8-android-arm64
    ```
 
    **Docker**
@@ -2838,7 +2838,6 @@ All endpoints (except sign-in, `/api/auth/config`, version and share pages) need
 | GET / PUT / DELETE | `/api/connections/{id}` | Read / update (empty secret = keep; `clear_password`, `clear_private_key`) / delete |
 | POST | `/api/connections/{id}/duplicate` | Copy on the server |
 | POST | `/api/connections/{id}/secret` | `{password, purpose: "show"\|"copy"}` → `{username, password, private_key, key_path, source: connection\|vault\|key_store\|bitwarden\|server_key, source_name}` (owner; the WRM or directory password, or a fresh step-up for SSO-only accounts; `allow_secret_export`; audited) |
-| GET / POST | `/api/connections/{id}/sudo` | The owner's sudo settings for this connection (needs the sudo permission): GET → `{enabled, mode, facilities, os_hint, has_password}`; POST `{enabled, mode: "current"\|"specific"\|"none", password?, facilities, os_hint}` stores them — the password is encrypted and never returned, step-up applies, audited as `connection.sudo_updated` |
 | POST | `/api/connections/{id}/name-from-hostname` | Reads the server's hostname (SSH) or DNS name and renames the connection → `{name, hostname}`; an unknown host key answers `409` with `hostkey` |
 | POST | `/api/connections/{id}/winrm-cert` | `{port?}` → `{pin, subject, issuer, not_after, names, trusted, trust_error, pinned, address}`: the RDP connection's WinRM HTTPS certificate, read without credentials, to pin as option `winrm_pin` |
 | POST | `/api/connections/bulk` | `{action: "move"\|"delete", ids, folder_id}` |
@@ -2857,7 +2856,7 @@ All endpoints (except sign-in, `/api/auth/config`, version and share pages) need
 
 Import files may be up to 20 MB (request bodies of `/api/config/import*` and `/api/inventory/*` up to 32 MB); larger ones get HTTP 413 with the size and the limit.
 
-Connections have `jump_id` (jump host connection id or `null`) and `web_path`; lists also return `route` (e.g. `"vpn-gw → bastion-dc1"`) and `tunnels` (number of configured tunnels). A connection with sudo settings also has `sudo` (`enabled`, `mode`, `facilities`, `os_hint`; the specific password only in an export that carries secrets).
+Connections have `jump_id` (jump host connection id or `null`) and `web_path`; lists also return `route` (e.g. `"vpn-gw → bastion-dc1"`) and `tunnels` (number of configured tunnels).
 
 **Remote desktop**
 
@@ -3085,8 +3084,8 @@ Connections also have `monitor` (live status on/off). The terminal WebSocket acc
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET / POST | `/api/admin/users` | Users (with `role`, `break_glass`, `teams`, `email`, `activation_pending`, `sudo_access`) / create `{username, password, role, email, invite, sudo_access, …}` (`invite` mails a link to choose the password; the answer then has `invited`) |
-| PUT / DELETE | `/api/admin/users/{id}` | `{role, is_admin, break_glass, disabled, display_name, sudo_access}` / delete; `?transfer_to=<id>` hands what the user owns to that account first |
+| GET / POST | `/api/admin/users` | Users (with `role`, `break_glass`, `teams`, `email`, `activation_pending`) / create `{username, password, role, email, invite, …}` (`invite` mails a link to choose the password; the answer then has `invited`) |
+| PUT / DELETE | `/api/admin/users/{id}` | `{role, is_admin, break_glass, disabled, display_name}` / delete; `?transfer_to=<id>` hands what the user owns to that account first |
 | GET | `/api/admin/users/{id}/handover` | What the user owns `{owned, suggested_user_id, suggested_username, suggested_reason, teams}` |
 | GET / POST | `/api/admin/oidc` | Identity providers (never the client secret), linked accounts and the redirect address / create a provider `{name, issuer, client_id, client_secret, scopes, redirect_uri, username_claim, require_mfa, mfa_values, require_context, jit, rules: [{claim, value, role, teams}], enabled}` (step-up) |
 | PUT / DELETE | `/api/admin/oidc/{id}` | Change a provider (fields optional; an empty `client_secret` keeps the stored one, `clear_secret` removes it) / remove it with its links (step-up) |
@@ -3253,8 +3252,6 @@ remote-manager/
   diag_dump.go    freeze diagnostics: goroutine dumps to <DB_PATH>.diag/ on stop/restart and from the /healthz + database watchdog
   security.go     server secret, encryption key management, security headers, CSRF, self-signed TLS, validation
   users.go        sign-in, 2FA step, sessions, password change, account administration
-  sudo.go         per-connection sudo access: stored settings, who may use them, sudo wrapping for scripts
-  sudo_prompts.go the "needs root" messages of the terminal hint, per operating system
   totp.go         TOTP (RFC 6238), QR code, recovery codes
   passkeys.go     passkeys: adding, sign-in, second step, unlock and step-up
   webauthn_core.go  WebAuthn verification (CBOR, COSE keys, signatures) without dependencies
