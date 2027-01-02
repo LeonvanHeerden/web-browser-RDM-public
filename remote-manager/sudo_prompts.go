@@ -134,7 +134,10 @@ func detectSudoSystem(cl *ssh.Client) (osFamily, locale string, err error) {
 	done := make(chan error, 1)
 	go func() { done <- sess.Run(sudoDetectCommand) }()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil {
+			return "", "", err
+		}
 	case <-time.After(sudoDetectTimeout):
 		return "", "", errors.New("the server did not answer in time")
 	}

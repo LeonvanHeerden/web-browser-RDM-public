@@ -399,7 +399,7 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 		combined = append(combined, chunk...)
 		if root := sudoPromptScan(sudoOS, combined); root && !sudoHinted {
 			sudoHinted = true
-			printTerm("\r\n\x1b[33m[sudo] This output says a command needs root. The connection's sudo settings answer password prompts, not errors.\x1b[0m\r\n")
+			printTerm("\r\n\x1b[33m[sudo] This output says a command needs root. WRM never types a password into the terminal: run it again with sudo and type your password.\x1b[0m\r\n")
 			auditLogRef(r, actorID, actorName, "terminal.sudo_hint", c.Name,
 				map[string]interface{}{"os": sudoOS}, auditRef{ConnID: c.ID, SessionID: int(ta.ID)})
 		}

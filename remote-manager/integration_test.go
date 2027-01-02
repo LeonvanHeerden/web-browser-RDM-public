@@ -210,6 +210,15 @@ func serveTestSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		case "shell":
 			req.Reply(true, nil)
 			go fakeShell(ch)
+		case "exec": // only the terminal's system check (detectSudoSystem)
+			if len(req.Payload) < 4 || string(req.Payload[4:]) != sudoDetectCommand {
+				req.Reply(false, nil)
+				continue
+			}
+			req.Reply(true, nil)
+			ch.Write([]byte("Linux\nLANG=hr_HR.UTF-8 LC_ALL= LC_MESSAGES=\n"))
+			ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+			ch.Close()
 		case "subsystem":
 			if len(req.Payload) > 4 && string(req.Payload[4:]) == "sftp" {
 				req.Reply(true, nil)

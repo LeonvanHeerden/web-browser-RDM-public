@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -12,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 // ─── validators and pure helpers ───────────────────────────
@@ -247,6 +251,66 @@ func TestTerminalSudoOS(t *testing.T) {
 	// a chosen family is used as it is
 	if os, _, err := terminalSudoOS("windows", detect); err != nil || os != "windows" || calls != 1 {
 		t.Errorf("chosen: os=%q calls=%d err=%v, want windows without detection", os, calls, err)
+	}
+}
+
+// A terminal on a connection with the default (Auto) OS family: the localized
+// "a password is required" message gives the hint, and a password prompt stays
+// unanswered.
+func TestSudoTerminalAutoHintAndNoAnswer(t *testing.T) {
+	srv := httptest.NewServer(newRouter())
+	defer srv.Close()
+	u := newTestUser(t, srv, "sudo-terminal", false)
+	if _, err := db.Exec(`UPDATE users SET sudo_access=1 WHERE id=?`, u.userID); err != nil {
+		t.Fatal(err)
+	}
+	connID := u.addConnection("sudo-terminal-host", startTestSSHServer(t))
+	if err := saveSudoConfig(db, &connectionSudo{ConnID: connID, Enabled: true, Mode: "current", Facilities: "scripts"}); err != nil {
+		t.Fatal(err)
+	}
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/ws/ssh?id="+strconv.Itoa(connID)+"&cols=200&rows=24",
+		http.Header{"Origin": {srv.URL}, "Cookie": {u.cookie.Name + "=" + u.cookie.Value}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	var text strings.Builder
+	waitFor := func(want string) {
+		t.Helper()
+		ws.SetReadDeadline(time.Now().Add(10 * time.Second))
+		for !strings.Contains(text.String(), want) {
+			_, msg, err := ws.ReadMessage()
+			if err != nil {
+				t.Fatalf("waiting for %q: %v; got %q", want, err, text.String())
+			}
+			text.Write(msg)
+		}
+	}
+	send := func(s string) {
+		t.Helper()
+		if err := ws.WriteMessage(websocket.BinaryMessage, []byte(s)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	waitFor("$ ")
+	send("echo sudo: nužna je lozinka\r")
+	waitFor("says a command needs root")
+
+	send("sudo true\r")
+	waitFor("[sudo] password for tester: ")
+	// nothing may answer the prompt: the server would print "password accepted"
+	ws.SetReadDeadline(time.Now().Add(time.Second))
+	for {
+		_, msg, err := ws.ReadMessage()
+		if err != nil {
+			break
+		}
+		text.Write(msg)
+	}
+	if strings.Contains(text.String(), "password accepted") {
+		t.Errorf("WRM answered a password prompt: %q", text.String())
 	}
 }
 
