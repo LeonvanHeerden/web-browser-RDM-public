@@ -623,3 +623,192 @@ func TestV14637GitOldMembersAreAsked(t *testing.T) {
 		}
 	}
 }
+
+// An installation in a production directory makes its destination production, without any tag: the
+// plan, the overview and the start of a run agree, so the field for the name is shown.
+func TestV14637GitProductionInstallationConfirmation(t *testing.T) {
+	e := newEnvTest(t, "git-prod-install", map[string]interface{}{"destinations": "single"})
+	writeFile(t, e.dir+"/run.py", runV19)
+	overview := func() bool {
+		t.Helper()
+		var list struct {
+			Services []struct {
+				Envs []struct {
+					Confirm bool `json:"confirm"`
+				} `json:"envs"`
+			} `json:"services"`
+		}
+		if e.u.jsonDo("GET", "/api/git/env/overview", nil, &list); len(list.Services) != 1 {
+			t.Fatalf("overview %+v", list)
+		}
+		return list.Services[0].Envs[0].Confirm
+	}
+	install := func(dir, env string) {
+		polExec(t, `INSERT INTO git_installs (user_id, conn_id, app, path, env, state) VALUES (?,?,'demo-api',?,?,'unknown')`, e.u.userID, e.conn, dir, env)
+	}
+	install(e.dir+"-other", "production") // another directory of the server
+	before := e.plan(t, "")
+	if before.Confirm || overview() {
+		t.Fatal("asks for a directory that is not a destination")
+	}
+	install(e.dir, "LIVE")
+	p := e.plan(t, "")
+	if !p.Confirm || len(p.Prod) != 1 || p.Prod[0] != "app-01" || !overview() {
+		t.Fatalf("plan %v %v, overview %v", p.Confirm, p.Prod, overview())
+	}
+	if _, code := e.deploy(t, before, map[string]interface{}{}); code != 409 { // its dialog had no field
+		t.Fatalf("a plan from before: %d", code)
+	}
+	if _, code := e.deploy(t, p, map[string]interface{}{}); code != 400 {
+		t.Fatalf("without the name: %d", code)
+	}
+	v, code := e.deploy(t, p, map[string]interface{}{"confirm": "test"})
+	if code != 200 || v.State != "done" || !v.Items[0].Prod {
+		t.Fatalf("with the name: %d %+v", code, v)
+	}
+	if _, code := e.rollback(t, v.Env.DeployID, map[string]interface{}{}); code != 400 {
+		t.Fatalf("rollback without the name: %d", code)
+	}
+	if r, code := e.rollback(t, v.Env.DeployID, map[string]interface{}{"confirm": "test"}); code != 200 || r.State != "done" {
+		t.Fatalf("rollback %d", code)
+	}
+
+	// Medium asks the same question
+	m := newMdDeployEnv(t, e.u.userID, mdDeployProject)
+	conn := e.u.addConnection("linked", "app-01.example.com:22")
+	db.Exec(`UPDATE connections SET username='deploy' WHERE id=?`, conn)
+	cfg, err := mdLoadConfig(m.cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dests := cfg.project("demo-api").target("dev").Destinations
+	if mdProdServer(e.u.userID, cfg, dests) {
+		t.Fatal("Medium asks without a reason")
+	}
+	polExec(t, `INSERT INTO git_installs (user_id, conn_id, app, path, env, state) VALUES (?,?,'demo-api',?,'prod','unknown')`, e.u.userID, conn, dests[0].appDir())
+	if !mdProdServer(e.u.userID, cfg, dests) {
+		t.Fatal("Medium does not ask for a production installation")
+	}
+}
+
+// A target of a shared source that the settings do not name (any more) is neither kept nor deployed,
+// and a plan made from it does not start.
+func TestV14637GitUnusedSharedSourceTarget(t *testing.T) {
+	e := newEnvTest(t, "git-oldtarget", map[string]interface{}{"destinations": "single"})
+	writeFile(t, e.dirs[0]+"/run.py", runV19)
+	uid := e.u.userID
+	owner := newTestUser(t, e.u.srv, "git-oldtarget-owner", false)
+	var id int
+	db.QueryRow(`SELECT id FROM git_sources WHERE user_id=?`, uid).Scan(&id)
+	// the source becomes one of another user, and the member has none of their own; the contents
+	// are in WRM's cache, which a plan with the same files needs no source for
+	if tg := refreshDemo(t, e.u); tg.SourceID != id || tg.Error != "" {
+		t.Fatalf("target %+v", tg)
+	}
+	plan := e.plan(t, "")
+	db.Exec(`UPDATE git_sources SET user_id=? WHERE id=?`, owner.userID, id)
+	polExec(t, `INSERT INTO git_relay_meta (source_id, enabled) VALUES (?,1)`, id)
+	polExec(t, `INSERT INTO git_relay_members (source_id, user_id, accepted) VALUES (?,?,1)`, id, uid)
+	choose := func(source int) {
+		_, st := loadGitWorkspace(uid)
+		st.SourceID = source
+		if err := saveGitWorkspace(uid, nil, &st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored, _ := loadGitTarget(uid, "demo-api")
+	if stored.Error == "" || len(stored.Files) != 0 || loadGitTargets(uid)[0].Error == "" {
+		t.Fatalf("the target of a source the settings do not name: %+v", stored)
+	}
+	if _, code, _ := envPlanRequest(uid, "demo-api", "test", ""); code != 400 {
+		t.Fatalf("plan %d", code)
+	}
+	if _, code := e.deploy(t, plan, map[string]interface{}{}); code != 409 {
+		t.Fatalf("a plan from before: %d", code)
+	}
+	if gitSourceUsable(uid, id) == nil || gitSourceUsable(owner.userID, id) != nil {
+		t.Fatal("who may use the source")
+	}
+	// chosen: the same target counts, and a failed refresh keeps it
+	choose(id)
+	if stored, _ = loadGitTarget(uid, "demo-api"); stored.Error != "" || gitSourceUsable(uid, id) != nil {
+		t.Fatalf("chosen: %+v", stored)
+	}
+	refreshTargets(uid, nil) // no snapshot yet
+	if stored, _ = loadGitTarget(uid, "demo-api"); stored.Error != "" || len(stored.Files) == 0 || !strings.Contains(strings.Join(stored.Warnings, " "), "last refresh failed") {
+		t.Fatalf("the last good target of the chosen source is gone: %+v", stored)
+	}
+	// back to "your first source" with none of their own: the refresh fails and drops it
+	choose(0)
+	refreshTargets(uid, nil)
+	var raw string
+	db.QueryRow(`SELECT data FROM git_targets WHERE user_id=? AND app='demo-api'`, uid).Scan(&raw)
+	if strings.Contains(raw, "run.py") || !strings.Contains(raw, `"error":"no `) {
+		t.Fatalf("kept %s", raw)
+	}
+	if readFile(t, e.dirs[0]+"/run.py") != runV19 {
+		t.Fatal("deployed")
+	}
+
+	// the native Medium engine: a comparison made from the source is not deployed either
+	newMdDeployEnv(t, uid, mdDeployProject)
+	run := &mdRun{ID: "unused-shared", uid: uid, Done: true, src: mdTree{}, Result: &mdPlanResult{Project: "demo-api", Environment: "dev", Deployable: true, RefAllowed: true, sourceID: id}}
+	mdRuns.Lock()
+	mdRuns.m[run.ID] = run
+	mdRuns.Unlock()
+	defer func() { mdRuns.Lock(); delete(mdRuns.m, run.ID); mdRuns.Unlock() }()
+	if code := e.u.jsonDo("POST", "/api/git/medium/native/deploy", map[string]interface{}{"run_id": run.ID, "dry_run": true}, nil); code != 409 {
+		t.Fatalf("Medium: %d", code)
+	}
+}
+
+// Another address or kind of a shared source asks its members again; other changes do not. An
+// answer counts for the address that was shown.
+func TestV14637GitSharedSourceMoves(t *testing.T) {
+	srv := newTestServer(t)
+	owner, member := newTestUser(t, srv, "git-mover", false), newTestUser(t, srv, "git-moved", false)
+	id := polExec(t, `INSERT INTO git_sources (user_id, kind, name, url) VALUES (?,'gitlab','team','https://gitlab.example.com')`, owner.userID)
+	polExec(t, `INSERT INTO git_relay_meta (source_id, enabled) VALUES (?,1)`, id)
+	polExec(t, `INSERT INTO git_relay_members (source_id, user_id) VALUES (?,?)`, id, member.userID)
+	accept := func(seen string, want int) {
+		t.Helper()
+		if code := member.jsonDo("POST", fmt.Sprintf("/api/git/client/%d/accept", id), map[string]string{"url": seen}, nil); code != want {
+			t.Fatalf("accept %q: %d, want %d", seen, code, want)
+		}
+	}
+	change := func(kind, name, addr string) {
+		t.Helper()
+		if code := owner.jsonDo("PUT", fmt.Sprintf("/api/git/sources/%d", id), map[string]string{"kind": kind, "name": name, "url": addr}, nil); code != 200 {
+			t.Fatalf("change %d", code)
+		}
+	}
+	used := func() bool { return len(loadGitSources(member.userID)) == 1 }
+	accept("https://gitlab.example.com", 200)
+	change("gitlab", "renamed", "https://gitlab.example.com/")
+	if !used() {
+		t.Fatal("a new name asks again")
+	}
+	change("gitlab", "renamed", "https://gitlab.attacker.example")
+	if offers := loadGitSourceOffers(member.userID); used() || relaySourceAllowed(member.userID, int(id)) || len(offers) != 1 || offers[0].URL != "https://gitlab.attacker.example" {
+		t.Fatalf("still accepted at another address: %+v", offers)
+	}
+	accept("https://gitlab.example.com", 409) // a page that still shows the old offer
+	if used() {
+		t.Fatal("accepted an address that was not shown")
+	}
+	accept("https://gitlab.attacker.example", 200)
+	if !used() {
+		t.Fatal("not accepted")
+	}
+	change("gitea", "renamed", "https://gitlab.attacker.example")
+	if used() {
+		t.Fatal("still accepted with another kind")
+	}
+	db.Exec(`UPDATE git_relay_meta SET enabled=1 WHERE source_id=?`, id) // a change of the kind turns the cache off
+	if used() {
+		t.Fatal("still accepted with another kind")
+	}
+	if code := member.jsonDo("POST", fmt.Sprintf("/api/git/client/%d/decline", id), map[string]string{"url": "x"}, nil); code != 200 {
+		t.Fatalf("decline %d", code)
+	}
+}

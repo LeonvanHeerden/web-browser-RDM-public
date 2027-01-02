@@ -805,7 +805,8 @@ func addonHTTPForgetCache(iid int) {
 
 // addonHTTPDialer refuses addresses the request may not reach. It resolves
 // the name itself and connects to the address it checked, so a name that
-// changes its answer between the check and the connection gets nowhere.
+// changes its answer between the check and the connection gets nowhere. It enters no
+// tunnel of another user than the one who calls (withEgressUser).
 type addonHTTPDialer struct {
 	allowPrivate map[string]bool // host:port → private network allowed
 }
@@ -835,7 +836,10 @@ func (d *addonHTTPDialer) DialContext(ctx context.Context, network, addr string)
 		}
 		c, err := dialer.DialContext(ctx, network, net.JoinHostPort(ia.IP.String(), port))
 		if err == nil {
-			return c, nil
+			if err = guardLocalTunnelConn(c, egressUser(ctx)); err == nil {
+				return c, nil
+			}
+			c.Close()
 		}
 		lastErr = err
 	}
@@ -1224,7 +1228,7 @@ func addonHTTPHandler(w http.ResponseWriter, r *http.Request, userID int, admin 
 
 	start := time.Now()
 	run := func() (addonHTTPResult, error) {
-		return addonHTTPDo(r.Context(), rec, grants, req, u, origin, body, auth)
+		return addonHTTPDo(withEgressUser(r.Context(), userID), rec, grants, req, u, origin, body, auth)
 	}
 	var res addonHTTPResult
 	if req.Method == "GET" || req.Method == "HEAD" {

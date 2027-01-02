@@ -231,6 +231,10 @@ func mdAPIDeploy(w http.ResponseWriter, r *http.Request, uid int) {
 		jsonError(w, "this plan was already deployed; compare again", 409)
 		return
 	}
+	if err := gitSourceUsable(uid, res.sourceID); err != nil { // the source may have changed since the comparison
+		jsonError(w, err.Error(), 409)
+		return
+	}
 	if !in.DryRun {
 		switch {
 		case !mdNativeAllowed(uid):
@@ -260,7 +264,7 @@ func mdAPIDeploy(w http.ResponseWriter, r *http.Request, uid int) {
 		jsonError(w, err.Error(), 400)
 		return
 	}
-	if !in.DryRun && in.Confirm != res.Environment && mdProdServer(uid, cfg, target.Destinations) { // tagged since the comparison
+	if !in.DryRun && in.Confirm != res.Environment && mdProdServer(uid, cfg, target.Destinations) { // since the comparison
 		jsonError(w, "a destination is a production server now; compare again and type the environment name ("+res.Environment+") to confirm", 400)
 		return
 	}

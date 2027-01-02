@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // ─── SHARING MODEL ───────────────────────────────────
@@ -1572,11 +1573,18 @@ func participantHasName(shareID int, pkey string) bool {
 	return name != ""
 }
 
-// cleanDisplayName keeps printable characters only and limits the length.
+// invisibleRune: a character that shows nothing by itself (zero width, text direction, variation
+// selectors).
+func invisibleRune(r rune) bool {
+	return unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// cleanDisplayName keeps printable characters only and limits the length. Invisible characters go
+// as well: with them a name looks like another one. An emoji joined of several falls apart into these.
 func cleanDisplayName(s string) string {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(s) {
-		if r >= 32 && r != 127 && r != '<' && r != '>' {
+		if !unicode.IsControl(r) && r != '<' && r != '>' && !invisibleRune(r) {
 			b.WriteRune(r)
 		}
 	}

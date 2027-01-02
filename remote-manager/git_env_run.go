@@ -83,6 +83,7 @@ func createEnvRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 	now := time.Now()
 	label := gitRunLabel(now)
 	var plan *gitEnvPlan
+	prod := loadProdPlaces(userID)
 	p.Items = nil
 	switch p.Kind {
 	case "update", "upgrade":
@@ -101,6 +102,9 @@ func createEnvRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 		}
 		if len(plan.Errors) > 0 {
 			return 0, 400, errors.New(strings.Join(plan.Errors, "; "))
+		}
+		if err := gitSourceUsable(userID, plan.target.SourceID); err != nil {
+			return 0, 409, err
 		}
 		if !refAllowed(plan.target, env.AllowedRefs) {
 			return 0, 400, fmt.Errorf("%s is not allowed in %s", refName(plan.target), env.Name)
@@ -157,7 +161,7 @@ func createEnvRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 			if _, _, err := envSelection(dp, excl, e.DeleteRemoved); err != nil {
 				return 0, 400, err
 			}
-			p.Items = append(p.Items, envItem(userID, app.Name, env.Name, dp.Index, dp.ConnID, dp.Server, dp.Path, dp.StateDir, dp.Fingerprint))
+			p.Items = append(p.Items, envItem(userID, prod, app.Name, env.Name, dp.Index, dp.ConnID, dp.Server, dp.Path, dp.StateDir, dp.Fingerprint))
 		}
 		e.Dests = selected
 		p.Targets = map[string]gitTarget{app.Name: plan.target}
@@ -189,7 +193,7 @@ func createEnvRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 			if err != nil {
 				return 0, 400, err
 			}
-			p.Items = append(p.Items, envItem(userID, app.Name, env.Name, i, conn.ID, d.Server, d.Path, envStateDir(*env, app.Name, d.Path), ""))
+			p.Items = append(p.Items, envItem(userID, prod, app.Name, env.Name, i, conn.ID, d.Server, d.Path, envStateDir(*env, app.Name, d.Path), ""))
 		}
 		e.Dests = dests
 		e.PlanID, e.Exclude, e.DeleteRemoved = "", nil, false
@@ -198,6 +202,9 @@ func createEnvRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 	}
 	if !e.DryRun && !confirmed {
 		for _, it := range p.Items {
+			if it.Prod && plan != nil && !plan.Confirm { // since the comparison
+				return 0, 409, fmt.Errorf("%s is a production server now: compare again and type the environment name %q to confirm", it.ConnName, env.Name)
+			}
 			if it.Prod {
 				return 0, 400, fmt.Errorf("%s is a production server: type the environment name %q to confirm", it.ConnName, env.Name)
 			}
@@ -231,12 +238,11 @@ func createEnvRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 	return id, 200, nil
 }
 
-func envItem(userID int, app, env string, idx, connID int, server, p, stateDir, fp string) *gitRunItem {
-	it := &gitRunItem{ConnID: connID, ConnName: server, App: app, Path: p, Env: env, Dest: idx, StateDir: stateDir, Fingerprint: fp, State: "pending", Log: []gitStepLog{}}
+func envItem(userID int, prod prodPlaces, app, env string, idx, connID int, server, p, stateDir, fp string) *gitRunItem {
+	it := &gitRunItem{ConnID: connID, ConnName: server, App: app, Path: p, Env: env, Dest: idx, StateDir: stateDir, Fingerprint: fp, Prod: prod.prod(connID, p), State: "pending", Log: []gitStepLog{}}
 	if list := loadGitInstalls(userID, false, "i.conn_id=? AND i.path=?", connID, p); len(list) == 1 {
-		it.InstallID, it.Units, it.Prod = list[0].ID, list[0].Units, isProdInstall(list[0])
+		it.InstallID, it.Units = list[0].ID, list[0].Units
 	}
-	it.Prod = it.Prod || prodConn(connID)
 	return it
 }
 
@@ -556,6 +562,9 @@ func (run *gitRun) envDeployItem(it *gitRunItem) error {
 	t, ok := run.P.Targets[it.App]
 	if !ok {
 		return fmt.Errorf("no target for %s", it.App)
+	}
+	if err := gitSourceUsable(run.UserID, t.SourceID); err != nil {
+		return err
 	}
 	cat := envCatalog(run.UserID, e.App, e.Env)
 	app, env, err := findEnv(cat, e.App, e.Env)

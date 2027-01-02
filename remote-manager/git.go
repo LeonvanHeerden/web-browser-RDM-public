@@ -342,6 +342,8 @@ func (t gitTarget) brief() gitTargetBrief {
 		Error: t.Error, ComputedAt: t.ComputedAt, APICalls: t.APICalls}
 }
 
+// loadGitTarget returns the stored target of a service. One that came from a shared source the user
+// does not use (any more) has only an error.
 func loadGitTarget(userID int, app string) (gitTarget, bool) {
 	var data string
 	if db.QueryRow(`SELECT data FROM git_targets WHERE user_id=? AND app=?`, userID, app).Scan(&data) != nil {
@@ -351,7 +353,38 @@ func loadGitTarget(userID int, app string) (gitTarget, bool) {
 	if json.Unmarshal([]byte(data), &t) != nil {
 		return gitTarget{}, false
 	}
-	return t, true
+	return t.ifUsable(userID), true
+}
+
+func (t gitTarget) ifUsable(userID int) gitTarget {
+	if err := gitSourceUsable(userID, t.SourceID); err != nil {
+		return gitTarget{App: t.App, Error: err.Error(), Files: map[string]gitTargetFile{}, ComputedAt: t.ComputedAt}
+	}
+	return t
+}
+
+// gitSourceUsable: what WRM deploys comes from the user's own sources or from the shared one that
+// they accepted and that their settings name (pickSources, mdFindSource). Plans, reviews and stored
+// targets are checked again when they are used. A deleted source has no content left.
+func gitSourceUsable(userID, id int) error {
+	var owner int
+	var name string
+	err := db.QueryRow(`SELECT user_id, name FROM git_sources WHERE id=?`, id).Scan(&owner, &name)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return errDatabaseDown{err}
+	}
+	if (owner != userID || loadGitRelayMeta(id).OwnerID > 0) && !relaySourceAllowed(userID, id) {
+		return fmt.Errorf("shared Git source access has been removed")
+	}
+	if owner != userID {
+		if _, st := loadGitWorkspace(userID); st.SourceID != id {
+			return fmt.Errorf("the shared Git source %s is not the one chosen in your settings: choose it there, or refresh the targets", name)
+		}
+	}
+	return nil
 }
 
 func loadGitTargets(userID int) []gitTargetBrief {
@@ -360,14 +393,18 @@ func loadGitTargets(userID int) []gitTargetBrief {
 	if err != nil {
 		return out
 	}
-	defer rows.Close()
+	var list []gitTarget
 	for rows.Next() {
 		var data string
 		rows.Scan(&data)
 		var t gitTarget
 		if json.Unmarshal([]byte(data), &t) == nil {
-			out = append(out, t.brief())
+			list = append(list, t)
 		}
+	}
+	rows.Close()
+	for _, t := range list {
+		out = append(out, t.ifUsable(userID).brief())
 	}
 	return out
 }
@@ -479,7 +516,8 @@ func refreshTargets(userID int, apps []string) ([]gitTarget, []gitTargetChange) 
 			changes = append(changes, gitTargetChange{App: t.App, Old: old.Version, New: t.Version})
 		}
 		if t.Error != "" {
-			// keep the last good target for comparisons, but record the error
+			// keep the last good target for comparisons, but record the error (not one of a shared
+			// source that is not used any more: loadGitTarget returns an error for it)
 			if old, ok := loadGitTarget(userID, t.App); ok && old.Error == "" {
 				old.Error = ""
 				old.Warnings = append([]string{"last refresh failed: " + t.Error}, nonNil(old.Warnings)...)
@@ -818,6 +856,12 @@ func apiGitHandler(w http.ResponseWriter, r *http.Request) {
 				tx.Exec(`DELETE FROM git_relay_cache WHERE source_id=?`, id)
 				tx.Exec(`DELETE FROM git_blobs WHERE source_id=?`, id)
 				tx.Exec(`DELETE FROM git_trees WHERE source_id=?`, id)
+				// the members accepted the old address: ask them again. After the row of git_relay_meta,
+				// which apiGitRelay locks as well before it reads who accepted.
+				if _, err := tx.Exec(`UPDATE git_relay_members SET accepted=0 WHERE source_id=?`, id); err != nil {
+					jsonError(w, "Cannot update source", 500)
+					return
+				}
 			}
 			if err := tx.Commit(); err != nil {
 				jsonError(w, "Cannot update source", 500)

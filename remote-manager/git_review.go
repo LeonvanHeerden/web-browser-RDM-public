@@ -47,7 +47,7 @@ func loadGitReview(uid, install int, kind, ref, ticket string) (gitTarget, error
 	if src.Kind != "bundle" && target.Source != src.Kind+":"+src.URL {
 		return target, fmt.Errorf("source changed since review; review the plan again")
 	}
-	return target, nil
+	return target, gitSourceUsable(uid, target.SourceID)
 }
 func reviewedContentHash(t gitTarget) string {
 	t.ComputedAt = ""
