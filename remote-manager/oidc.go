@@ -566,11 +566,11 @@ func directoryStoreMapping(tx *allOrNothing, r *http.Request, userID int, m oidc
 	if m.Role != u.Role {
 		last := false
 		if u.IsAdmin && m.Role != userRoleAdmin {
-			var admins int
-			if admins, tx.err = activeAdminCount(tx); tx.err != nil {
+			var others int
+			if others, tx.err = activeAdminCount(tx, userID); tx.err != nil {
 				return
 			}
-			last = admins <= 1
+			last = others == 0
 		}
 		if last {
 			tx.then(func() {
@@ -606,8 +606,13 @@ func directoryStoreMapping(tx *allOrNothing, r *http.Request, userID int, m oidc
 
 // oidcEndIdentity ends a directory user's access; with an error the identity still counts.
 func oidcEndIdentity(identityID, userID int, reason string) error {
-	_, err := endUserAccess(nil, userID, 0, reason, func(tx *allOrNothing) {
+	return oidcEndIdentityBy(nil, identityID, userID, reason)
+}
+
+func oidcEndIdentityBy(r *http.Request, identityID, userID int, reason string) error {
+	_, err := endUserAccess(r, userID, 0, reason, func(tx *allOrNothing) {
 		tx.Exec(`UPDATE user_identities SET revoked=1 WHERE id=?`, identityID)
+		revokeOffIdentities(tx, userID)
 	})
 	if err != nil {
 		logLine("end the directory access of user %d: %v", userID, err)
@@ -1078,7 +1083,8 @@ func apiOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 			unknown(err)
 			return
 		} else if len(steps) > 0 {
-			to := "/#sso-mfa=" + url.QueryEscape(newMFATokenFor(u.ID, identityID))
+			// The token carries the identity, so the new session is tied to it and revalidated.
+			to := "/#sso-mfa=" + url.QueryEscape(newMFAToken(u, identityID))
 			if slices.Contains(steps, "passkey") {
 				to += "&steps=" + strings.Join(steps, ",")
 			}
@@ -1194,22 +1200,6 @@ func oidcSaveIdentity(tx *allOrNothing, userID, providerID int, subject string, 
 	return id
 }
 
-// After a directory sign-in, an account with local 2FA (and a provider that does not prove MFA)
-// confirms its code on the sign-in page; the signed MFA token then carries the identity, so the
-// new session is tied to it and revalidated.
-func newMFATokenFor(userID, identityID int) string {
-	payload := fmt.Sprintf("%d.%d.%s~%d", userID, time.Now().Add(5*time.Minute).Unix(), randomToken(12), identityID)
-	return payload + "." + signValue("mfa", payload)
-}
-
-// oidcMFAIdentity reads the identity from an MFA token's nonce (0 for a password sign-in).
-func oidcMFAIdentity(nonce string) int {
-	if i := strings.LastIndex(nonce, "~"); i >= 0 {
-		return atoiOr(nonce[i+1:], 0)
-	}
-	return 0
-}
-
 // ─── revalidation ────────────────────────────────────
 
 func oidcRevalidateLoop() {
@@ -1221,9 +1211,19 @@ func oidcRevalidateLoop() {
 	}
 }
 
-// oidcRevalidateOnce checks every directory identity that has a sign-in session.
+// oidcRevalidateOnce checks the directory identities of everybody who has access: a sign-in
+// session, an AI connection or a share. At a provider that is off there is nobody to ask.
 func oidcRevalidateOnce() {
-	ids, err := readIDs(db, `SELECT DISTINCT i.id FROM user_identities i JOIN auth_sessions a ON a.identity_id=i.id WHERE i.revoked=0`)
+	for _, p := range oidcProviders(false) {
+		if !p.Enabled {
+			oidcEndOff(nil, p) // what saveOIDCProvider could not end, and sign-ins that were on their way
+		}
+	}
+	ids, err := readIDs(db, `SELECT i.id FROM user_identities i JOIN users u ON u.id=i.user_id WHERE i.revoked=0 AND u.disabled=0
+		AND NOT EXISTS (SELECT 1 FROM oidc_providers p WHERE p.id=i.provider_id AND p.enabled=0)
+		AND (EXISTS (SELECT 1 FROM auth_sessions a WHERE a.user_id=i.user_id)
+			OR EXISTS (SELECT 1 FROM mcp_tokens m WHERE m.user_id=i.user_id AND m.revoked_at='' AND m.expires_at>?1)
+			OR EXISTS (SELECT 1 FROM share_links s WHERE s.owner_id=i.user_id AND s.active=1 AND (COALESCE(s.expires_at,'')='' OR s.expires_at>?1)))`, nowRFC())
 	if err != nil {
 		logLine("revalidate directory accounts: %v", err) // the next round reads them again
 		return
@@ -1251,11 +1251,79 @@ func oidcRevalidateOnce() {
 	}
 }
 
+// oidcEndOff ends the access of everybody who signs in only through a provider that is turned off,
+// like ldapEndOff. An account with a password of its own only loses the sessions that came through
+// the provider. With an error some still have access, and oidcRevalidateOnce repeats it.
+func oidcEndOff(r *http.Request, p *oidcProvider) error {
+	const reason = "the identity provider is turned off"
+	ids, err := readIDs(db, `SELECT i.id FROM user_identities i JOIN users u ON u.id=i.user_id WHERE i.provider_id=? AND i.revoked=0
+		AND (NOT `+localSignInSQL+` OR EXISTS (SELECT 1 FROM auth_sessions a WHERE a.identity_id=i.id)) AND NOT `+enabledOIDCSQL+` AND NOT `+enabledLDAPSQL, p.ID, localLoginPolicy())
+	if err != nil {
+		logLine("OIDC %s: read the accounts of a provider that is off: %v", p.Name, err)
+		return err
+	}
+	var failed error
+	for _, iid := range ids {
+		id, err := loadOIDCIdentity(`id=?`, iid)
+		var u *userRow
+		if err == nil {
+			u, err = loadUser("id=?", id.UserID)
+		}
+		local := false
+		if err == nil {
+			local, err = signsInLocally(db, id.UserID, 0)
+		}
+		if err == nil && !local {
+			err = oidcEndIdentityBy(r, id.ID, id.UserID, "the identity provider you sign in through was turned off")
+		} else if err == nil {
+			err = inTx(func(tx *allOrNothing) {
+				tx.Exec(`UPDATE user_identities SET revoked=1, last_error=? WHERE id=?`, reason, id.ID)
+				sessions := tx.ids(`DELETE FROM auth_sessions WHERE identity_id=? RETURNING id`, id.ID)
+				tx.then(func() { endSessions(idSet(sessions), signInEnded) })
+			})
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		} else if err != nil {
+			logLine("OIDC %s: end the access through a provider that is off: %v", p.Name, err)
+			failed = err
+			continue
+		}
+		auditLogAs(r, u.ID, u.Username, "oidc.access_ended", u.Username, map[string]string{"provider": p.Name, "reason": reason})
+	}
+	return failed
+}
+
+// oidcNotNeeded: the access of the account does not come from this identity. No session was opened
+// with it, and the person signs in with a WRM password or an identity that was verified lately.
+func oidcNotNeeded(id *oidcIdentity, grace time.Duration) (bool, error) {
+	var sessions, local int
+	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM auth_sessions WHERE identity_id=?), (SELECT COUNT(*) FROM users u WHERE u.id=? AND `+localSignInSQL+`)`,
+		id.ID, id.UserID, localLoginPolicy()).Scan(&sessions, &local); err != nil || sessions > 0 || local > 0 {
+		return sessions == 0 && local > 0, err
+	}
+	return otherIdentity(id.UserID, id.ID, 0, time.Now().Add(-grace).UTC().Format(time.RFC3339))
+}
+
 // oidcRevalidate checks one account. false: nothing was found out, the next round asks again.
 func oidcRevalidate(id *oidcIdentity, grace time.Duration) (done bool) {
 	done = true
 	username := usernameOf(id.UserID)
+	unneeded, err := oidcNotNeeded(id, grace)
+	if err != nil {
+		logLine("revalidate a directory account: %v", err)
+		return false
+	}
 	end := func(reason string) {
+		if unneeded { // the link ends, the access stays
+			if _, err := db.Exec(`UPDATE user_identities SET revoked=1, last_check_at=?, last_error=? WHERE id=?`, nowRFC(), truncateStr(reason, 300), id.ID); err != nil {
+				logLine("end a directory link of user %d: %v", id.UserID, err)
+				done = false
+				return
+			}
+			auditLogAs(nil, id.UserID, username, "oidc.identity_ended", username, map[string]string{"reason": reason})
+			return
+		}
 		if oidcEndIdentity(id.ID, id.UserID, "Your directory account may no longer use WRM") != nil {
 			done = false // the next round ends it
 			return
@@ -1264,7 +1332,7 @@ func oidcRevalidate(id *oidcIdentity, grace time.Duration) (done bool) {
 	}
 	stale := func(errText string) {
 		db.Exec(`UPDATE user_identities SET last_check_at=?, last_error=? WHERE id=?`, nowRFC(), truncateStr(errText, 300), id.ID)
-		if t, ok := parseTS(id.LastOKAt); !ok || time.Since(t) > grace {
+		if t, ok := parseTS(id.LastOKAt); !unneeded && (!ok || time.Since(t) > grace) {
 			end("not verified with the identity provider for longer than oidc_unverified_hours: " + truncateStr(errText, 200))
 		}
 	}
@@ -1273,9 +1341,12 @@ func oidcRevalidate(id *oidcIdentity, grace time.Duration) (done bool) {
 		logLine("revalidate a directory account: %v", err) // the provider said nothing about the account
 		return false
 	}
-	if err != nil || !p.Enabled {
-		end("identity provider removed or turned off")
+	if err != nil {
+		end("identity provider removed")
 		return done
+	}
+	if !p.Enabled { // since the round began
+		return oidcEndOff(nil, p) == nil
 	}
 	if id.Refresh == "" {
 		stale("no refresh token (add offline_access to the scopes)")
@@ -1394,7 +1465,10 @@ func apiAdminOIDCHandler(w http.ResponseWriter, r *http.Request) {
 			answerNotFound(w, "Not found", err)
 			return
 		}
-		if err := oidcUnlink(r, adminID, id); err != nil {
+		if err := oidcUnlink(r, adminID, id); errors.Is(err, errLastAdmin) {
+			noAdminLeft(w)
+			return
+		} else if err != nil {
 			unchanged(w, "unlink a directory account", err)
 			return
 		}
@@ -1436,6 +1510,16 @@ func apiAdminOIDCHandler(w http.ResponseWriter, r *http.Request) {
 			answerNotFound(w, "Not found", err)
 			return
 		}
+		// Off first: nobody signs in through it while its accounts are unlinked.
+		if err := inTx(func(tx *allOrNothing) {
+			tx.keepsAdmin(func() { tx.Exec(`UPDATE oidc_providers SET enabled=0 WHERE id=?`, p.ID) })
+		}); errors.Is(err, errLastAdmin) {
+			noAdminLeft(w)
+			return
+		} else if err != nil {
+			unchanged(w, "delete an identity provider", err)
+			return
+		}
 		ids, err := readIDs(db, `SELECT id FROM user_identities WHERE provider_id=?`, p.ID)
 		for _, iid := range ids {
 			var id *oidcIdentity
@@ -1452,7 +1536,7 @@ func apiAdminOIDCHandler(w http.ResponseWriter, r *http.Request) {
 			_, err = db.Exec(`DELETE FROM oidc_providers WHERE id=?`, p.ID)
 		}
 		if err != nil {
-			notStored(w, "delete an identity provider", "The identity provider was not removed; some of its accounts may be unlinked.", err)
+			notStored(w, "delete an identity provider", "The identity provider is turned off but was not removed; some of its accounts may be unlinked.", err)
 			return
 		}
 		auditLog(r, adminID, "oidc.provider_deleted", p.Name, nil)
@@ -1462,22 +1546,42 @@ func apiAdminOIDCHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// oidcUnlink removes a directory link; the directory sessions of that account end.
+// oidcUnlink removes a directory link and ends the account's access through it, like ldapUnlink:
+// everything when the person has no other way to sign in, otherwise the sessions opened with it.
 func oidcUnlink(r *http.Request, adminID int, id *oidcIdentity) error {
-	const reason = "Your directory sign-in was removed"
-	return inTx(func(tx *allOrNothing) {
-		tx.Exec(`DELETE FROM user_identities WHERE id=?`, id.ID)
-		sessions := tx.ids(`DELETE FROM auth_sessions WHERE identity_id=? RETURNING id`, id.ID)
-		ssoOnly := 0
-		tx.scan(`SELECT COALESCE(sso_only,0) FROM users WHERE id=?`, []interface{}{id.UserID}, &ssoOnly)
-		tx.then(func() {
-			endSessions(idSet(sessions), reason)
-			if ssoOnly == 1 {
-				disconnectUserEverywhere(id.UserID, adminID, reason)
-			}
-			auditLog(r, adminID, "oidc.identity_unlinked", usernameOf(id.UserID), map[string]string{"subject": id.Subject})
+	u, err := loadUser("id=?", id.UserID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	other, err := otherIdentity(id.UserID, id.ID, 0, "")
+	if err != nil {
+		return err
+	}
+	local, err := signsInLocally(db, id.UserID, 0)
+	if err != nil {
+		return err
+	}
+	ends := u != nil && !local && !other
+	unlink := func(tx *allOrNothing) {
+		tx.keepsAdmin(func() { tx.Exec(`DELETE FROM user_identities WHERE id=?`, id.ID) })
+		if ends {
+			revokeOffIdentities(tx, id.UserID)
+		}
+	}
+	if ends {
+		_, err = endUserAccess(r, id.UserID, adminID, "your directory sign-in was removed", unlink)
+	} else {
+		err = inTx(func(tx *allOrNothing) {
+			unlink(tx)
+			sessions := tx.ids(`DELETE FROM auth_sessions WHERE identity_id=? RETURNING id`, id.ID)
+			tx.then(func() { endSessions(idSet(sessions), "Your directory sign-in was removed") })
 		})
-	})
+	}
+	if err != nil {
+		return err
+	}
+	auditLog(r, adminID, "oidc.identity_unlinked", usernameOf(id.UserID), map[string]string{"subject": id.Subject})
+	return nil
 }
 
 func idSet(ids []int) map[int]bool {
@@ -1627,19 +1731,26 @@ func saveOIDCProvider(w http.ResponseWriter, r *http.Request, adminID, id int) {
 	now := nowRFC()
 	var err error
 	if id == 0 {
-		var res sql.Result
-		res, err = db.Exec(`INSERT INTO oidc_providers (name, issuer, client_id, client_secret, scopes, redirect_uri, username_claim, require_mfa, mfa_values, require_context, accept_no_auth_time, jit, rules, enabled, created_at, updated_at)
+		err = inTx(func(tx *allOrNothing) {
+			tx.keepsAdmin(func() {
+				id = tx.insert(`INSERT INTO oidc_providers (name, issuer, client_id, client_secret, scopes, redirect_uri, username_claim, require_mfa, mfa_values, require_context, accept_no_auth_time, jit, rules, enabled, created_at, updated_at)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.Name, p.Issuer, p.ClientID, secret, p.Scopes, p.RedirectURI, p.UsernameClaim,
-			boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.RequireContext), boolToInt(p.AcceptNoAuthTime), boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, now)
-		if err == nil {
-			nid, _ := res.LastInsertId()
-			id = int(nid)
-		}
+					boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.RequireContext), boolToInt(p.AcceptNoAuthTime), boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, now)
+			})
+		})
 	} else {
 		// What was seen of auth_time belongs to this issuer and application.
-		_, err = db.Exec(`UPDATE oidc_providers SET auth_time_seen=CASE WHEN issuer=? AND client_id=? THEN auth_time_seen ELSE '' END,
+		err = inTx(func(tx *allOrNothing) {
+			tx.keepsAdmin(func() {
+				tx.Exec(`UPDATE oidc_providers SET auth_time_seen=CASE WHEN issuer=? AND client_id=? THEN auth_time_seen ELSE '' END,
 			name=?, issuer=?, client_id=?, client_secret=?, scopes=?, redirect_uri=?, username_claim=?, require_mfa=?, mfa_values=?, require_context=?, accept_no_auth_time=?, jit=?, rules=?, enabled=?, updated_at=? WHERE id=?`,
-			p.Issuer, p.ClientID, p.Name, p.Issuer, p.ClientID, secret, p.Scopes, p.RedirectURI, p.UsernameClaim, boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.RequireContext), boolToInt(p.AcceptNoAuthTime), boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, id)
+					p.Issuer, p.ClientID, p.Name, p.Issuer, p.ClientID, secret, p.Scopes, p.RedirectURI, p.UsernameClaim, boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.RequireContext), boolToInt(p.AcceptNoAuthTime), boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, id)
+			})
+		})
+	}
+	if errors.Is(err, errLastAdmin) {
+		noAdminLeft(w)
+		return
 	}
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
@@ -1650,6 +1761,12 @@ func saveOIDCProvider(w http.ResponseWriter, r *http.Request, adminID, id int) {
 		return
 	}
 	auditLog(r, adminID, "oidc.provider_saved", p.Name, map[string]interface{}{"issuer": p.Issuer, "enabled": p.Enabled, "rules": len(p.Rules), "jit": p.JIT, "require_mfa": p.RequireMFA, "require_context": p.RequireContext, "accept_no_auth_time": p.AcceptNoAuthTime, "cred_changed": secretChanged})
+	if !p.Enabled {
+		if err := oidcEndOff(r, p); err != nil {
+			notStored(w, "end the access through an identity provider", "The identity provider is off, but some of its accounts still have access; WRM ends it within minutes.", err)
+			return
+		}
+	}
 	saved, _ := loadOIDCProvider(id)
 	jsonOK(w, oidcProviderJSON(saved, r))
 }

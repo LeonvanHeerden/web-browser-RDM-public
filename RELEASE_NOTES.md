@@ -1,17 +1,28 @@
-## Web Remote Manager PRO v14.63.6 - the AI guard closes gaps in read-only mode
+## Web Remote Manager PRO v14.63.7 - fixes of the security audit for accounts, Git, tunnels and shares
 
 ### Security
+
+- **Shared Git sources** must be accepted and chosen in your Git settings before a deployment uses them. **Members: do this after the update.**
+- **Deployments to production** (`env:prod`) need the typed environment name in all Git and Medium ways.
+- **LDAP or OIDC turned off** ends the access of the people who can sign in only through it. WRM refuses changes that leave no administrator who can sign in.
+- **New recovery codes** need the second factor, not only the password.
+- **Tunnels:** requests WRM makes itself no longer enter the local tunnel of another user.
+- **Recordings** that were changed afterwards are refused.
+
+### Upgrade
+
+Use WRM's update action or replace the executable/container with the matching [v14.63.7](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.7) download. Two new database columns, no new settings. **If you use shared Git sources, LDAP or single sign-on, read [UPGRADING](docs/UPGRADING.md) first.**
+
+[Full changelog](CHANGELOG.md)
+
+## Included from v14.63.6 - the AI guard closes gaps in read-only mode
+
+#### Security
 
 - **AI assistant and MCP:** in read-only and ask mode some commands that run a program or change something went without an approval (for example `tar If "program" x.tar -t` or `docker --version rm -f web`). **Update if you use the AI assistant or MCP.**
 - Variables and environments of processes that may hold secrets are no longer shown without a question.
 - The profile *AI rookie* refuses deleting commands however they are written.
 - In automatic mode, `cd /srv/app && make build` asks although `make build` is allowed: use `make -C /srv/app build`.
-
-### Upgrade
-
-Use WRM's update action or replace the executable/container with the matching [v14.63.6](https://github.com/vedranius/web-browser-RDM-public/releases/tag/v14.63.6) download. No database change and no new settings. **With LDAP and a version before v14.63.3, read [UPGRADING](docs/UPGRADING.md) first:** groups outside the group base no longer count.
-
-[Full changelog](CHANGELOG.md)
 
 ## Included from v14.63.5 - a first start that fails cleanly
 

@@ -242,7 +242,7 @@ func opencodeFetch(ctx context.Context, pkg, version, dst string) (string, error
 		if err := guardEgressURL(u); err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		req, err := http.NewRequestWithContext(withEgressUser(ctx, egressAdmins), http.MethodGet, u, nil)
 		if err != nil {
 			return nil, err
 		}

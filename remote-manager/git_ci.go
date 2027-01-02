@@ -84,12 +84,12 @@ func initGitCISchema() {
 
 // ciClient is an HTTP client for a CI or artifact URL: pinned TLS for self-signed servers and
 // no redirects to another host (the auth header must not leave it).
-func ciClient(raw string) (*http.Client, *url.URL, error) {
+func ciClient(userID int, raw string) (*http.Client, *url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
 		return nil, nil, fmt.Errorf("enter an address like https://ci.example.com/…")
 	}
-	tr := egressHTTPTransport()
+	tr := egressHTTPTransportFor(userID)
 	if u.Scheme == "https" {
 		tr.TLSClientConfig = pinnedTLSConfig("ci://", u.Host, Connection{})
 	}
@@ -611,7 +611,7 @@ func fetchGitFeed(r *http.Request, f gitFeed) (string, *bundleImportResult, erro
 }
 
 func doFetchGitFeed(f gitFeed) (string, *bundleImportResult, error) {
-	client, _, err := ciClient(f.URL)
+	client, _, err := ciClient(f.userID, f.URL)
 	if err != nil {
 		return "", nil, err
 	}
@@ -669,9 +669,7 @@ func gitFeedsTick(now time.Time) {
 		if err == nil && now.Sub(last) < time.Duration(f.IntervalMinutes)*time.Minute {
 			continue
 		}
-		var exists int
-		db.QueryRow(`SELECT COUNT(*) FROM users WHERE id=?`, f.userID).Scan(&exists)
-		if exists == 0 || !runsHere(f.userID) {
+		if !gitChecksAllowed(f.userID) || !runsHere(f.userID) { // also: a disabled or deleted account
 			continue
 		}
 		go fetchGitFeed(nil, f)
@@ -739,7 +737,7 @@ func triggerPipeline(userID int, pl gitPipeline, p ciParams) (*ciRun, error) {
 	tok := decryptValue(pl.token)
 	switch pl.Kind {
 	case "jenkins":
-		client, base, err := ciClient(pl.URL)
+		client, base, err := ciClient(userID, pl.URL)
 		if err != nil {
 			return nil, err
 		}
@@ -767,7 +765,7 @@ func triggerPipeline(userID int, pl gitPipeline, p ciParams) (*ciRun, error) {
 		if err != nil {
 			return nil, err
 		}
-		client, base, err := ciClient(api)
+		client, base, err := ciClient(userID, api)
 		if err != nil {
 			return nil, err
 		}
@@ -823,7 +821,7 @@ func pollPipeline(userID int, pl gitPipeline, run *ciRun) (done, ok bool, err er
 		return true, true, nil // nothing to follow (Jenkins sent no queue item)
 	}
 	tok := decryptValue(pl.token)
-	client, base, err := ciClient(run.pollURL)
+	client, base, err := ciClient(userID, run.pollURL)
 	if err != nil {
 		return false, false, err
 	}
@@ -1049,7 +1047,7 @@ func apiGitCI(w http.ResponseWriter, r *http.Request, userID int, rest string, p
 			return true
 		}
 		in.URL, in.Name, in.HeaderName = strings.TrimSpace(in.URL), strings.TrimSpace(in.Name), strings.TrimSpace(in.HeaderName)
-		if _, _, err := ciClient(in.URL); err != nil {
+		if _, _, err := ciClient(userID, in.URL); err != nil {
 			jsonError(w, err.Error(), 400)
 			return true
 		}
@@ -1102,6 +1100,10 @@ func apiGitCI(w http.ResponseWriter, r *http.Request, userID int, rest string, p
 		jsonOK(w, gitState(userID))
 
 	case len(parts) == 3 && parts[0] == "feeds" && parts[2] == "fetch" && r.Method == http.MethodPost:
+		if !gitChecksAllowed(userID) {
+			jsonError(w, "Checks are not allowed for your account", 403)
+			return true
+		}
 		id, _ := strconv.Atoi(parts[1])
 		l := scanGitFeeds("id=? AND user_id=?", id, userID)
 		if len(l) == 0 {
@@ -1184,7 +1186,7 @@ func apiGitCI(w http.ResponseWriter, r *http.Request, userID int, rest string, p
 			jsonError(w, "Kind must be jenkins or gitlab", 400)
 			return true
 		}
-		if _, _, err := ciClient(in.URL); err != nil {
+		if _, _, err := ciClient(userID, in.URL); err != nil {
 			jsonError(w, err.Error(), 400)
 			return true
 		}

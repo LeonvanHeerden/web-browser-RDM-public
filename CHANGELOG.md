@@ -1,3 +1,31 @@
+## [14.63.7] - 2027-01-02
+
+The second part of the security audit: sign-in, tunnels, Git, shares, recordings and the release itself. The first part is v14.63.6.
+
+### Security
+
+- **Git, shared sources:** whoever shared a Git source with you decided what your next deployment from it ran, without you agreeing. A shared source now has to be accepted first, and is used only when your Git settings name it. Another address asks again. **Members of shared sources: accept the source and choose it in the Git settings.**
+- **Git, production:** environment and Medium deployments, upgrades and rollbacks to servers tagged `env:prod` need the typed environment name, also when the environment has another name.
+- **Git on servers:** temporary files have names nobody can guess and are never opened through a link that another user of the server made. Bundles have a limit for the unpacked size (1 GB, 200,000 entries). Copying a file from another installation does not follow links.
+- **Second factor:** new recovery codes need a code from the authenticator app, an unused recovery code or a passkey, not only the password. A sign-in that waits for its second factor ends when the access of the account ends. A break-glass account cannot turn off its last second factor.
+- **LDAP or OIDC turned off or removed:** the people who can sign in only through it lose their access, including AI connections. Before, sessions from LDAP went on.
+- **No lockout:** WRM refuses a change after which no administrator could sign in: turning a provider off or on, the policy for local sign-in, making an account break-glass that has no WRM password, and disabling, demoting, stopping or deleting the last one.
+- **Tunnels:** requests WRM makes itself (chain checks, storages, NetBox, Git servers and CI, network tools, BMC, Zabbix, AI providers, addons) no longer enter the local tunnel of another user.
+- **First start:** a web page that points its own host name at this computer (DNS rebinding) cannot register the first administrator without the setup code.
+- **Recordings** that were changed after the session are refused, with the audit entry `recording.integrity_failed`.
+- **Shares:** a role given earlier in a room no longer outlives the role a member gets later. The list shows the role each person really has. Letting more people use a saved credential needs a confirmation. Subfolders made by members follow the depth limit.
+- **Guests** cannot use the name of an account without the mark `(guest)`, or hide characters in their name.
+- **Accounts:** the link in a confirmation mail no longer opens an account that an administrator stopped. SCIM refuses an `active` it cannot read, and keeps the state when it is left out.
+- **Password reset on the server:** a request (`confirm`) is used once and ends after 24 hours.
+- **Addons:** a personal addon that an administrator turns off stays off when its owner updates it at the same moment. Paths with `..;` are refused. Only real WebSocket connections are without the limits of a request.
+- **Other:** artifact feeds stop with the account. The owner of a session sees only their own audit entries of it. Cells of CSV exports cannot start a formula through an address, and `WRM_TRUST_PROXY=1` takes only real addresses from the headers.
+- **Releases:** a release is built only from a version on `main`, and the signed checksums come from the run that built the files.
+
+### Database
+
+- Two new columns (`git_relay_members.accepted`, `users.access_epoch`), added at the first start. No new settings. The previous version still starts on the database.
+- Tests: `v14637_auth_test.go`, `v14637_git_test.go`, `v14637_net_test.go`, `v14637_share_test.go` and others.
+
 ## [14.63.6] - 2027-01-02
 
 The first part of a new security audit: what the AI assistant and MCP clients may run without a question.

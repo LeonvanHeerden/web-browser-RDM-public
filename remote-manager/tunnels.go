@@ -263,8 +263,8 @@ var proxyTunnelIdle = 30 * time.Minute
 // tunnelConnectGrace: "connect" tunnels stop this long after the last terminal closed.
 var tunnelConnectGrace = 15 * time.Second
 
-// localListenerOwner returns the owner of a running tunnel that listens on the WRM machine
-// on port (0 = none).
+// localListenerOwner returns the owner of a tunnel that listens on the WRM machine on port
+// (0 = none), also while it still connects.
 func (m *tunnelManager) localListenerOwner(port int) int {
 	m.mu.Lock()
 	runs := make([]*tunnelRun, 0, len(m.runs))
@@ -335,10 +335,17 @@ func guardLocalTunnelConn(conn net.Conn, userID int) error {
 	if !ok || !isLocalIP(addr.IP) {
 		return nil
 	}
-	if owner := tunnelMgr.localListenerOwner(addr.Port); owner != 0 && owner != userID {
-		return fmt.Errorf("port %d on this host belongs to another user's tunnel", addr.Port)
+	owner := tunnelMgr.localListenerOwner(addr.Port)
+	if owner == 0 || owner == userID || userID == egressAdmins && owner > 0 && isAdminUser(owner) {
+		return nil
 	}
-	return nil
+	return foreignTunnelError{addr.Port}
+}
+
+type foreignTunnelError struct{ port int }
+
+func (e foreignTunnelError) Error() string {
+	return fmt.Sprintf("port %d on this host belongs to another user's tunnel", e.port)
 }
 
 func (m *tunnelManager) get(key string) *tunnelRun {
@@ -535,7 +542,14 @@ func (t *tunnelRun) open() error {
 	var ln net.Listener
 	if t.def.Kind != "remote" {
 		// Listen first, so a busy port is reported at once.
+		// From here on others can connect to the port, long before the SSH login is done. The lock
+		// makes localListenerOwner wait until the address is noted.
+		t.mu.Lock()
 		l, err := net.Listen("tcp", net.JoinHostPort(t.def.BindHost, strconv.Itoa(t.def.BindPort)))
+		if err == nil {
+			t.boundAddr = l.Addr().String()
+		}
+		t.mu.Unlock()
 		if err != nil {
 			if strings.Contains(err.Error(), "address already in use") || strings.Contains(err.Error(), "Only one usage") {
 				return fmt.Errorf("port %d on %s is already in use", t.def.BindPort, t.def.BindHost)
@@ -548,6 +562,7 @@ func (t *tunnelRun) open() error {
 	if err != nil {
 		if ln != nil {
 			ln.Close()
+			t.unbound()
 		}
 		return err
 	}
@@ -561,19 +576,27 @@ func (t *tunnelRun) open() error {
 		ln = l
 	}
 	if err := t.adopt(client, rt, ln); err != nil {
+		t.unbound()
 		return err
 	}
-	t.mu.Lock()
-	t.boundAddr = ln.Addr().String()
 	if t.def.Kind == "remote" {
+		t.mu.Lock()
+		t.boundAddr = ln.Addr().String()
 		// The server reports the address it listens on; keep the configured host.
 		if _, p, err := net.SplitHostPort(ln.Addr().String()); err == nil {
 			t.boundAddr = net.JoinHostPort(t.def.BindHost, p)
 		}
+		t.mu.Unlock()
 	}
-	t.mu.Unlock()
 	go t.acceptLoop(ln)
 	return nil
+}
+
+// unbound: the listener was closed again, the port is free for others.
+func (t *tunnelRun) unbound() {
+	t.mu.Lock()
+	t.boundAddr = ""
+	t.mu.Unlock()
 }
 
 func (t *tunnelRun) acceptLoop(ln net.Listener) {

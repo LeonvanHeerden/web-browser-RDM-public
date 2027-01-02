@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -218,14 +219,21 @@ func usernameOf(userID int) string {
 // revokeUserSessions signs the user out everywhere but in exceptSessionID (0 = everywhere) and
 // ends what those sign-in sessions opened.
 func revokeUserSessions(userID int, exceptSessionID int) (int64, error) {
-	n, err := endSignIns(signInEnded, endUserSessionsSQL, userID, exceptSessionID)
-	if err != nil {
+	var sessions map[int]bool
+	if err := inTx(func(tx *allOrNothing) { sessions = endUserSessions(tx, userID, exceptSessionID) }); err != nil {
 		log.Printf("end the sign-in sessions of user %d: %v", userID, err)
+		return 0, err
 	}
-	return n, err
+	return endSessions(sessions, signInEnded), nil
 }
 
-const endUserSessionsSQL = `DELETE FROM auth_sessions WHERE user_id=? AND id != ? RETURNING id`
+// endUserSessions deletes the sign-in sessions of an account but exceptSessionID (0 = all), and
+// ends the sign-ins that still wait for their second step (newMFAToken). The caller ends what the
+// returned sessions have open (endSessions).
+func endUserSessions(tx *allOrNothing, userID, exceptSessionID int) map[int]bool {
+	tx.Exec(`UPDATE users SET access_epoch=access_epoch+1 WHERE id=?`, userID)
+	return idSet(tx.ids(`DELETE FROM auth_sessions WHERE user_id=? AND id != ? RETURNING id`, userID, exceptSessionID))
+}
 
 // changeSignIn stores a new password or second factor, signs the user out everywhere but in
 // exceptSessionID and revokes the AI connections: all of it or nothing. A new password must
@@ -355,6 +363,7 @@ type userRow struct {
 	Role          string // admin, auditor, operator or user
 	BreakGlass    bool
 	SSOOnly       bool // signs in only through a directory
+	AccessEpoch   int  // counts up when the sign-ins of the account end
 }
 
 func loadUser(where string, arg interface{}) (*userRow, error) { return loadUserFrom(db, where, arg) }
@@ -365,9 +374,9 @@ func loadUserFrom(d dbHandle, where string, arg interface{}) (*userRow, error) {
 	var role string
 	err := d.QueryRowContext(context.Background(), `SELECT id, username, password_hash, is_admin, disabled, totp_enabled, COALESCE(totp_secret,''), totp_last_step,
 		COALESCE(recovery_codes,''), must_change_password, failed_logins, COALESCE(locked_until,''), COALESCE(display_name,''),
-		created_at, COALESCE(last_login_at,''), COALESCE(last_login_ip,''), COALESCE(password_changed_at,''), COALESCE(role,''), COALESCE(break_glass,0), COALESCE(sso_only,0)
+		created_at, COALESCE(last_login_at,''), COALESCE(last_login_ip,''), COALESCE(password_changed_at,''), COALESCE(role,''), COALESCE(break_glass,0), COALESCE(sso_only,0), access_epoch
 		FROM users WHERE `+where, arg).Scan(&u.ID, &u.Username, &u.Hash, &isAdmin, &disabled, &totpEnabled, &u.TOTPSecret, &u.TOTPLastStep,
-		&u.Recovery, &mustChange, &u.FailedLogins, &u.LockedUntil, &u.DisplayName, &u.CreatedAt, &u.LastLoginAt, &u.LastLoginIP, &u.PasswordSetAt, &role, &breakGlass, &ssoOnly)
+		&u.Recovery, &mustChange, &u.FailedLogins, &u.LockedUntil, &u.DisplayName, &u.CreatedAt, &u.LastLoginAt, &u.LastLoginIP, &u.PasswordSetAt, &role, &breakGlass, &ssoOnly, &u.AccessEpoch)
 	if err != nil {
 		return nil, err
 	}
@@ -604,6 +613,50 @@ func confirmAccount(w http.ResponseWriter, r *http.Request, u *userRow, password
 	return false
 }
 
+// confirmSecondFactor asks for a code of the authenticator app or an unused recovery code. It
+// answers the refusal itself.
+func confirmSecondFactor(w http.ResponseWriter, r *http.Request, u *userRow, code string) bool {
+	g, refused := startConfirm(r, u)
+	if refused != "" {
+		jsonError(w, refused, 429)
+		return false
+	}
+	defer g.end()
+	method, _, err := consumeUserSecondFactor(u, strings.TrimSpace(code))
+	if err != nil {
+		jsonError(w, "Could not verify the code. Try again.", 500)
+		return false
+	}
+	if method == "" {
+		g.wrong("2fa")
+		jsonError(w, "Invalid verification code", 400)
+		return false
+	}
+	return true
+}
+
+// confirmPasskey checks a passkey of the account, used for this sign-in session (purpose
+// step_up). It answers the refusal itself.
+func confirmPasskey(w http.ResponseWriter, r *http.Request, s *authSession, u *userRow, p *passkeyProof) bool {
+	g, refused := startConfirm(r, u)
+	if refused != "" {
+		jsonError(w, refused, 429)
+		return false
+	}
+	defer g.end()
+	var wrong errPasskeyRefused
+	if _, err := p.check(r, s, "step_up"); errors.As(err, &wrong) {
+		g.wrong("passkey")
+		jsonError(w, "The passkey was not accepted: "+wrong.why, 403)
+		return false
+	} else if err != nil {
+		databaseDown(w, "check a passkey", err)
+		return false
+	}
+	g.right()
+	return true
+}
+
 // Two-factor step: after a correct password the browser gets a short-lived signed token
 // and must present it together with a TOTP or recovery code.
 var mfaAttempts = struct {
@@ -611,30 +664,59 @@ var mfaAttempts = struct {
 	m map[string]int
 }{m: map[string]int{}}
 
-func newMFAToken(userID int) string {
-	payload := fmt.Sprintf("%d.%d.%s", userID, time.Now().Add(5*time.Minute).Unix(), randomToken(12))
+// mfaToken is what the token says: the first step of this account was done, before its sign-ins
+// were ended the next time (Epoch).
+type mfaToken struct {
+	UserID   int
+	Epoch    int
+	Identity int // the directory identity of an OIDC sign-in, 0 for a password
+	Nonce    string
+}
+
+// newMFAToken is the token after the first step. u must be read before that step was checked: a
+// password that is reset meanwhile must not get a token of the time after.
+func newMFAToken(u *userRow, identityID int) string {
+	payload := fmt.Sprintf("%d.%d.%d.%d.%s", u.ID, time.Now().Add(5*time.Minute).Unix(), u.AccessEpoch, identityID, randomToken(12))
 	return payload + "." + signValue("mfa", payload)
 }
 
-func parseMFAToken(tok string) (int, string, bool) {
+func parseMFAToken(tok string) (t mfaToken, ok bool) {
 	i := strings.LastIndex(tok, ".")
 	if i < 0 {
-		return 0, "", false
+		return t, false
 	}
 	payload, sig := tok[:i], tok[i+1:]
 	if !verifySigned(sig, "mfa", payload) {
-		return 0, "", false
+		return t, false
 	}
 	parts := strings.Split(payload, ".")
-	if len(parts) != 3 {
-		return 0, "", false
+	if len(parts) != 5 {
+		return t, false
 	}
-	uid, _ := strconv.Atoi(parts[0])
 	exp, _ := strconv.ParseInt(parts[1], 10, 64)
-	if uid <= 0 || time.Now().Unix() > exp {
-		return 0, "", false
+	t = mfaToken{UserID: atoiOr(parts[0], 0), Epoch: atoiOr(parts[2], -1), Identity: atoiOr(parts[3], -1), Nonce: parts[4]}
+	if t.UserID <= 0 || t.Epoch < 0 || t.Identity < 0 || time.Now().Unix() > exp {
+		return mfaToken{}, false
 	}
-	return uid, parts[2], true
+	return t, true
+}
+
+const mfaStepExpired = "The sign-in step expired. Enter your password again."
+
+// stillValid: what the first step proved was not withdrawn since. u is the account as it is now.
+func (t mfaToken) stillValid(u *userRow) (bool, error) {
+	if t.UserID != u.ID || t.Epoch != u.AccessEpoch {
+		return false, nil
+	}
+	if stopped, err := readAccountStopped(u.ID); err != nil || stopped {
+		return false, err
+	}
+	if t.Identity == 0 {
+		return true, nil
+	}
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM user_identities i JOIN oidc_providers p ON p.id=i.provider_id WHERE i.id=? AND i.user_id=? AND i.revoked=0 AND p.enabled=1`, t.Identity, u.ID).Scan(&n)
+	return n > 0, err
 }
 
 func apiAuthConfigHandler(w http.ResponseWriter, r *http.Request) {
@@ -1002,14 +1084,14 @@ func apiAuthMFAHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, fmt.Sprintf("Too many failed attempts. Try again in %d s.", int(wait.Seconds())+1), 429)
 		return
 	}
-	uid, nonce, ok := parseMFAToken(payload.Token)
+	tok, ok := parseMFAToken(payload.Token)
 	if !ok {
-		jsonError(w, "The sign-in step expired. Enter your password again.", 401)
+		jsonError(w, mfaStepExpired, 401)
 		return
 	}
 	mfaAttempts.Lock()
-	mfaAttempts.m[nonce]++
-	attempts := mfaAttempts.m[nonce]
+	mfaAttempts.m[tok.Nonce]++
+	attempts := mfaAttempts.m[tok.Nonce]
 	if len(mfaAttempts.m) > 10000 {
 		mfaAttempts.m = map[string]int{}
 	}
@@ -1018,13 +1100,20 @@ func apiAuthMFAHandler(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Too many wrong codes. Enter your password again.", 401)
 		return
 	}
-	u, err := loadUser("id=?", uid)
+	u, err := loadUser("id=?", tok.UserID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		databaseDown(w, "sign-in, second step", err)
 		return
 	}
 	if err != nil || u.Disabled || !u.TOTPEnabled {
 		jsonError(w, "Invalid sign-in", 401)
+		return
+	}
+	if valid, err := tok.stillValid(u); err != nil {
+		databaseDown(w, "sign-in, second step", err)
+		return
+	} else if !valid {
+		jsonError(w, mfaStepExpired, 401)
 		return
 	}
 	g, refused := startGuess(r, u.Username, u)
@@ -1048,10 +1137,10 @@ func apiAuthMFAHandler(w http.ResponseWriter, r *http.Request) {
 	if method == "recovery_code" {
 		auditLogAs(r, u.ID, u.Username, "auth.recovery_code_used", "", map[string]int{"left": recoveryCodesLeft(remaining)})
 	}
-	if identityID := oidcMFAIdentity(nonce); identityID > 0 {
+	if tok.Identity > 0 {
 		// The second step of a directory sign-in: the session belongs to that identity.
 		proof := signedInNow()
-		proof.Identity = identityID
+		proof.Identity = tok.Identity
 		finishLoginAs(w, r, u, "oidc+"+method, proof)
 		return
 	}
@@ -1174,7 +1263,7 @@ func apiAuthPasswordHandler(w http.ResponseWriter, r *http.Request) {
 // POST /api/auth/2fa/setup                     → {secret, uri, qr}
 // POST /api/auth/2fa/enable  {code}            → {recovery_codes}
 // POST /api/auth/2fa/disable {password, code}
-// POST /api/auth/2fa/recovery {password}       → {recovery_codes}
+// POST /api/auth/2fa/recovery {password, code} or {passkey} → {recovery_codes}
 
 func apiAuth2FAHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -1199,8 +1288,10 @@ func apiAuth2FAHandler(w http.ResponseWriter, r *http.Request) {
 	var p struct {
 		Code     string `json:"code"`
 		Password string `json:"password"`
+
+		Passkey *passkeyProof `json:"passkey"`
 	}
-	json.NewDecoder(r.Body).Decode(&p)
+	json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&p)
 	switch action {
 	case "setup":
 		if u.TOTPEnabled {
@@ -1270,23 +1361,21 @@ func apiAuth2FAHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Two-factor authentication is required by the security policy", 403)
 			return
 		}
-		if !confirmAccount(w, r, u, p.Password, "2fa_disable") {
-			return
+		// As with removing a passkey: a break-glass account keeps its last second factor.
+		if u.BreakGlass {
+			pk := 0
+			if passkeyLoginMode() != "off" {
+				if pk, err = userPasskeyCount(u.ID); err != nil {
+					databaseDown(w, "read the second factors of an account", err)
+					return
+				}
+			}
+			if pk == 0 {
+				jsonError(w, "This is your only second factor, and a break-glass account must have one. Add a passkey first.", 403)
+				return
+			}
 		}
-		g, refused := startConfirm(r, u)
-		if refused != "" {
-			jsonError(w, refused, 429)
-			return
-		}
-		defer g.end()
-		method, _, err := consumeUserSecondFactor(u, p.Code)
-		if err != nil {
-			jsonError(w, "Could not verify the code. Try again.", 500)
-			return
-		}
-		if method == "" {
-			g.wrong("2fa")
-			jsonError(w, "Invalid verification code", 400)
+		if !confirmAccount(w, r, u, p.Password, "2fa_disable") || !confirmSecondFactor(w, r, u, p.Code) {
 			return
 		}
 		res, err := db.Exec(`UPDATE users SET totp_secret='', totp_enabled=0, totp_pending='', recovery_codes='' WHERE id=? AND totp_enabled=1 AND totp_secret=?`, u.ID, u.TOTPSecret)
@@ -1305,12 +1394,23 @@ func apiAuth2FAHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Two-factor authentication is not enabled", 400)
 			return
 		}
-		if !confirmAccount(w, r, u, p.Password, "2fa_recovery") {
+		// Each new code is a second factor, so the password alone must not give any. A passkey
+		// confirms by itself, as in the step-up; it also helps when the authenticator is lost.
+		if p.Passkey != nil {
+			if !confirmPasskey(w, r, s, u, p.Passkey) {
+				return
+			}
+		} else if !confirmAccount(w, r, u, p.Password, "2fa_recovery") || !confirmSecondFactor(w, r, u, p.Code) {
 			return
 		}
 		codes, hashed := newRecoveryCodes()
-		if _, err := db.Exec(`UPDATE users SET recovery_codes=? WHERE id=?`, hashed, u.ID); err != nil {
+		res, err := db.Exec(`UPDATE users SET recovery_codes=? WHERE id=? AND totp_enabled=1 AND totp_secret=?`, hashed, u.ID, u.TOTPSecret)
+		if err != nil {
 			unchanged(w, "store new recovery codes", err)
+			return
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			jsonError(w, "Two-factor settings changed. Try again.", 409)
 			return
 		}
 		auditLogAs(r, u.ID, u.Username, "auth.recovery_codes_regenerated", "", nil)
@@ -1410,24 +1510,67 @@ func apiUsersHandler(w http.ResponseWriter, r *http.Request) {
 
 // ─── ADMIN: USER MANAGEMENT ──────────────────────────
 
-func activeAdminCount(d dbHandle) (int, error) {
+// activeAdminCount counts the administrators who can still sign in: with the WRM password where
+// the policy allows it, or through a directory that is on (these refuse break-glass accounts).
+// except leaves accounts out.
+func activeAdminCount(d dbHandle, except ...int) (int, error) {
+	return activeAdminCountUnder(d, localLoginPolicy(), except...)
+}
+
+// activeAdminCountUnder counts as if localLoginPolicy() were policy.
+func activeAdminCountUnder(d dbHandle, policy int, except ...int) (int, error) {
+	q, args := `SELECT COUNT(*) FROM users u WHERE u.is_admin=1 AND u.disabled=0 AND (`+localSignInSQL+` OR COALESCE(u.break_glass,0)=0 AND (`+enabledOIDCSQL+` OR `+enabledLDAPSQL+`))`, []interface{}{policy}
+	for _, id := range except {
+		q += ` AND u.id<>?`
+		args = append(args, id)
+	}
 	var n int
-	err := d.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM users WHERE is_admin=1 AND disabled=0`).Scan(&n)
+	err := d.QueryRowContext(context.Background(), q, args...).Scan(&n)
 	return n, err
 }
 
-var errLastAdmin = errors.New("this is the last active administrator")
+var errLastAdmin = errors.New("this is the last active administrator who can sign in")
 
-// keepsAdmin ends the transaction when what it wrote leaves WRM without an active administrator.
-// Two of them can remove each other at the same time; only one of these changes may be stored.
-func (t *allOrNothing) keepsAdmin() {
+// keepsAdmin runs change and ends the transaction when it takes away the last administrator who
+// can sign in, or the last one that is active. When nobody could sign in before, the change is not
+// the reason: an administrator with an open session may still stop another one. Two can remove
+// each other at the same time; only one of these changes may be stored.
+func (t *allOrNothing) keepsAdmin(change func()) {
 	if t.err != nil {
 		return
 	}
-	n, err := activeAdminCount(t)
-	if t.err = err; err == nil && n == 0 {
+	signIn, active := t.adminCounts()
+	if t.err == nil {
+		change()
+	}
+	signInNow, activeNow := t.adminCounts()
+	if t.err == nil && (signIn > 0 && signInNow == 0 || active > 0 && activeNow == 0) {
 		t.err = errLastAdmin
 	}
+}
+
+func (t *allOrNothing) adminCounts() (signIn, active int) {
+	if t.err == nil {
+		signIn, t.err = activeAdminCount(t)
+	}
+	t.scan(`SELECT COUNT(*) FROM users WHERE is_admin=1 AND disabled=0`, nil, &active)
+	return signIn, active
+}
+
+// isLastAdmin: would WRM lose the last administrator who can sign in, or the last active one,
+// with this account?
+func isLastAdmin(id int) (bool, error) {
+	others, err := activeAdminCount(db, id)
+	if err != nil || others > 0 {
+		return false, err
+	}
+	all, err := activeAdminCount(db)
+	if err != nil || all > 0 {
+		return true, err
+	}
+	var active int
+	err = db.QueryRow(`SELECT COUNT(*) FROM users WHERE is_admin=1 AND disabled=0 AND id<>?`, id).Scan(&active)
+	return active == 0, err
 }
 
 // ensureAdminExists promotes the oldest account when no active administrator is left. It is one
@@ -1614,12 +1757,10 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	lastAdmin := false
 	if target.IsAdmin && !target.Disabled {
-		admins, err := activeAdminCount(db)
-		if err != nil {
+		if lastAdmin, err = isLastAdmin(id); err != nil {
 			databaseDown(w, "count the administrators", err)
 			return
 		}
-		lastAdmin = admins <= 1
 	}
 	switch {
 	case action == "" && r.Method == http.MethodPut:
@@ -1658,12 +1799,12 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		isAdmin := newRole == userRoleAdmin
 		if newRole != target.Role && target.IsAdmin && !isAdmin && (id == adminID || lastAdmin) {
-			jsonError(w, "You cannot remove admin rights from yourself or from the last administrator", 400)
+			jsonError(w, "You cannot remove admin rights from yourself or from the last administrator who can sign in", 400)
 			return
 		}
 		disable := p.Disabled != nil && *p.Disabled && !target.Disabled
 		if disable && (id == adminID || lastAdmin) {
-			jsonError(w, "You cannot disable yourself or the last administrator", 400)
+			jsonError(w, "You cannot disable yourself or the last administrator who can sign in", 400)
 			return
 		}
 		if p.RecordingLevel != nil {
@@ -1674,7 +1815,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		changes := map[string]interface{}{}
 		signOut := false
-		store := func(tx *allOrNothing) {
+		change := func(tx *allOrNothing) {
 			if newRole != target.Role {
 				tx.Exec(`UPDATE users SET is_admin=?, role=?, break_glass=CASE WHEN ?=1 THEN break_glass ELSE 0 END WHERE id=?`, boolToInt(isAdmin), storedRole(newRole), boolToInt(isAdmin), id)
 				changes["role"] = newRole
@@ -1694,6 +1835,9 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				changes["disabled"] = *p.Disabled
 			}
+			if p.Disabled != nil && *p.Disabled && dropActivation(tx, id) { // also when it waits for its first sign-in
+				changes["disabled"] = true
+			}
 			if p.DisplayName != nil {
 				tx.Exec(`UPDATE users SET display_name=? WHERE id=?`, truncateStr(strings.TrimSpace(*p.DisplayName), 80), id)
 				changes["display_name"] = *p.DisplayName
@@ -1702,14 +1846,31 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 				tx.Exec(`UPDATE users SET recording_level=? WHERE id=?`, *p.RecordingLevel, id)
 				changes["recording_level"] = *p.RecordingLevel
 			}
-			if disable || !isAdmin && target.IsAdmin {
-				tx.keepsAdmin()
+		}
+		breakGlass := p.BreakGlass != nil && *p.BreakGlass != target.BreakGlass
+		store := func(tx *allOrNothing) {
+			if !target.IsAdmin || !disable && isAdmin && !breakGlass {
+				change(tx)
+			} else {
+				tx.keepsAdmin(func() { change(tx) })
+			}
+			// Directories do not let a break-glass account in.
+			if breakGlass && *p.BreakGlass && (tx.err == nil || errors.Is(tx.err, errLastAdmin)) {
+				if local, err := signsInLocally(tx, id, 0); err != nil {
+					tx.err = err
+				} else if !local {
+					tx.err = errBreakGlassPassword
+				}
 			}
 		}
 		if disable {
 			ended, err := endUserAccess(r, id, adminID, "the account was disabled", store)
+			if errors.Is(err, errBreakGlassPassword) {
+				breakGlassNeedsPassword(w)
+				return
+			}
 			if errors.Is(err, errLastAdmin) {
-				jsonError(w, "You cannot disable yourself or the last administrator", 400)
+				jsonError(w, "You cannot disable yourself or the last administrator who can sign in", 400)
 				return
 			}
 			if err != nil {
@@ -1722,11 +1883,17 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 		} else {
 			var sessions map[int]bool
 			if err := inTx(func(tx *allOrNothing) {
-				if store(tx); tx.err == nil && signOut {
-					sessions, tx.err = deletedIDs(tx, endUserSessionsSQL, id, 0)
+				if store(tx); signOut {
+					sessions = endUserSessions(tx, id, 0)
 				}
-			}); errors.Is(err, errLastAdmin) {
-				jsonError(w, "You cannot remove admin rights from yourself or from the last administrator", 400)
+			}); errors.Is(err, errBreakGlassPassword) {
+				breakGlassNeedsPassword(w)
+				return
+			} else if errors.Is(err, errLastAdmin) && isAdmin { // break-glass was taken away
+				noAdminLeft(w)
+				return
+			} else if errors.Is(err, errLastAdmin) {
+				jsonError(w, "You cannot remove admin rights from yourself or from the last administrator who can sign in", 400)
 				return
 			} else if err != nil {
 				unchanged(w, "change an account", err)
@@ -1760,7 +1927,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, map[string]interface{}{"owned": ownedCounts(id), "suggested_user_id": to, "suggested_username": usernameOf(to), "suggested_reason": why, "teams": userTeams(id)})
 	case action == "" && r.Method == http.MethodDelete:
 		if id == adminID || lastAdmin {
-			jsonError(w, "You cannot delete your own account or the last administrator", 400)
+			jsonError(w, "You cannot delete your own account or the last administrator who can sign in", 400)
 			return
 		}
 		if !requireStepUp(w, r, "user_delete") {
@@ -1781,7 +1948,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 			auditLog(r, adminID, "admin.user_handover", target.Username, details)
 		}
 		if err := deleteUserCompletely(id); errors.Is(err, errLastAdmin) {
-			jsonError(w, "You cannot delete your own account or the last administrator", 400)
+			jsonError(w, "You cannot delete your own account or the last administrator who can sign in", 400)
 			return
 		} else if err != nil {
 			log.Printf("delete user %d: %v", id, err)
@@ -1876,10 +2043,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 func deleteUserCompletely(id int) error {
 	// Stopped first, so nothing opens while its data is removed.
 	if err := inTx(func(tx *allOrNothing) {
-		if tx.count(`UPDATE users SET disabled=1 WHERE id=? AND is_admin=1 AND disabled=0`, id) > 0 {
-			tx.keepsAdmin()
-		}
-		tx.Exec(`UPDATE users SET disabled=1 WHERE id=?`, id)
+		tx.keepsAdmin(func() { tx.Exec(`UPDATE users SET disabled=1 WHERE id=?`, id) })
 	}); err != nil {
 		return err
 	}

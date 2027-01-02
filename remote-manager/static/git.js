@@ -30,6 +30,8 @@ Object.assign(LANGS.en, { hf_runtime:'Runtime', hf_freshness:'Freshness', hf_sta
   git_discover: 'Discover', git_add_install: 'Add by hand', git_details: 'Details', git_forget: 'Forget', git_forget_q: 'Forget this installation? Discovery may find it again.',
   git_units: 'Units', git_no_units: 'No systemd or supervisor unit mentions this directory.', git_diff: 'Diff', git_diff_title: 'Server → target', git_binary: 'Binary file',
   git_no_diff: 'No differences in the text (line endings or whitespace only).', git_capped: 'Only the first 5000 files were checked.', git_files_only: 'Show only changes',
+  gso_title: 'Shared Git sources', gso_offer: '{owner} shares this source with you.', gso_h: 'Whoever shares a source decides what its repositories hold, so a deployment from it runs their code. Until you accept, it is not used anywhere.',
+  gso_accept: 'Accept', gso_accept_use: 'Accept and use', gso_in_use: 'Accepted. {name} is the source chosen in your settings now.', gso_decline: 'Decline', gso_accepted: 'Accepted. To deploy from it, choose it as the source in the settings.', gso_leave: 'Stop using', gso_leave_q: 'Stop using the shared source {name}?', gso_shared: 'shared with you', gso_waiting: 'waits for your answer', gso_auto: 'your first source',
   git_sources: 'Git sources', git_add_source: 'Add source', git_kind: 'Kind', git_url: 'Address', git_token: 'Read-only token', git_token_keep: 'leave empty to keep the stored token',
   git_test: 'Test', git_projects_found: '{n} projects', git_bundles: 'Offline bundles', git_import_bundle: 'Import bundle (.tar.gz)', git_bundle_age: 'created {d}',
   git_bundle_imported: 'Bundle imported: {n} files', git_source_mode: 'Targets from', git_mode_auto: 'Automatic (Git API, otherwise the newest bundle)', git_mode_live: 'Git API',
@@ -67,6 +69,8 @@ Object.assign(LANGS.hr, { hf_runtime:'Izvršavanje', hf_freshness:'Svježina', h
   git_discover: 'Pronađi', git_add_install: 'Dodaj ručno', git_details: 'Detalji', git_forget: 'Zaboravi', git_forget_q: 'Zaboraviti ovu instalaciju? Pretraga je može ponovno pronaći.',
   git_units: 'Jedinice', git_no_units: 'Nijedna systemd ili supervisor jedinica ne spominje ovaj direktorij.', git_diff: 'Razlike', git_diff_title: 'Server → cilj', git_binary: 'Binarna datoteka',
   git_no_diff: 'Nema razlika u tekstu (samo završeci redaka ili razmaci).', git_capped: 'Provjereno je samo prvih 5000 datoteka.', git_files_only: 'Prikaži samo promjene',
+  gso_title: 'Dijeljeni Git izvori', gso_offer: '{owner} dijeli ovaj izvor s vama.', gso_h: 'Tko dijeli izvor, odlučuje što je u njegovim repozitorijima, pa isporuka iz njega pokreće njegov kod. Dok ne prihvatite, izvor se nigdje ne koristi.',
+  gso_accept: 'Prihvati', gso_accept_use: 'Prihvati i koristi', gso_in_use: 'Prihvaćeno. {name} je sada izvor odabran u vašim postavkama.', gso_decline: 'Odbij', gso_accepted: 'Prihvaćeno. Za isporuke iz njega odaberite ga kao izvor u postavkama.', gso_leave: 'Prestani koristiti', gso_leave_q: 'Prestati koristiti dijeljeni izvor {name}?', gso_shared: 'dijeljen s vama', gso_waiting: 'čeka vaš odgovor', gso_auto: 'vaš prvi izvor',
   git_sources: 'Git izvori', git_add_source: 'Dodaj izvor', git_kind: 'Vrsta', git_url: 'Adresa', git_token: 'Token samo za čitanje', git_token_keep: 'ostavite prazno za zadržavanje spremljenog tokena',
   git_test: 'Testiraj', git_projects_found: '{n} projekata', git_bundles: 'Offline bundleovi', git_import_bundle: 'Uvezi bundle (.tar.gz)', git_bundle_age: 'izrađen {d}',
   git_bundle_imported: 'Bundle uvezen: {n} datoteka', git_source_mode: 'Ciljevi iz', git_mode_auto: 'Automatski (Git API, inače najnoviji bundle)', git_mode_live: 'Git API',
@@ -1205,7 +1209,7 @@ Object.assign(LANGS.hr, {
     $('git-check').title = s.can_check ? '' : t('git_no_checks');
     $('git-check').textContent = G.busy || jobRunning() ? t('git_checking') : t('git_check_now');
     const body = $('git-body');
-    if (G.tab === 'overview') body.innerHTML = overviewHTML();
+    if (G.tab === 'overview') body.innerHTML = offersHTML() + overviewHTML();
     else if (G.tab === 'services') body.innerHTML = servicesHTML();
     else if (G.tab === 'installs') body.innerHTML = installsHTML();
     else if (G.tab === 'functionality') body.innerHTML = functionalityHTML();
@@ -1894,14 +1898,39 @@ Object.assign(LANGS.hr, {
   }
 
   // ── settings ──
+  // Sources that others share with this user: nothing uses them until the user accepts. Shown in
+  // every view, because the settings cannot be reached from all of them. Who has no source of their
+  // own (and uses no other shared one) chooses it with the same button.
+  function offerUse(id) {
+    const s = G.state, st = s.settings;
+    return st.source_id === id || !s.sources.some(x => x.kind !== 'bundle' && (x.owned || x.id === st.source_id));
+  }
+  function offersHTML() {
+    const list = (G.state || {}).source_offers || [];
+    return list.length ? `<div class="g-card"><h3>${esc(t('gso_title'))}</h3><div class="g-mut" style="margin-bottom:6px">${esc(t('gso_h'))}</div>
+      <table>${list.map(o => `<tr><td style="overflow-wrap:anywhere"><b>${esc(o.name)}</b><div class="g-mono g-mut">${esc(o.url)}</div><div>${esc(tf('gso_offer', {owner: o.owner}))}</div></td>
+        <td style="white-space:nowrap"><button class="btn-sm" onclick="gitWorkspace.answerOffer(${o.id},true)">${esc(t(offerUse(o.id) ? 'gso_accept_use' : 'gso_accept'))}</button> <button class="btn-sec btn-sm" onclick="gitWorkspace.answerOffer(${o.id},false)">${esc(t('gso_decline'))}</button></td></tr>`).join('')}</table></div>` : '';
+  }
+  async function answerOffer(id, accept) {
+    const used = (G.state.sources || []).find(x => x.id === id);
+    if (used && !accept && !(await uiConfirm(tf('gso_leave_q', {name: used.name}), {okText: t('gso_leave')}))) return;
+    const offer = (G.state.source_offers || []).find(x => x.id === id), use = accept && offerUse(id);
+    // the address the user saw: after a change of it the offer is a new one
+    const r = await fetch(`/api/git/client/${id}/${accept ? 'accept' : 'decline'}`, json('POST', {url: (offer || {}).url || ''}));
+    if (!r.ok) { showToast(await apiError(r), 'error'); await load(); render(); return; }
+    G.state = await r.json();
+    if (use && G.state.settings.source_id !== id) { if (!(await putSettings({source_id: id}))) { render(); return; } } else render();
+    if (accept) showToast(use ? tf('gso_in_use', {name: (offer || {}).name || ''}) : t('gso_accepted'), 'success', 8000);
+  }
   function settingsHTML() {
     const s = G.state, st = s.settings, cat = s.catalog;
     const apiSources = s.sources.filter(x => x.kind !== 'bundle'), bundles = s.sources.filter(x => x.kind === 'bundle');
     const sshConns = sortedConns((conns || []).filter(c => c.protocol === 'SSH'));
     const sel = new Set(st.conn_ids || []);
-    return `<div class="g-card"><h3>${esc(t('git_sources'))}</h3>
-      ${apiSources.length ? `<table>${apiSources.map(x => `<tr><td><b>${esc(x.name)}</b> <span class="g-mut">${esc(x.kind)}</span><div class="g-mono g-mut">${esc(x.url)}</div>${x.client_cache?`<div class="g-mut">${esc(t(x.client_cache.complete?'gc_cached':'gc_missing'))} · #${x.client_cache.published||0} · ${esc(x.client_cache.at?fmtTime(x.client_cache.at):'—')}</div>`:''}${x.last_error ? `<div class="g-st s-error">${esc(x.last_error)}</div>` : ''}</td>
-        <td style="white-space:normal">${x.kind==='gitlab'?`<button class="btn-sec btn-sm" onclick="gitClient.open(${x.id})">${esc(t('gc_title'))}</button>`:''}<button class="btn-sec btn-sm" onclick="gitWorkspace.testSource(${x.id})">${esc(t('git_test'))}</button> <button class="btn-sec btn-sm" ${s.can_check ? '' : 'disabled'} ${x.owned&&!x.client_cache?'':'disabled'} onclick="gitWorkspace.webhook(${x.id})">${x.hook_id ? '🔔 ' : ''}${esc(t('git_webhook'))}</button> <button class="btn-sec btn-sm" ${x.owned?'':'disabled'} onclick="gitWorkspace.editSource(${x.id})">${esc(t('git_edit'))}</button> <button class="btn-danger btn-sm" ${x.owned?'':'disabled'} onclick="gitWorkspace.delSource(${x.id})">✕</button></td></tr>`).join('')}</table>` : ''}
+    const picked = apiSources.some(x => x.id === st.source_id), waiting = (s.source_offers || []).find(o => o.id === st.source_id);
+    return `${offersHTML()}<div class="g-card"><h3>${esc(t('git_sources'))}</h3>
+      ${apiSources.length ? `<table>${apiSources.map(x => `<tr><td><b>${esc(x.name)}</b> <span class="g-mut">${esc(x.kind)}${x.owned ? '' : ' · ' + esc(t('gso_shared'))}</span><div class="g-mono g-mut">${esc(x.url)}</div>${x.client_cache?`<div class="g-mut">${esc(t(x.client_cache.complete?'gc_cached':'gc_missing'))} · #${x.client_cache.published||0} · ${esc(x.client_cache.at?fmtTime(x.client_cache.at):'—')}</div>`:''}${x.last_error ? `<div class="g-st s-error">${esc(x.last_error)}</div>` : ''}</td>
+        <td style="white-space:normal">${x.kind==='gitlab'?`<button class="btn-sec btn-sm" onclick="gitClient.open(${x.id})">${esc(t('gc_title'))}</button>`:''}<button class="btn-sec btn-sm" onclick="gitWorkspace.testSource(${x.id})">${esc(t('git_test'))}</button> <button class="btn-sec btn-sm" ${s.can_check ? '' : 'disabled'} ${x.owned&&!x.client_cache?'':'disabled'} onclick="gitWorkspace.webhook(${x.id})">${x.hook_id ? '🔔 ' : ''}${esc(t('git_webhook'))}</button> <button class="btn-sec btn-sm" ${x.owned?'':'disabled'} onclick="gitWorkspace.editSource(${x.id})">${esc(t('git_edit'))}</button> ${x.owned?`<button class="btn-danger btn-sm" onclick="gitWorkspace.delSource(${x.id})">✕</button>`:`<button class="btn-sec btn-sm" onclick="gitWorkspace.answerOffer(${x.id},false)">${esc(t('gso_leave'))}</button>`}</td></tr>`).join('')}</table>` : ''}
       <div class="g-bar" style="margin-top:8px"><button class="btn-sec" onclick="gitWorkspace.editSource(0)">＋ ${esc(t('git_add_source'))}</button></div></div>
       <div class="g-card"><h3>${esc(t('git_bundles'))}</h3>
       ${bundles.length ? `<table>${bundles.map(x => `<tr><td><b>${esc(x.bundle_id || x.name)}</b> <span class="g-mut">${esc(tf('git_bundle_age', {d: x.created || '?'}))} · ${esc(x.created_by || '')}</span><div class="g-mono g-mut">${esc(x.origin || '')}</div><div class="g-mut">${esc((x.apps || []).join(', '))}</div></td>
@@ -1911,7 +1940,7 @@ Object.assign(LANGS.hr, {
       <div class="g-card"><h3>${esc(t('git_source_mode'))}</h3><div class="g-grid">
         <div><label>${esc(t('git_source_mode'))}</label><select id="gx-mode">${['auto', 'live', 'bundle'].map(m => `<option value="${m}" ${st.mode === m ? 'selected' : ''}>${esc(t('git_mode_' + m))}</option>`).join('')}</select></div>
         <div><label>${esc(t('git_mode_bundle'))}</label><select id="gx-bundle"><option value="0">${esc(t('git_newest_bundle'))}</option>${bundles.map(b => `<option value="${b.id}" ${st.bundle_id === b.id ? 'selected' : ''}>${esc(b.bundle_id || b.name)}</option>`).join('')}</select></div>
-        ${apiSources.length ? `<div><label>${esc(t('git_source'))}</label><select id="gx-source">${apiSources.map(x => `<option value="${x.id}" ${st.source_id === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>` : ''}
+        ${apiSources.length || waiting ? `<div><label>${esc(t('git_source'))}</label><select id="gx-source"><option value="0" ${picked || waiting ? '' : 'selected'}>${esc(t('gso_auto'))}</option>${waiting ? `<option value="${waiting.id}" selected>${esc(waiting.name)} (${esc(t('gso_waiting'))})</option>` : ''}${apiSources.map(x => `<option value="${x.id}" ${st.source_id === x.id ? 'selected' : ''}>${esc(x.name)}${x.owned ? '' : ` (${esc(t('gso_shared'))})`}</option>`).join('')}</select></div>` : ''}
         <div><label>${esc(t('git_history_depth'))}</label><input id="gx-depth" type="number" min="1" max="50" value="${st.history_depth}"></div></div></div>
       <div class="g-card"><h3>${esc(t('git_servers'))}</h3><div class="g-mut" style="margin-bottom:6px">${esc(t('git_servers_h'))}</div>
         <div class="g-bar"><input type="search" placeholder="${esc(t('git_filter'))}" oninput="gitWorkspace.filterConns(this.value)">
@@ -2650,7 +2679,7 @@ Object.assign(LANGS.hr, {
     return `<div class="g-card"><h3>${esc(t('git_feeds'))}</h3><div class="g-mut" style="margin-bottom:6px">${esc(t('git_feeds_h'))}</div>
       ${feeds.length ? `<table>${feeds.map(f => `<tr><td><b>${esc(f.name)}</b>${f.interval_minutes ? ` <span class="g-mut">⏱ ${f.interval_minutes} min</span>` : ''}<div class="g-mono g-mut">${esc(f.url)}</div>
         <div class="g-mut">${esc(t('git_feed_last'))}: ${f.last_ok_at ? esc(fmtTime(f.last_ok_at)) : esc(t('git_never'))}</div>${f.last_error ? `<div class="g-st s-error">${esc(f.last_error)}</div>` : ''}</td>
-        <td style="white-space:nowrap"><button class="btn-sec btn-sm" onclick="gitWorkspace.feedFetch(${f.id})">${esc(t('git_feed_fetch'))}</button> <button class="btn-sec btn-sm" onclick="gitWorkspace.editFeed(${f.id})">${esc(t('git_edit'))}</button> <button class="btn-danger btn-sm" onclick="gitWorkspace.delFeed(${f.id})">✕</button></td></tr>`).join('')}</table>` : ''}
+        <td style="white-space:nowrap"><button class="btn-sec btn-sm" ${G.state.can_check ? '' : 'disabled'} onclick="gitWorkspace.feedFetch(${f.id})">${esc(t('git_feed_fetch'))}</button> <button class="btn-sec btn-sm" onclick="gitWorkspace.editFeed(${f.id})">${esc(t('git_edit'))}</button> <button class="btn-danger btn-sm" onclick="gitWorkspace.delFeed(${f.id})">✕</button></td></tr>`).join('')}</table>` : ''}
       <div class="g-bar" style="margin-top:8px"><button class="btn-sec" onclick="gitWorkspace.editFeed(0)">＋ ${esc(t('git_add_feed'))}</button></div></div>`;
   }
   function editFeed(id) {
@@ -2937,7 +2966,7 @@ Object.assign(LANGS.hr, {
       env: {app: p.app, env: p.env, plan_id: p.id, exclude: [...E.excl], delete_removed: o.del, post_deploy: o.post, dry_run: dry}};
     if (dry) { envStart(body); return; }
     modal(`<h3>${esc(tf('genv_confirm_title', {app: p.app, v: (p.target || {}).version || '', env: p.env}))}</h3>
-      <div>${esc(t('genv_confirm_list'))}</div><ol>${p.dests.map(d => `<li><b>${esc(hn(d.server))}</b> <span class="g-mono">${esc(d.path)}</span> <span class="g-mut">${['new', 'changed', 'eol', 'removed'].filter(k => (d.counts || {})[k]).map(k => t('genv_fs_' + k) + ' ' + d.counts[k]).join(' · ')}</span></li>`).join('')}</ol>
+      <div>${esc(t('genv_confirm_list'))}</div><ol>${p.dests.map(d => `<li><b>${esc(hn(d.server))}</b>${(p.prod_servers || []).includes(d.server) ? `<span class="g-prod">${esc(t('git_prod'))}</span>` : ''} <span class="g-mono">${esc(d.path)}</span> <span class="g-mut">${['new', 'changed', 'eol', 'removed'].filter(k => (d.counts || {})[k]).map(k => t('genv_fs_' + k) + ' ' + d.counts[k]).join(' · ')}</span></li>`).join('')}</ol>
       ${E.excl.size ? `<div class="g-mut">${esc(tf('genv_n_excluded', {n: E.excl.size}))}</div>` : ''}${o.del ? `<div class="hint-box warn">${esc(tf('genv_delete_removed', {n: Math.max(0, ...p.dests.map(d => (d.counts || {}).removed || 0))}))}</div>` : ''}
       ${o.post ? `<div class="hint-box warn">${esc(t('genv_run_post'))} <code class="g-mono">${esc(p.post_deploy)}</code></div>` : ''}${o.restart ? `<div class="hint-box warn">${esc(t('genv_restart'))}</div>` : ''}
       ${p.confirm ? `<div class="g-conf"><label>${esc(tf('genv_type_env', {env: p.env}))}</label><input id="ge-conf" autocomplete="off"></div>` : ''}
@@ -3321,7 +3350,7 @@ Object.assign(LANGS.hr, {
     if (!body || G.mode !== 'medium') return;
     if (!body.querySelector('#medium-status')) {
       const fileBtn = (kind, id) => `<label class="btn-sec btn-sm"${id ? ` id="${id}"` : ''} tabindex="0" role="button" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.querySelector('input').click()}">⇪ ${esc(t('gm_import'))}<input type="file" accept=".zip" hidden onchange="gitWorkspace.mediumUpload('${kind}',this)"></label>`;
-      body.innerHTML = `<div class="g-card gm-overview"><h3>${esc(t('gm_two_title'))}</h3><div class="gm-two">
+      body.innerHTML = `<div id="gm-offers"></div><div class="g-card gm-overview"><h3>${esc(t('gm_two_title'))}</h3><div class="gm-two">
         <div><b>🛠 ${esc(t('gm_title'))}</b><p>${esc(t('gm_two_original'))}</p></div>
         <div><b>🔎 ${esc(t('mn_title'))}</b><p>${esc(t('gm_two_preview'))}</p></div></div></div>
       <details class="g-card" id="gm-original" open><summary class="gm-head"><h3>🛠 ${esc(t('gm_title'))}</h3><span id="gm-light"></span></summary>
@@ -3343,6 +3372,7 @@ Object.assign(LANGS.hr, {
       <div class="g-card" id="gm-activity"><div class="gm-head"><h3>📜 ${esc(t('gm_log_title'))}</h3><button class="btn-sec btn-sm" onclick="gitWorkspace.mediumActivity(true)">↻</button></div><p class="g-mut">${esc(t('gm_log_hint'))}</p><div id="gm-rows"></div></div>`;
       MS.lastOp = ''; MS.arranged = false;
     }
+    $('gm-offers').innerHTML = offersHTML();
     await mediumRefresh();
   }
   // several WRM nodes: the user's files are on the disk of another one
@@ -4130,7 +4160,7 @@ Object.assign(LANGS.hr, {
 
   function simpleHTML() {
     const ov = E.ov;
-    let html = `<div class="gs-wrap"><div class="hint-box">${esc(t('gs_intro'))}</div>
+    let html = `<div class="gs-wrap">${offersHTML()}<div class="hint-box">${esc(t('gs_intro'))}</div>
       <div class="g-bar" style="margin-bottom:10px"><button class="btn-sec btn-sm" onclick="gitWorkspace.simpleRefresh()">↻ ${esc(t('gs_refresh'))}</button><button class="btn-sec btn-sm" onclick="gitWorkspace.showFunctionality()">${esc(t('git_tab_functionality'))}</button>${vmdBox()}</div>`;
     if (!ov) return html + `<div class="hint-box">⏳</div></div>`;
     if (ov.services.length) html += simpleFilterHTML() + `<div id="gs-confidence">${simpleConfidenceHTML()}</div>`;
@@ -4651,7 +4681,7 @@ Object.assign(LANGS.hr, {
     actView, actLoad, actFilter, actCSV, histLoad, histFilter, histCSV, whereLoad, whereFilter, whereCSV,
     envRefresh, envFilter, envReset(){for(const k of Object.keys(EF))EF[k]='';envFilter('q','')}, envEdit, envEditAdd, envEditDel, envPlan, envRecompare, envShowAll, envToggle, envExclude, envClearExcl, envUnlock, envGo, envBack, envHistory, envRollback, envDoctor, wSvcRef, wSlotMode, wUnit, wCheckGo, localWarn, restartWarn, confirmCheck, showRun, cancelRun, loadRuns,
     ignoreLoad, ignoreMark, ignorePreview, ignoreDownload, ignoreSaveLists, ignoreMR, webhook, hookSet, editFeed, feedFetch, delFeed, pipelineKind,
-    editSource, testSource, delSource, importBundle, saveSettings, saveCatalogSettings, setRef, filterConns, selConns, closeModal, modalBack,
+    editSource, testSource, delSource, answerOffer, importBundle, saveSettings, saveCatalogSettings, setRef, filterConns, selConns, closeModal, modalBack,
     filter(k, v, debounce) { G.f[k] = v; clearTimeout(qTimer); if (debounce) qTimer = setTimeout(() => { render(); const i = document.querySelector('#git-body input[type=search]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); else render(); },
     toggleChanges(on) { G.onlyChanges = on; if (G.detail) details(G.detail.id); },
   };

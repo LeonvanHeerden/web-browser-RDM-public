@@ -294,11 +294,11 @@ func TestSignedValues(t *testing.T) {
 	if !verifySigned(sig, "a", "b") || verifySigned(sig, "a", "c") || verifySigned(sig, "ab") {
 		t.Fatalf("signature check wrong")
 	}
-	tok := newMFAToken(42)
-	if uid, _, ok := parseMFAToken(tok); !ok || uid != 42 {
+	tok := newMFAToken(&userRow{ID: 42}, 0)
+	if m, ok := parseMFAToken(tok); !ok || m.UserID != 42 {
 		t.Fatalf("mfa token not accepted")
 	}
-	if _, _, ok := parseMFAToken(strings.Replace(tok, "42.", "43.", 1)); ok {
+	if _, ok := parseMFAToken(strings.Replace(tok, "42.", "43.", 1)); ok {
 		t.Fatalf("tampered mfa token accepted")
 	}
 }

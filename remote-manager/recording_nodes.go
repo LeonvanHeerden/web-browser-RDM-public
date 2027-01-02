@@ -19,7 +19,8 @@ import (
 const streamRecording = "recording" // recordingAsk → the file as it is on the disk
 
 type recordingAsk struct {
-	Path string `json:"path"`
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256,omitempty"` // the checksum of its row; the node that has the file compares it
 }
 
 func init() {
@@ -34,13 +35,17 @@ func init() {
 			http.Error(w, "no such recording", http.StatusNotFound)
 			return
 		}
-		f, err := os.Open(abs) // #nosec G304 -- localRecording keeps it inside the recordings directory
+		f, _, err := openLocalRecording(abs, ask.Path, ask.SHA256)
+		if d := (*fileDamagedError)(nil); errors.As(err, &d) {
+			http.Error(w, d.reason, http.StatusUnprocessableEntity)
+			return
+		}
 		if err != nil {
 			http.Error(w, "the recording cannot be read", http.StatusInternalServerError)
 			return
 		}
 		defer f.Close()
-		if st, err := f.Stat(); err == nil {
+		if st, err := os.Stat(abs); err == nil {
 			w.Header().Set("Content-Length", strconv.FormatInt(st.Size(), 10))
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
@@ -51,7 +56,7 @@ func init() {
 }
 
 // openRecordingAtNode opens a recording that is on the disk of another node.
-func openRecordingAtNode(ctx context.Context, rel string) (io.ReadCloser, error) {
+func openRecordingAtNode(ctx context.Context, rel, sha string) (io.ReadCloser, error) {
 	c := cluster
 	if c == nil {
 		return nil, errRecordingMissing
@@ -74,9 +79,11 @@ func openRecordingAtNode(ctx context.Context, rel string) (io.ReadCloser, error)
 		return nil, &nodeAwayError{node}
 	}
 	for _, name := range ask {
-		resp, err := c.nodeOpen(ctx, name, streamRecording, recordingAsk{rel}, false)
+		resp, err := c.nodeOpen(ctx, name, streamRecording, recordingAsk{rel, sha}, false)
 		if no := (*nodeAnswer)(nil); errors.As(err, &no) && no.status == http.StatusNotFound {
 			continue
+		} else if no != nil && no.status == http.StatusUnprocessableEntity {
+			return nil, &fileDamagedError{no.text}
 		} else if err != nil {
 			logLine("recording %s at node %s: %v", rel, name, err)
 			return nil, &nodeAwayError{name}

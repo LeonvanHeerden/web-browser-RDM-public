@@ -32,6 +32,9 @@ import (
 
 const cliResetDelay = time.Hour
 
+// cliResetValid is how long a request can be used: after it was filed, and again after an approval.
+const cliResetValid = 24 * time.Hour
+
 func initCLIResetSchema() {
 	ensureTable("server_heartbeat", `CREATE TABLE IF NOT EXISTS server_heartbeat (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -178,10 +181,22 @@ func resetPasswordCLIWith(username string, reset2FA bool, code string) error {
 	return cliDoReset(u, reset2FA)
 }
 
+// expireCLIResets ends the requests that nobody used for cliResetValid: a pending one after it was
+// filed, an approved one after the approval. The next run of the command files a new request.
+func expireCLIResets(now time.Time) error {
+	_, err := db.Exec(`UPDATE cli_reset_requests SET status='expired'
+		WHERE status='pending' AND created_at <= ?1 OR status='approved' AND CASE WHEN decided_at='' THEN created_at ELSE decided_at END <= ?1`,
+		now.UTC().Add(-cliResetValid).Format(time.RFC3339))
+	return err
+}
+
 // cliResetConfirmed decides a reset in the confirm mode. It returns true when the reset may
 // happen now; otherwise the message says what is needed.
 func cliResetConfirmed(u *userRow, reset2FA bool, code, host string) (bool, string, error) {
 	now := time.Now().UTC()
+	if err := expireCLIResets(now); err != nil {
+		return false, "", err
+	}
 	// the user's own 2FA code proves the user asked for it
 	if code != "" {
 		if !u.TOTPEnabled {
@@ -193,20 +208,34 @@ func cliResetConfirmed(u *userRow, reset2FA bool, code, host string) (bool, stri
 				fmt.Sprintf("Reset lozinke korisnika %s na poslužitelju %s je odbijen: 2FA kod uz wrm -reset-password nije točan.", u.Username, host))
 			return false, "", fmt.Errorf("the 2FA code is not valid; the administrators were told")
 		}
-		db.Exec(`UPDATE cli_reset_requests SET status='done', decided_by=?, decided_at=? WHERE username=? AND status IN ('pending','approved')`, "2fa:"+u.Username, now.Format(time.RFC3339), u.Username)
+		if _, err := db.Exec(`UPDATE cli_reset_requests SET status='done', decided_by=?, decided_at=? WHERE username=? AND status IN ('pending','approved')`, "2fa:"+u.Username, now.Format(time.RFC3339), u.Username); err != nil {
+			return false, "", err // an open request would allow another reset
+		}
 		return true, "", nil
 	}
 	var id int64
 	var created, status string
 	var r2 int
 	err := db.QueryRow(`SELECT id, created_at, status, reset_2fa FROM cli_reset_requests WHERE username=? AND status IN ('pending','approved') ORDER BY id DESC LIMIT 1`, u.Username).Scan(&id, &created, &status, &r2)
+	if noRow(err) != nil {
+		return false, "", err
+	}
 	if err == nil {
 		ts, _ := time.Parse(time.RFC3339, created)
 		if status == "approved" || now.Sub(ts) >= cliResetDelay {
 			if reset2FA && r2 == 0 {
 				return false, "", fmt.Errorf("request %d did not ask to turn off 2FA; run the command without -reset-2fa, or reject that request in Admin → Security and file a new one", id)
 			}
-			db.Exec(`UPDATE cli_reset_requests SET status='done', decided_at=CASE WHEN decided_at='' THEN ? ELSE decided_at END WHERE id=?`, now.Format(time.RFC3339), id)
+			// Used once: another run of the command, or a rejection in between, takes it away.
+			res, err := db.Exec(`UPDATE cli_reset_requests SET status='done', decided_at=CASE WHEN decided_at='' THEN ? ELSE decided_at END WHERE id=? AND status=?`, now.Format(time.RFC3339), id, status)
+			if err != nil {
+				return false, "", err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return false, "", err
+			} else if n != 1 {
+				return false, "", fmt.Errorf("request %d was used or decided just now; run the command again", id)
+			}
 			return true, "", nil
 		}
 		left := cliResetDelay - now.Sub(ts)
@@ -220,9 +249,9 @@ func cliResetConfirmed(u *userRow, reset2FA bool, code, host string) (bool, stri
 	id, _ = res.LastInsertId()
 	auditLogAs(nil, 0, "cli", "admin.cli_reset_requested", u.Username, map[string]interface{}{"request": id, "reset_2fa": reset2FA, "host": host})
 	cliResetAlertText(u.Username, "requested",
-		fmt.Sprintf("A password reset of %s was requested on the server %s with wrm -reset-password (request %d). Approve or reject it in Admin → Security; unless it is rejected, it can take effect after one hour.", u.Username, host, id),
-		fmt.Sprintf("Na poslužitelju %s naredbom wrm -reset-password zatražen je reset lozinke korisnika %s (zahtjev %d). Odobri ga ili odbij u Admin → Sigurnost; ako se ne odbije, može se provesti nakon sat vremena.", host, u.Username, id))
-	return false, fmt.Sprintf("At this security level a reset on the server needs a confirmation. Request %d for %s was filed and every administrator was told.\nIt takes effect when another administrator approves it in Admin → Security, when you run this command again with -reset-code and %s's current 2FA code, or when you run it again after one hour (at %s) unless it was rejected.",
+		fmt.Sprintf("A password reset of %s was requested on the server %s with wrm -reset-password (request %d). Approve or reject it in Admin → Security; unless it is rejected, it can take effect after one hour. It expires after 24 hours.", u.Username, host, id),
+		fmt.Sprintf("Na poslužitelju %s naredbom wrm -reset-password zatražen je reset lozinke korisnika %s (zahtjev %d). Odobri ga ili odbij u Admin → Sigurnost; ako se ne odbije, može se provesti nakon sat vremena. Istječe nakon 24 sata.", host, u.Username, id))
+	return false, fmt.Sprintf("At this security level a reset on the server needs a confirmation. Request %d for %s was filed and every administrator was told.\nIt takes effect when another administrator approves it in Admin → Security, when you run this command again with -reset-code and %s's current 2FA code, or when you run it again after one hour (at %s) unless it was rejected. An unused request expires after 24 hours.",
 		id, u.Username, u.Username, now.Add(cliResetDelay).Local().Format("15:04")), nil
 }
 
@@ -318,6 +347,10 @@ func cliResetAlert(username string, reset2FA bool) bool {
 func apiAdminCLIResetsHandler(w http.ResponseWriter, r *http.Request) {
 	adminID, ok := requireAdmin(w, r)
 	if !ok {
+		return
+	}
+	if err := expireCLIResets(time.Now()); err != nil {
+		databaseDown(w, "read the reset requests", err)
 		return
 	}
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/admin/cli-resets"), "/")

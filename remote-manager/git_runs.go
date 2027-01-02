@@ -647,7 +647,7 @@ func upgradeTarget(userID int, cat *gitCatalog, st gitSettings, app, ref string)
 	}
 	api, _ := pickSources(userID, st)
 	if api == nil {
-		return gitTarget{}, fmt.Errorf("an upgrade needs a GitLab or GitHub source (Settings)")
+		return gitTarget{}, noGitSource(userID, st, "an upgrade needs a GitLab or GitHub source (Settings)")
 	}
 	p, err := newGitProvider(*api)
 	if err != nil {
@@ -1188,6 +1188,9 @@ func (run *gitRun) deployFiles(it *gitRunItem) error {
 	t, ok := run.P.Targets[it.App]
 	if !ok {
 		return fmt.Errorf("no target for %s", it.App)
+	}
+	if err := gitSourceUsable(run.UserID, t.SourceID); err != nil {
+		return err
 	}
 	in, s, err := c.openInstall()
 	if err != nil {

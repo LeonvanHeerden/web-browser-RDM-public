@@ -30,6 +30,12 @@ func confirmSavedSecretMove(w http.ResponseWriter, r *http.Request) bool {
 	return requireStepUpAlways(w, r, "saved_secret_address")
 }
 
+// confirmSavedSecretShare asks for it when more people may use a saved login: somebody with only a
+// stolen session could give it to an account of their own.
+func confirmSavedSecretShare(w http.ResponseWriter, r *http.Request) bool {
+	return requireStepUpAlways(w, r, "saved_secret_share")
+}
+
 // errSavedSecretMove is how code without a request (importers) asks for it.
 var errSavedSecretMove = errors.New("this sends a saved password to another address: confirm with your password first")
 

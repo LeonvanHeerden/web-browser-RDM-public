@@ -164,7 +164,9 @@ func lockdownApply(r *http.Request, byID int, reason string) (map[string]int, er
 func lockdownSignOut(out map[string]int) (map[string]int, error) {
 	n, err := endSignIns(signInEnded, `DELETE FROM auth_sessions WHERE user_id NOT IN (SELECT id FROM users WHERE `+isBreakGlassSQL+`) RETURNING id`)
 	out["sessions_ended"] = int(n)
-	return out, err
+	// Sign-ins that wait for their second step must not go on after the lockdown either.
+	_, epochErr := db.Exec(`UPDATE users SET access_epoch=access_epoch+1 WHERE id NOT IN (SELECT id FROM users WHERE ` + isBreakGlassSQL + `)`)
+	return out, errors.Join(err, epochErr)
 }
 
 func lockdownHere(byID int, reason string) map[string]int {
@@ -399,13 +401,13 @@ func stopUser(w http.ResponseWriter, r *http.Request, adminID int, target *userR
 		return
 	}
 	if target.IsAdmin && !target.Disabled {
-		admins, err := activeAdminCount(db)
+		last, err := isLastAdmin(target.ID)
 		if err != nil {
 			databaseDown(w, "count the administrators", err)
 			return
 		}
-		if admins <= 1 {
-			jsonError(w, "The last active administrator cannot be stopped", 400)
+		if last {
+			jsonError(w, "The last active administrator who can sign in cannot be stopped", 400)
 			return
 		}
 	}
@@ -418,13 +420,11 @@ func stopUser(w http.ResponseWriter, r *http.Request, adminID int, target *userR
 		why += ": " + reason
 	}
 	ended, err := endUserAccess(r, target.ID, adminID, why, func(tx *allOrNothing) {
-		tx.Exec(`UPDATE users SET disabled=1 WHERE id=?`, target.ID)
-		if target.IsAdmin {
-			tx.keepsAdmin()
-		}
+		tx.keepsAdmin(func() { tx.Exec(`UPDATE users SET disabled=1 WHERE id=?`, target.ID) })
+		dropActivation(tx, target.ID)
 	})
 	if errors.Is(err, errLastAdmin) {
-		jsonError(w, "The last active administrator cannot be stopped", 400)
+		jsonError(w, "The last active administrator who can sign in cannot be stopped", 400)
 		return
 	}
 	if err != nil {

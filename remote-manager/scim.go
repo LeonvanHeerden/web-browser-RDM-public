@@ -72,7 +72,7 @@ func scimUnavailable(w http.ResponseWriter, what string, err error) {
 // scimNotChanged answers a request that left the account as it was.
 func scimNotChanged(w http.ResponseWriter, what string, err error) {
 	if errors.Is(err, errLastAdmin) {
-		scimError(w, http.StatusConflict, "", "This account is the last active administrator of WRM and stays enabled. Make another account an administrator, then send the request again.")
+		scimError(w, http.StatusConflict, "", "This account is the last active administrator who can sign in to WRM and stays enabled. Make another account an administrator, then send the request again.")
 		return
 	}
 	scimUnavailable(w, what, err)
@@ -336,7 +336,9 @@ func scimEmail(s *scimUser) string {
 	return first
 }
 
-// scimApplyUser copies a full user resource (POST, PUT) into s.
+// scimApplyUser copies a full user resource (POST, PUT) into s. Without active (or with null,
+// which SCIM treats the same) s keeps its state: a PUT about something else must not enable an
+// account that was deactivated.
 func scimApplyUser(s *scimUser, in map[string]interface{}) error {
 	name := strings.TrimSpace(scimStr(in["userName"]))
 	if name == "" || len(name) > 256 {
@@ -344,11 +346,12 @@ func scimApplyUser(s *scimUser, in map[string]interface{}) error {
 	}
 	s.UserName = name
 	s.ExternalID = truncateStr(strings.TrimSpace(scimStr(in["externalId"])), 256)
-	s.Active = true
-	if v, ok := in["active"]; ok {
-		if b, ok := scimBool(v); ok {
-			s.Active = b
+	if v := in["active"]; v != nil {
+		b, ok := scimBool(v)
+		if !ok {
+			return errors.New("active must be true or false")
 		}
+		s.Active = b
 	}
 	s.Data = map[string]interface{}{}
 	for k, v := range in {
@@ -496,7 +499,7 @@ func scimUsers(w http.ResponseWriter, r *http.Request, c *scimClient, id string)
 		if !scimDecode(w, r, &in) {
 			return
 		}
-		s := &scimUser{ClientID: c.ID}
+		s := &scimUser{ClientID: c.ID, Active: true}
 		if err := scimApplyUser(s, in); err != nil {
 			scimError(w, 400, "invalidValue", err.Error())
 			return
@@ -682,16 +685,11 @@ const scimRefusedAction = "scim.disable_refused"
 // gets an error (so that it asks again) and the administrators an alert.
 func scimDisable(r *http.Request, userID int, reason string, store func(*allOrNothing)) error {
 	username := usernameOf(userID)
-	admin, err := readIsAdmin(userID)
-	if err != nil {
-		return err
-	}
 	ended, err := endUserAccess(r, userID, 0, reason, func(tx *allOrNothing) {
-		store(tx)
-		tx.Exec(`UPDATE users SET disabled=1 WHERE id=?`, userID)
-		if admin {
-			tx.keepsAdmin()
-		}
+		tx.keepsAdmin(func() {
+			store(tx)
+			tx.Exec(`UPDATE users SET disabled=1 WHERE id=?`, userID)
+		})
 	})
 	if errors.Is(err, errLastAdmin) {
 		auditLogAs(r, userID, username, scimRefusedAction, username, map[string]string{"reason": "last active administrator"})

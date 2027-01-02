@@ -339,7 +339,12 @@ func (s *aiSession) ocStart(r *http.Request, agent string, sandbox bool) error {
 	}
 	prov := s.provider
 	if sandbox {
-		if prov.BaseURL, o.forward, err = ocSandboxProvider(prov.BaseURL); err != nil {
+		if prov.BaseURL, o.forward, err = ocSandboxProvider(prov); err != nil {
+			return fail(err)
+		}
+	}
+	if o.forward == nil {
+		if err := ocProviderTunnel(prov); err != nil {
 			return fail(err)
 		}
 	}

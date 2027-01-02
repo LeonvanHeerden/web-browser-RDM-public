@@ -311,7 +311,7 @@ func TestV1456AccountsSCIMNotStored(t *testing.T) {
 	off := map[string]interface{}{"Operations": []map[string]interface{}{{"op": "replace", "path": "active", "value": false}}}
 	for _, method := range []string{"PATCH", "DELETE"} {
 		id, uid := create("v1456-" + strings.ToLower(method))
-		for _, fail := range []string{"UPDATE users SET disabled=1", "UPDATE scim_users", "DELETE FROM auth_sessions", "SELECT is_admin"} {
+		for _, fail := range []string{"UPDATE users SET disabled=1", "UPDATE scim_users", "DELETE FROM auth_sessions", "FROM users u WHERE u.is_admin=1"} {
 			ended := a.live(liveAccess{UserID: uid})
 			body := interface{}(off)
 			if method == "DELETE" {
@@ -323,7 +323,7 @@ func TestV1456AccountsSCIMNotStored(t *testing.T) {
 			if code != 500 || a.num(`SELECT disabled FROM users WHERE id=?`, uid) != 0 || a.num(`SELECT active FROM scim_users WHERE user_id=?`, uid) != 1 {
 				t.Errorf("%s while %q fails: %d", method, fail, code)
 			}
-			if fail != "SELECT is_admin" && !ended() {
+			if !ended() {
 				t.Errorf("%s while %q fails: what the account has open goes on", method, fail)
 			}
 		}

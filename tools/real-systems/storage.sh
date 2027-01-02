@@ -50,6 +50,18 @@ make_certificates() {
   done
 }
 
+# minio_ready ALIAS URL USER SECRET: MinIO listens before it knows its users ("Server not
+# initialized yet"), so the port alone does not say that it is ready.
+minio_ready() {
+  local out=""
+  for _ in $(seq 150); do
+    out=$("$MC" --config-dir "$DIR/mc" --insecure alias set "$1" "$2" "$3" "$4" 2>&1) && return
+    sleep 0.2
+  done
+  say "MinIO at $2 is not ready: $out"
+  exit 1
+}
+
 start_minio() {
   have "$MINIO" && have "$MC" || return 0
   local user secret
@@ -83,7 +95,8 @@ JSON
   {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], "Resource": "arn:aws:s3:::wrm-real-*/*"}]}
 JSON
   local who
-  "$MC" --config-dir "$DIR/mc" alias set real "http://127.0.0.1:$PORT" "$user" "$secret" >/dev/null
+  minio_ready real "http://127.0.0.1:$PORT" "$user" "$secret"
+  minio_ready real-tls "https://127.0.0.1:$((PORT + 1))" "$user" "$secret"
   for who in writer marker nolist; do
     "$MC" --config-dir "$DIR/mc" admin user add real "$who" "$secret" >/dev/null
     "$MC" --config-dir "$DIR/mc" admin policy create real "$who" "$who.json" >/dev/null

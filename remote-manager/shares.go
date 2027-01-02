@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // ─── SHARING MODEL ───────────────────────────────────
@@ -347,6 +348,7 @@ func resolveShareAccessCtx(share ShareLink, ctx accessCtx) (*ShareAccess, *share
 	if share.expired() {
 		return nil, denied(410, "expired", "This share has expired")
 	}
+	direct, team := "", "" // the role given by name, and the best one of the person's teams
 	if a.UserID > 0 {
 		var role string
 		err := db.QueryRow(`SELECT role FROM share_members WHERE share_id=? AND user_id=?`, share.ID, a.UserID).Scan(&role)
@@ -357,17 +359,13 @@ func resolveShareAccessCtx(share ShareLink, ctx accessCtx) (*ShareAccess, *share
 			if _, ok := roleRank[role]; !ok || role == RoleOwner {
 				role = RoleOperator
 			}
-			a.Role, a.Member = role, true
+			direct = role
 		}
-		// Through a team: the best role of the user's teams in this share, or the direct role
-		// when that is higher.
-		tr, err := teamShareRole(share.ID, a.UserID)
-		if err != nil {
+		if team, err = teamShareRole(share.ID, a.UserID); err != nil {
 			return nil, shareUnknown(err)
 		}
-		if tr != "" && roleRank[tr] > roleRank[a.Role] {
-			a.Role, a.Member = tr, true
-		}
+		a.Role = personShareRole(direct, team, "")
+		a.Member = a.Role != ""
 	}
 	if !a.Member {
 		mode := share.AccessMode
@@ -425,8 +423,8 @@ func resolveShareAccessCtx(share ShareLink, ctx accessCtx) (*ShareAccess, *share
 		if banned == 1 {
 			return nil, denied(403, "banned", "You were removed from this share")
 		}
-		if override != "" && validAssignableRole(override, roleRank[RoleModerator]) {
-			a.Role = override
+		if role := personShareRole(direct, team, override); role != "" {
+			a.Role = role
 		}
 		if a.Guest && pname != "" {
 			a.Name = pname
@@ -719,8 +717,24 @@ func touchParticipant(sa *ShareAccess, ip string) {
 		sa.Share.ID, sa.PKey, uid, sa.Name, now, now, ip)
 }
 
+// personShareRole is the role of a person in a share, "" when neither a role nor a team lets them
+// in: the better of the role given by name and the best team role. A role set for the person in the
+// room takes its place. For somebody with a role by name it only counts when it is lower: what was
+// set before the owner gave them that role must not stay above it.
+func personShareRole(direct, team, set string) string {
+	role := direct
+	if roleRank[team] > roleRank[role] {
+		role = team
+	}
+	if validAssignableRole(set, roleRank[RoleModerator]) && (direct == "" || roleRank[set] < roleRank[role]) {
+		role = set
+	}
+	return role
+}
+
 // setParticipantRole stores a role for a person in a share. Members keep their role in
-// share_members; everyone else gets a per-share override ("" = none).
+// share_members, with an override when a team would give them more; everyone else gets a per-share
+// override ("" = none).
 func setParticipantRole(shareID int, pkey, role string) error {
 	return inTx(func(tx *allOrNothing) { storeParticipantRole(tx, shareID, pkey, role) })
 }
@@ -728,11 +742,46 @@ func setParticipantRole(shareID int, pkey, role string) error {
 func storeParticipantRole(tx *allOrNothing, shareID int, pkey, role string) {
 	if uid, ok := strings.CutPrefix(pkey, "u:"); ok && role != "" {
 		if tx.count(`UPDATE share_members SET role=? WHERE share_id=? AND user_id=?`, role, shareID, atoiOr(uid, 0)) > 0 {
-			return
+			defer clearShareOverrides(tx, shareID)
 		}
 	}
 	tx.Exec(`INSERT INTO share_participants (share_id, pkey, name, role, first_seen, last_seen) VALUES (?,?,?,?,?,?)
 		ON CONFLICT(share_id, pkey) DO UPDATE SET role=excluded.role`, shareID, pkey, "", role, "", "")
+}
+
+// storeShareMember gives somebody a role by name. A lower role set in the room stays in force, and
+// moves up only when the owner raises the person here.
+func storeShareMember(tx *allOrNothing, shareID, userID int, role string) {
+	was := ""
+	tx.scan(`SELECT role FROM share_members WHERE share_id=? AND user_id=?`, []interface{}{shareID, userID}, &was)
+	tx.Exec(`INSERT INTO share_members (share_id, user_id, role, added_at) SELECT ?, id, ?, ? FROM users WHERE id=?
+		ON CONFLICT(share_id, user_id) DO UPDATE SET role=excluded.role`, shareID, role, time.Now().UTC().Format(time.RFC3339), userID)
+	if roleRank[role] > roleRank[was] {
+		tx.Exec(`UPDATE share_participants SET role=? WHERE share_id=? AND pkey=? AND role<>'' AND `+roleRankSQL("role")+`<?`,
+			role, shareID, "u:"+strconv.Itoa(userID), roleRank[role])
+	}
+}
+
+// roleRankSQL is roleRank of a column; a role WRM does not know counts as operator.
+func roleRankSQL(column string) string {
+	q := `CASE ` + column
+	for _, role := range []string{RoleObserver, RoleViewer, RoleOperator, RoleModerator, RoleOwner} {
+		q += ` WHEN '` + role + `' THEN ` + strconv.Itoa(roleRank[role])
+	}
+	return q + ` ELSE ` + strconv.Itoa(roleRank[RoleOperator]) + ` END`
+}
+
+// clearMemberRoleOverrides drops the overrides of people with a role by name that are not lower
+// than the role they have without (personShareRole). Versions before v14.63.7 kept them.
+var clearMemberRoleOverrides = `UPDATE share_participants SET role='' WHERE role<>'' AND EXISTS
+	(SELECT 1 FROM share_members m WHERE m.share_id=share_participants.share_id AND 'u:' || m.user_id = share_participants.pkey
+		AND ` + roleRankSQL("m.role") + ` <= ` + roleRankSQL("share_participants.role") + `)
+	AND NOT EXISTS (SELECT 1 FROM share_teams st JOIN team_members tm ON tm.team_id=st.team_id
+		WHERE st.share_id=share_participants.share_id AND 'u:' || tm.user_id = share_participants.pkey
+		AND ` + roleRankSQL("st.role") + ` > ` + roleRankSQL("share_participants.role") + `)`
+
+func clearShareOverrides(tx *allOrNothing, shareID int) {
+	tx.Exec(clearMemberRoleOverrides+` AND share_id=?`, shareID)
 }
 
 func setParticipantBanned(shareID int, pkey string, banned bool) error {
@@ -885,8 +934,7 @@ func applyShareMembers(tx *allOrNothing, shareID, ownerID int, members []memberI
 			continue
 		}
 		keep[uid] = true
-		tx.Exec(`INSERT INTO share_members (share_id, user_id, role, added_at) SELECT ?, id, ?, ? FROM users WHERE id=?
-			ON CONFLICT(share_id, user_id) DO UPDATE SET role=excluded.role`, shareID, m.Role, time.Now().UTC().Format(time.RFC3339), uid)
+		storeShareMember(tx, shareID, uid, m.Role)
 		tx.Exec(`UPDATE share_participants SET banned=0 WHERE share_id=? AND pkey=?`, shareID, "u:"+strconv.Itoa(uid))
 	}
 	for _, uid := range tx.ids(`SELECT user_id FROM share_members WHERE share_id=?`, shareID) {
@@ -938,7 +986,11 @@ func shareDetails(s ShareLink) (map[string]interface{}, error) {
 	connIDs, folderIDs := []int{}, []int{}
 	members := []map[string]interface{}{}
 	var owner string
-	err := eachRow(`SELECT si.connection_id, si.folder_id, COALESCE(c.name, f.name, '') FROM share_items si
+	byTeam, err := shareTeamRoles(s.ID)
+	if err != nil {
+		return nil, err
+	}
+	err = eachRow(`SELECT si.connection_id, si.folder_id, COALESCE(c.name, f.name, '') FROM share_items si
 		LEFT JOIN connections c ON c.id=si.connection_id LEFT JOIN folders f ON f.id=si.folder_id WHERE si.share_id=?`, func(row rowScanner) error {
 		var cid, fid sql.NullInt64
 		var name string
@@ -953,12 +1005,13 @@ func shareDetails(s ShareLink) (map[string]interface{}, error) {
 		return err
 	}, s.ID)
 	if err == nil {
-		err = eachRow(`SELECT m.user_id, u.username, COALESCE(u.display_name,''), m.role, COALESCE(m.added_at,'') FROM share_members m
-		JOIN users u ON u.id=m.user_id WHERE m.share_id=? ORDER BY u.username`, func(row rowScanner) error {
+		err = eachRow(`SELECT m.user_id, u.username, COALESCE(u.display_name,''), m.role, COALESCE(m.added_at,''), COALESCE(p.role,'') FROM share_members m
+		JOIN users u ON u.id=m.user_id LEFT JOIN share_participants p ON p.share_id=m.share_id AND p.pkey='u:' || m.user_id WHERE m.share_id=? ORDER BY u.username`, func(row rowScanner) error {
 			var uid int
-			var username, dn, role, added string
-			err := row.Scan(&uid, &username, &dn, &role, &added)
-			members = append(members, map[string]interface{}{"user_id": uid, "username": username, "display_name": dn, "role": role, "added_at": added})
+			var username, dn, role, added, set string
+			err := row.Scan(&uid, &username, &dn, &role, &added, &set)
+			members = append(members, map[string]interface{}{"user_id": uid, "username": username, "display_name": dn, "role": role, "added_at": added,
+				"effective_role": personShareRole(role, byTeam[uid], set)})
 			return err
 		}, s.ID)
 	}
@@ -1231,6 +1284,9 @@ func apiSharesByIDHandler(w http.ResponseWriter, r *http.Request) {
 				applyShareTeams(tx, id, *in.Teams)
 				changes["teams"] = len(*in.Teams)
 			}
+			if in.Members != nil || in.Teams != nil {
+				clearShareOverrides(tx, id)
+			}
 		}); err != nil {
 			unchanged(w, "change a share", err)
 			return
@@ -1285,9 +1341,9 @@ func apiSharesByIDHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := inTx(func(tx *allOrNothing) {
-			tx.Exec(`INSERT INTO share_members (share_id, user_id, role, added_at) VALUES (?,?,?,?)
-				ON CONFLICT(share_id, user_id) DO UPDATE SET role=excluded.role`, id, uid, m.Role, time.Now().UTC().Format(time.RFC3339))
-			tx.Exec(`UPDATE share_participants SET banned=0, role='' WHERE share_id=? AND pkey=?`, id, "u:"+strconv.Itoa(uid))
+			storeShareMember(tx, id, uid, m.Role)
+			tx.Exec(`UPDATE share_participants SET banned=0 WHERE share_id=? AND pkey=?`, id, "u:"+strconv.Itoa(uid))
+			clearShareOverrides(tx, id)
 		}); err != nil {
 			unchanged(w, "add a member to a share", err)
 			return
@@ -1311,7 +1367,12 @@ func apiSharesByIDHandler(w http.ResponseWriter, r *http.Request) {
 				jsonError(w, "Invalid role", 400)
 				return
 			}
-			if _, err := db.Exec(`UPDATE share_members SET role=? WHERE share_id=? AND user_id=?`, m.Role, id, uid); err != nil {
+			if err := inTx(func(tx *allOrNothing) {
+				if tx.count(`UPDATE share_members SET role=role WHERE share_id=? AND user_id=?`, id, uid) > 0 {
+					storeShareMember(tx, id, uid, m.Role)
+					clearShareOverrides(tx, id)
+				}
+			}); err != nil {
 				unchanged(w, "change the role of a share member", err)
 				return
 			}
@@ -1366,6 +1427,10 @@ func shareParticipants(s ShareLink) []map[string]interface{} {
 	for _, key := range roomPeopleOf(s) {
 		online[key] = true
 	}
+	byTeam, err := shareTeamRoles(s.ID)
+	if err != nil {
+		return out
+	}
 	rows, err := db.Query(`SELECT p.id, p.pkey, COALESCE(p.user_id,0), p.name, p.role, p.banned, COALESCE(p.first_seen,''), COALESCE(p.last_seen,''), COALESCE(p.last_ip,''),
 		COALESCE(u.username,''), COALESCE(m.role,'') FROM share_participants p LEFT JOIN users u ON u.id=p.user_id
 		LEFT JOIN share_members m ON m.share_id=p.share_id AND m.user_id=p.user_id WHERE p.share_id=? AND p.first_seen != '' ORDER BY p.last_seen DESC`, s.ID)
@@ -1377,19 +1442,15 @@ func shareParticipants(s ShareLink) []map[string]interface{} {
 		var id, uid, banned int
 		var pkey, name, role, first, last, ip, username, memberRole string
 		rows.Scan(&id, &pkey, &uid, &name, &role, &banned, &first, &last, &ip, &username, &memberRole)
-		effective := role
-		if effective == "" {
-			effective = memberRole
-		}
-		if effective == "" {
-			effective = s.GuestRole
-		}
+		team := byTeam[uid]
+		normal := nonEmpty(personShareRole(memberRole, team, ""), s.GuestRole) // without an override
+		effective := nonEmpty(personShareRole(memberRole, team, role), s.GuestRole)
 		if uid == s.OwnerID {
 			effective = RoleOwner
 		}
 		out = append(out, map[string]interface{}{
 			"id": id, "name": name, "username": username, "guest": strings.HasPrefix(pkey, "g:"), "member": memberRole != "",
-			"role": effective, "role_override": role, "banned": banned == 1, "first_seen": first, "last_seen": last,
+			"role": effective, "role_override": role, "role_default": normal, "banned": banned == 1, "first_seen": first, "last_seen": last,
 			"last_ip": ip, "online": online[pkey],
 		})
 	}
@@ -1512,11 +1573,18 @@ func participantHasName(shareID int, pkey string) bool {
 	return name != ""
 }
 
-// cleanDisplayName keeps printable characters only and limits the length.
+// invisibleRune: a character that shows nothing by itself (zero width, text direction, variation
+// selectors).
+func invisibleRune(r rune) bool {
+	return unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// cleanDisplayName keeps printable characters only and limits the length. Invisible characters go
+// as well: with them a name looks like another one. An emoji joined of several falls apart into these.
 func cleanDisplayName(s string) string {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(s) {
-		if r >= 32 && r != 127 && r != '<' && r != '>' {
+		if !unicode.IsControl(r) && r != '<' && r != '>' && !invisibleRune(r) {
 			b.WriteRune(r)
 		}
 	}

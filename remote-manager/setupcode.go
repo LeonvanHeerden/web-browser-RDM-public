@@ -16,7 +16,8 @@ import (
 // Without a check, whoever reaches the port first (anyone on the network) would own the
 // server. serve() therefore creates a one-time code while no account exists: it is printed
 // to the console/log and written next to the database. The first registration needs it,
-// except from the WRM host itself (a direct loopback connection, not through a proxy).
+// except from the WRM host itself (a direct loopback connection, not through a proxy, to
+// localhost or a loopback address).
 
 const setupCodeFile = "first-admin-setup-code.txt"
 
@@ -116,11 +117,14 @@ func newSetupCode() string {
 // setupCodeRequired reports whether a first registration from r must carry the code. The
 // loopback shortcut is allowed only when WRM itself listens on loopback; behind a proxy or
 // a forwarder on the same host (LISTEN_ADDR=0.0.0.0:... or :...) the code is still required.
+// So it is under any other host name: a web page on the WRM host could have pointed its own name
+// at 127.0.0.1 (DNS rebinding), and its requests come from the browser there.
 func setupCodeRequired(r *http.Request) bool {
 	setupCode.Lock()
 	active := setupCode.code != ""
 	setupCode.Unlock()
-	return active && (!directLoopback(r) || !listenLoopbackOnly())
+	host := hostOnly(r.Host)
+	return active && (!directLoopback(r) || !listenLoopbackOnly() || host == "" || !isLoopbackHost(host))
 }
 
 // listenLoopbackOnly reports whether the server listens only on loopback.

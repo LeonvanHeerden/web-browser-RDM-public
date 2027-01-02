@@ -822,6 +822,7 @@ func ldapSignIn(r *http.Request, typed, password string, linked *userRow) (*ldap
 func ldapEndIdentity(r *http.Request, id *ldapIdentity, now, lastError, reason string) error {
 	_, err := endUserAccess(r, id.UserID, 0, reason, func(tx *allOrNothing) {
 		tx.Exec(`UPDATE ldap_identities SET revoked=1, last_check_at=?, last_error=? WHERE id=?`, now, truncateStr(lastError, 300), id.ID)
+		revokeOffIdentities(tx, id.UserID)
 	})
 	if err != nil {
 		logLine("end the directory access of user %d: %v", id.UserID, err)
@@ -915,17 +916,50 @@ func ldapSyncLoop() {
 			continue
 		}
 		every := time.Duration(settingInt("ldap_sync_minutes")) * time.Minute
-		dirs, err := ldapDirectories(true)
+		dirs, err := ldapDirectories(false)
 		if err != nil {
 			logLine("directory sync: %v", err) // again in a minute
 		}
 		for _, d := range dirs {
+			if !d.Enabled {
+				ldapEndOff(nil, d) // what saveLDAPDirectory could not end, and sign-ins that were on their way
+				continue
+			}
 			if t, ok := parseTS(d.LastSyncAt); ok && time.Since(t) < every || !isLeader() {
 				continue
 			}
 			ldapSync(nil, d)
 		}
 	}
+}
+
+// ldapEndOff ends the access of everybody who signs in only through a directory that is turned
+// off: no sync would notice any more that it ended there. They sign in again when it is on. Who
+// can also sign in through a directory or provider that is on keeps the access; it is checked there.
+// With an error some still have access, and ldapSyncLoop repeats it.
+func ldapEndOff(r *http.Request, d *ldapDirectory) error {
+	ids, err := readIDs(db, `SELECT i.id FROM ldap_identities i JOIN users u ON u.id=i.user_id WHERE i.directory_id=? AND i.revoked=0 AND NOT `+localSignInSQL+`
+		AND NOT `+enabledOIDCSQL+` AND NOT `+enabledLDAPSQL, d.ID, localLoginPolicy())
+	if err != nil {
+		logLine("LDAP %s: read the accounts of a directory that is off: %v", d.Name, err)
+		return err
+	}
+	var failed error
+	for _, iid := range ids {
+		id, err := loadLDAPIdentity(`id=?`, iid)
+		if err == nil {
+			err = ldapEndIdentity(r, id, nowRFC(), "the directory is turned off", "the directory you sign in through was turned off")
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		} else if err != nil {
+			failed = err
+			continue
+		}
+		username := usernameOf(id.UserID)
+		auditLogAs(r, id.UserID, username, "ldap.access_ended", username, map[string]string{"directory": d.Name, "reason": "the directory is turned off"})
+	}
+	return failed
 }
 
 type ldapSyncReport struct {
@@ -1272,7 +1306,10 @@ func apiAdminLDAPHandler(w http.ResponseWriter, r *http.Request) {
 			answerNotFound(w, "Not found", err)
 			return
 		}
-		if err := ldapUnlink(r, adminID, id); err != nil {
+		if err := ldapUnlink(r, adminID, id); errors.Is(err, errLastAdmin) {
+			noAdminLeft(w)
+			return
+		} else if err != nil {
 			unchanged(w, "unlink a directory account", err)
 			return
 		}
@@ -1328,6 +1365,16 @@ func apiAdminLDAPHandler(w http.ResponseWriter, r *http.Request) {
 			answerNotFound(w, "Not found", err)
 			return
 		}
+		// Off first: nobody signs in through it while its accounts are unlinked.
+		if err := inTx(func(tx *allOrNothing) {
+			tx.keepsAdmin(func() { tx.Exec(`UPDATE ldap_directories SET enabled=0 WHERE id=?`, d.ID) })
+		}); errors.Is(err, errLastAdmin) {
+			noAdminLeft(w)
+			return
+		} else if err != nil {
+			unchanged(w, "delete a directory", err)
+			return
+		}
 		ids, err := readIDs(db, `SELECT id FROM ldap_identities WHERE directory_id=?`, d.ID)
 		for _, iid := range ids {
 			var id *ldapIdentity
@@ -1344,7 +1391,7 @@ func apiAdminLDAPHandler(w http.ResponseWriter, r *http.Request) {
 			_, err = db.Exec(`DELETE FROM ldap_directories WHERE id=?`, d.ID)
 		}
 		if err != nil {
-			notStored(w, "delete a directory", "The directory was not removed; some of its accounts may be unlinked.", err)
+			notStored(w, "delete a directory", "The directory is turned off but was not removed; some of its accounts may be unlinked.", err)
 			return
 		}
 		auditLog(r, adminID, "ldap.directory_deleted", d.Name, nil)
@@ -1387,24 +1434,43 @@ func saveLDAPDirectory(w http.ResponseWriter, r *http.Request, adminID int, d *l
 	rules, _ := json.Marshal(d.Rules)
 	now := nowRFC()
 	if d.ID == 0 {
-		res, err := db.Exec(`INSERT INTO ldap_directories (name, kind, url, ca_pem, bind_dn, bind_password, base_dn, user_filter, login_attr, id_attr, group_base, nested, jit, rules, enabled, created_at, updated_at)
+		err := inTx(func(tx *allOrNothing) {
+			tx.keepsAdmin(func() {
+				d.ID = tx.insert(`INSERT INTO ldap_directories (name, kind, url, ca_pem, bind_dn, bind_password, base_dn, user_filter, login_attr, id_attr, group_base, nested, jit, rules, enabled, created_at, updated_at)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, d.Name, d.Kind, d.URL, d.CAPEM, d.BindDN, enc, d.BaseDN, d.UserFilter, d.LoginAttr, d.IDAttr, d.GroupBase,
-			boolToInt(d.Nested), boolToInt(d.JIT), string(rules), boolToInt(d.Enabled), now, now)
+					boolToInt(d.Nested), boolToInt(d.JIT), string(rules), boolToInt(d.Enabled), now, now)
+			})
+		})
+		if errors.Is(err, errLastAdmin) {
+			noAdminLeft(w)
+			return
+		}
 		if err != nil {
 			jsonError(w, "A directory with this name already exists", 400)
 			return
 		}
-		nid, _ := res.LastInsertId()
-		d.ID = int(nid)
 		auditLog(r, adminID, "ldap.directory_created", d.Name, map[string]interface{}{"url": d.URL, "enabled": d.Enabled, "rules": len(d.Rules)})
 	} else {
-		if _, err := db.Exec(`UPDATE ldap_directories SET name=?, kind=?, url=?, ca_pem=?, bind_dn=?, bind_password=?, base_dn=?, user_filter=?, login_attr=?, id_attr=?, group_base=?, nested=?, jit=?, rules=?, enabled=?, updated_at=? WHERE id=?`,
-			d.Name, d.Kind, d.URL, d.CAPEM, d.BindDN, enc, d.BaseDN, d.UserFilter, d.LoginAttr, d.IDAttr, d.GroupBase, boolToInt(d.Nested), boolToInt(d.JIT), string(rules), boolToInt(d.Enabled), now, d.ID); err != nil {
+		if err := inTx(func(tx *allOrNothing) {
+			tx.keepsAdmin(func() {
+				tx.Exec(`UPDATE ldap_directories SET name=?, kind=?, url=?, ca_pem=?, bind_dn=?, bind_password=?, base_dn=?, user_filter=?, login_attr=?, id_attr=?, group_base=?, nested=?, jit=?, rules=?, enabled=?, updated_at=? WHERE id=?`,
+					d.Name, d.Kind, d.URL, d.CAPEM, d.BindDN, enc, d.BaseDN, d.UserFilter, d.LoginAttr, d.IDAttr, d.GroupBase, boolToInt(d.Nested), boolToInt(d.JIT), string(rules), boolToInt(d.Enabled), now, d.ID)
+			})
+		}); errors.Is(err, errLastAdmin) {
+			noAdminLeft(w)
+			return
+		} else if err != nil {
 			jsonError(w, "A directory with this name already exists", 400)
 			return
 		}
 		auditLog(r, adminID, "ldap.directory_updated", d.Name, map[string]interface{}{"url": d.URL, "enabled": d.Enabled, "rules": len(d.Rules),
 			"cred_changed": subtle.ConstantTimeCompare([]byte(oldPW), []byte(d.bindPW)) != 1})
+		if !d.Enabled {
+			if err := ldapEndOff(r, d); err != nil {
+				notStored(w, "end the access through a directory", "The directory is off, but some of its accounts still have access; WRM ends it within minutes.", err)
+				return
+			}
+		}
 	}
 	saved, _ := loadLDAPDirectory(d.ID)
 	if saved == nil {
@@ -1414,14 +1480,29 @@ func saveLDAPDirectory(w http.ResponseWriter, r *http.Request, adminID int, d *l
 	jsonOK(w, ldapDirectoryJSON(saved))
 }
 
-// ldapUnlink removes a directory link and ends the account's access through it.
+// ldapUnlink removes a directory link and ends the account's access through it, unless the person
+// can sign in through another directory. The last administrator who can sign in keeps the link.
 func ldapUnlink(r *http.Request, adminID int, id *ldapIdentity) error {
 	u, err := loadUser("id=?", id.UserID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	unlink := func(tx *allOrNothing) { tx.Exec(`DELETE FROM ldap_identities WHERE id=?`, id.ID) }
-	if u != nil && u.SSOOnly {
+	other, err := otherIdentity(id.UserID, 0, id.ID, "")
+	if err != nil {
+		return err
+	}
+	local, err := signsInLocally(db, id.UserID, id.ID)
+	if err != nil {
+		return err
+	}
+	ends := u != nil && !local && !other
+	unlink := func(tx *allOrNothing) {
+		tx.keepsAdmin(func() { tx.Exec(`DELETE FROM ldap_identities WHERE id=?`, id.ID) })
+		if ends {
+			revokeOffIdentities(tx, id.UserID)
+		}
+	}
+	if ends {
 		_, err = endUserAccess(r, id.UserID, adminID, "your directory sign-in was removed", unlink)
 	} else {
 		err = inTx(unlink)

@@ -408,6 +408,7 @@ func storageFingerprint(raw string) (string, error) {
 // validateStorage normalises and checks a storage from the browser. The secret is optional on
 // update: an empty one keeps the stored key.
 func validateStorage(s *Storage, userID int) error {
+	s.UserID = userID // also decides whose tunnels the endpoint may lead through
 	s.Provider = strings.ToLower(strings.TrimSpace(s.Provider))
 	if _, ok := storageProviderByID(s.Provider); !ok {
 		s.Provider = guessStorageProvider(s.Endpoint)

@@ -68,7 +68,7 @@ func mdConfigRepoSource(uid int) (mdSourceMatch, string, error) {
 	}
 	m, ok := mdFindSource(uid, repo)
 	if !ok {
-		return mdSourceMatch{}, repo, fmt.Errorf("no WRM Git source serves %s; add it under Git → Sources", redactURLText(repo))
+		return mdSourceMatch{}, repo, fmt.Errorf("no WRM Git source serves %s; add it under Git → Sources (a source shared with you counts once it is the source chosen in the Git settings)", redactURLText(repo))
 	}
 	return m, repo, nil
 }

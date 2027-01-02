@@ -467,6 +467,7 @@ func chainKV(text, key string, env bool) (string, bool) {
 func runChainWRMCheck(ctx context.Context, c chainCheck, owner int, node chainNode) chainResult {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	ctx = withEgressUser(ctx, owner)
 	var r chainResult
 	switch c.Type {
 	case "dns":
@@ -519,8 +520,9 @@ func chainDNS(ctx context.Context, c chainCheck) chainResult {
 		if _, _, err := net.SplitHostPort(addr); err != nil {
 			addr = net.JoinHostPort(addr, "53")
 		}
+		owner := egressUser(ctx)
 		res.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return egressDialContext(ctx, network, addr)
+			return egressDialContext(withEgressUser(ctx, owner), network, addr)
 		}
 	}
 	var out []string

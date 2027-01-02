@@ -39,6 +39,8 @@ regexes = [
   '''(Forgotten-Passw0rd-1454|Wrong-Passw0rd-1456)''',
   '''pw-ra54-reroute-true-123456''',
   '''pw-pk-second-123456''',
+  '''pw-v14637a-(pk|bg)-123456''',
+  '''vault-pw-14637''',
 ]
 
 [[allowlists]]

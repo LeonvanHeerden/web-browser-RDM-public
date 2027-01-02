@@ -117,8 +117,12 @@ func TestSecondFactorCannotBeReplayedBetweenLoginAndStepUp(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	user, err := loadUser("id=?", client.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	code := totpCodeAt(raw, time.Now().Unix()/totpPeriod)
-	if status := client.jsonDo("POST", "/api/auth/mfa", map[string]string{"mfa_token": newMFAToken(client.userID), "code": code}, nil); status != 200 {
+	if status := client.jsonDo("POST", "/api/auth/mfa", map[string]string{"mfa_token": newMFAToken(user, 0), "code": code}, nil); status != 200 {
 		t.Fatalf("TOTP sign-in: %d", status)
 	}
 	password := "pw-" + name + "-123456"
@@ -128,7 +132,7 @@ func TestSecondFactorCannotBeReplayedBetweenLoginAndStepUp(t *testing.T) {
 	if status := client.jsonDo("POST", "/api/auth/step-up", map[string]string{"password": password, "code": codes[0]}, nil); status != 200 {
 		t.Fatalf("recovery-code step-up: %d", status)
 	}
-	if status := client.jsonDo("POST", "/api/auth/mfa", map[string]string{"mfa_token": newMFAToken(client.userID), "code": codes[0]}, nil); status != 401 {
+	if status := client.jsonDo("POST", "/api/auth/mfa", map[string]string{"mfa_token": newMFAToken(user, 0), "code": codes[0]}, nil); status != 401 {
 		t.Fatalf("sign-in reused the step-up recovery code: %d", status)
 	}
 }
