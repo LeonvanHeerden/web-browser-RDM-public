@@ -525,19 +525,20 @@ func readInstallFile(userID, installID int, rel string, clients map[int]*ssh.Cli
 		}
 		clients[in.ConnID] = cl
 	}
-	out, err := runRemoteScript(cl, fmt.Sprintf(`f=%s; [ -f "$f" ] || { echo WRM_NOFILE; exit 0; }; s=$(wc -c < "$f"); [ "$s" -le %d ] || { echo WRM_TOOBIG; exit 0; }; echo WRM_FILE; cat -- "$f"`,
-		shellQuote(in.Path+"/"+rel), gitMaxFillFile), "", time.Minute)
+	f, err := readServerFile(cl, in.Path, rel, gitMaxFillFile)
 	switch {
 	case err != nil:
 		return nil, err
-	case strings.HasPrefix(out, "WRM_NOFILE"):
+	case f.Link || f.Outside:
+		return nil, fmt.Errorf("%s in %s on %s is a symbolic link or leads out of the installation; it is not copied", rel, in.Path, in.ConnName)
+	case !f.Exists || f.NotFile:
 		return nil, fmt.Errorf("%s does not exist in %s on %s", rel, in.Path, in.ConnName)
-	case strings.HasPrefix(out, "WRM_TOOBIG"):
+	case f.TooBig:
 		return nil, fmt.Errorf("%s in %s on %s is too large", rel, in.Path, in.ConnName)
-	case !strings.HasPrefix(out, "WRM_FILE\n"):
+	case f.NoRead:
 		return nil, fmt.Errorf("%s could not be read", rel)
 	}
-	return []byte(strings.TrimPrefix(out, "WRM_FILE\n")), nil
+	return f.Data, nil
 }
 
 // ─── staging, placing and the tar stream ─────────────
@@ -1056,7 +1057,8 @@ func transferExcluded(rel string, ignore, words []string) string {
 	switch {
 	case base == "updates.jsonl" || strings.HasSuffix(base, ".log") || strings.Contains(base, ".log.") || fnmatch(base, "*.log[0-9]*"):
 		return "log"
-	case strings.HasSuffix(base, ".pyc") || strings.HasSuffix(base, ".pyo") || strings.HasSuffix(base, ".swp") || strings.HasSuffix(base, ".wrm-tmp") || strings.HasSuffix(base, ".wrm-back"):
+	case strings.HasSuffix(base, ".pyc") || strings.HasSuffix(base, ".pyo") || strings.HasSuffix(base, ".swp") || strings.HasSuffix(base, ".wrm-tmp") || strings.HasSuffix(base, ".wrm-back") || // older versions
+		strings.HasPrefix(base, ".wrm-tmp.") || strings.HasPrefix(base, ".wrm-back."):
 		return "cache"
 	case strings.HasSuffix(base, "~"):
 		return "backup"

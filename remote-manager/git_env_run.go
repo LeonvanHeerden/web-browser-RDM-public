@@ -69,6 +69,7 @@ func createEnvRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 	if env.needsConfirm() && !e.DryRun && !strings.EqualFold(strings.TrimSpace(e.Confirm), env.Name) {
 		return 0, 400, fmt.Errorf("type the environment name %q to confirm", env.Name)
 	}
+	confirmed := strings.EqualFold(strings.TrimSpace(e.Confirm), env.Name)
 	e.Confirm = ""
 	e.ConnBindings = nil
 	e.PostCommand = ""
@@ -82,6 +83,7 @@ func createEnvRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 	now := time.Now()
 	label := gitRunLabel(now)
 	var plan *gitEnvPlan
+	prod := loadProdPlaces(userID)
 	p.Items = nil
 	switch p.Kind {
 	case "update", "upgrade":
@@ -100,6 +102,9 @@ func createEnvRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 		}
 		if len(plan.Errors) > 0 {
 			return 0, 400, errors.New(strings.Join(plan.Errors, "; "))
+		}
+		if err := gitSourceUsable(userID, plan.target.SourceID); err != nil {
+			return 0, 409, err
 		}
 		if !refAllowed(plan.target, env.AllowedRefs) {
 			return 0, 400, fmt.Errorf("%s is not allowed in %s", refName(plan.target), env.Name)
@@ -156,7 +161,7 @@ func createEnvRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 			if _, _, err := envSelection(dp, excl, e.DeleteRemoved); err != nil {
 				return 0, 400, err
 			}
-			p.Items = append(p.Items, envItem(userID, app.Name, env.Name, dp.Index, dp.ConnID, dp.Server, dp.Path, dp.StateDir, dp.Fingerprint))
+			p.Items = append(p.Items, envItem(userID, prod, app.Name, env.Name, dp.Index, dp.ConnID, dp.Server, dp.Path, dp.StateDir, dp.Fingerprint))
 		}
 		e.Dests = selected
 		p.Targets = map[string]gitTarget{app.Name: plan.target}
@@ -188,12 +193,22 @@ func createEnvRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 			if err != nil {
 				return 0, 400, err
 			}
-			p.Items = append(p.Items, envItem(userID, app.Name, env.Name, i, conn.ID, d.Server, d.Path, envStateDir(*env, app.Name, d.Path), ""))
+			p.Items = append(p.Items, envItem(userID, prod, app.Name, env.Name, i, conn.ID, d.Server, d.Path, envStateDir(*env, app.Name, d.Path), ""))
 		}
 		e.Dests = dests
 		e.PlanID, e.Exclude, e.DeleteRemoved = "", nil, false
 	default:
 		return 0, 400, fmt.Errorf("unknown kind")
+	}
+	if !e.DryRun && !confirmed {
+		for _, it := range p.Items {
+			if it.Prod && plan != nil && !plan.Confirm { // since the comparison
+				return 0, 409, fmt.Errorf("%s is a production server now: compare again and type the environment name %q to confirm", it.ConnName, env.Name)
+			}
+			if it.Prod {
+				return 0, 400, fmt.Errorf("%s is a production server: type the environment name %q to confirm", it.ConnName, env.Name)
+			}
+		}
 	}
 	gitLive.Lock()
 	busy := gitLive.busy[userID] != 0
@@ -223,10 +238,10 @@ func createEnvRun(r *http.Request, userID int, p gitRunParams) (int, int, error)
 	return id, 200, nil
 }
 
-func envItem(userID int, app, env string, idx, connID int, server, p, stateDir, fp string) *gitRunItem {
-	it := &gitRunItem{ConnID: connID, ConnName: server, App: app, Path: p, Env: env, Dest: idx, StateDir: stateDir, Fingerprint: fp, State: "pending", Log: []gitStepLog{}}
+func envItem(userID int, prod prodPlaces, app, env string, idx, connID int, server, p, stateDir, fp string) *gitRunItem {
+	it := &gitRunItem{ConnID: connID, ConnName: server, App: app, Path: p, Env: env, Dest: idx, StateDir: stateDir, Fingerprint: fp, Prod: prod.prod(connID, p), State: "pending", Log: []gitStepLog{}}
 	if list := loadGitInstalls(userID, false, "i.conn_id=? AND i.path=?", connID, p); len(list) == 1 {
-		it.InstallID, it.Units, it.Prod = list[0].ID, list[0].Units, isProdInstall(list[0])
+		it.InstallID, it.Units = list[0].ID, list[0].Units
 	}
 	return it
 }
@@ -326,8 +341,8 @@ func envCommit(s *deploySession, staging string, writes, deletes []string) ([]gi
 	script := fmt.Sprintf(`D=%s; T=%s
 cd "$D" || exit 3
 mo() { m=$(stat -c %%a -- "$1" 2>/dev/null || stat -f %%Lp -- "$1" 2>/dev/null); o=$(stat -c %%u:%%g -- "$1" 2>/dev/null || stat -f %%u:%%g -- "$1" 2>/dev/null); printf '%%s\t%%s' "$m" "$o"; }
-keep() { { [ -f "$1" ] && [ ! -L "$1" ]; } || return 0; m=$(stat -c %%a -- "$1" 2>/dev/null || stat -f %%Lp -- "$1" 2>/dev/null); o=$(stat -c %%u:%%g -- "$1" 2>/dev/null || stat -f %%u:%%g -- "$1" 2>/dev/null)
-  [ -z "$m" ] || chmod -- "$m" "$2"; [ -z "$o" ] || chown -- "$o" "$2" 2>/dev/null; return 0; }
+keep() { { [ -f "$1" ] && [ ! -L "$1" ] && [ ! -L "$2" ]; } || return 0; m=$(stat -c %%a -- "$1" 2>/dev/null || stat -f %%Lp -- "$1" 2>/dev/null); o=$(stat -c %%u:%%g -- "$1" 2>/dev/null || stat -f %%u:%%g -- "$1" 2>/dev/null)
+  [ -z "$m" ] || chmod -- "$m" "$2"; [ -z "$o" ] || chown -h -- "$o" "$2" 2>/dev/null; return 0; }
 while IFS= read -r line; do
   k=${line%%%%	*}; rel=${line#*	}
   case $k in
@@ -371,18 +386,25 @@ echo WRM_OK
 	return removed, err
 }
 
+// envBackPrelude: back makes an unpredictable temporary file t next to the file $1 (a name somebody
+// else can guess could be a link they put there); fback puts $1 back from the backup through it.
+const envBackPrelude = `back() { t=; case $1 in */*) t=$(mktemp "./${1%%/*}/.wrm-back.XXXXXXXX");; *) t=$(mktemp "./.wrm-back.XXXXXXXX");; esac; [ -n "$t" ]; }
+fback() { back "$1" && cp -p -- "$B/$1" "$t" && mv -f -- "$t" "$1" || { [ -z "$t" ] || rm -f -- "$t"; return 1; }; }
+`
+
 // envRestore undoes a failed deploy: files that existed come back from the backup, new
 // files go, directories the deploy created are removed when empty. With drop the backup
 // is removed after a complete restore.
 func envRestore(s *deploySession, staging string, existed, added []string, drop bool) error {
-	script := fmt.Sprintf(`B=%s; D=%s; bad=0
+	script := fmt.Sprintf(envBackPrelude+`B=%s; D=%s; bad=0
 cd "$D" || exit 3
+lback() { back "$1" && rm -f -- "$t" && ln -s -- "$(readlink -- "$B/$1")" "$t" && mv -f -- "$t" "$1" || { [ -z "$t" ] || rm -f -- "$t"; return 1; }; }
 while IFS= read -r line; do
   k=${line%%%%	*}; rel=${line#*	}
   case $k in
   E) d=${rel%%/*}; [ "$d" = "$rel" ] || mkdir -p -- "$d"
-     if [ -L "$B/$rel" ]; then { ln -s -- "$(readlink -- "$B/$rel")" "$rel.wrm-back" && mv -f -- "$rel.wrm-back" "$rel"; } || { printf 'F\t%%s\n' "$rel"; bad=1; }
-     elif [ -f "$B/$rel" ]; then { cp -p -- "$B/$rel" "$rel.wrm-back" && mv -f -- "$rel.wrm-back" "$rel"; } || { printf 'F\t%%s\n' "$rel"; bad=1; }
+     if [ -L "$B/$rel" ]; then lback "$rel" || { printf 'F\t%%s\n' "$rel"; bad=1; }
+     elif [ -f "$B/$rel" ]; then fback "$rel" || { printf 'F\t%%s\n' "$rel"; bad=1; }
      else printf 'F\t%%s\n' "$rel"; bad=1; fi ;;
   N) rm -f -- "$rel" ;;
   C) find "$rel" -depth -type d -exec rmdir {} \; 2>/dev/null ;;
@@ -540,6 +562,9 @@ func (run *gitRun) envDeployItem(it *gitRunItem) error {
 	t, ok := run.P.Targets[it.App]
 	if !ok {
 		return fmt.Errorf("no target for %s", it.App)
+	}
+	if err := gitSourceUsable(run.UserID, t.SourceID); err != nil {
+		return err
 	}
 	cat := envCatalog(run.UserID, e.App, e.Env)
 	app, env, err := findEnv(cat, e.App, e.Env)
@@ -899,12 +924,12 @@ func envRollbackScript(dir, backup, aside string, dry bool) string {
 	if dry {
 		d = "1"
 	}
-	return fmt.Sprintf(`D=%s; B=%s; R=%s; DRY=%s
+	return fmt.Sprintf(envBackPrelude+`D=%s; B=%s; R=%s; DRY=%s
 cd "$D" || { printf 'E\tcannot enter %%s\n' "$D"; exit 0; }
 act() { [ "$DRY" = 1 ] || "$@"; }
 issym() { p=$1; while :; do [ -L "$p" ] && return 0; case $p in */*) p=${p%%/*};; *) return 1;; esac; done; }
 keepcur() { [ -e "$1" ] || return 0; [ -e "$R/$1" ] && return 0; d=${1%%/*}; [ "$d" = "$1" ] || act mkdir -p -- "$R/$d" || return 1; act cp -p -- "$1" "$R/$1"; }
-fromb() { d=${1%%/*}; [ "$d" = "$1" ] || act mkdir -p -- "$d" || return 1; act cp -p -- "$B/$1" "$1.wrm-back" && act mv -f -- "$1.wrm-back" "$1"; }
+fromb() { d=${1%%/*}; [ "$d" = "$1" ] || act mkdir -p -- "$d" || return 1; act fback "$1"; }
 [ -d "$B" ] || { printf 'E\tthe backup %%s is missing\n' "$B"; exit 0; }
 act mkdir -p -- "$R" || { printf 'E\tcannot create %%s\n' "$R"; exit 0; }
 while IFS= read -r line; do

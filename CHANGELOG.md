@@ -1,4 +1,4 @@
-## [14.65.0] - 2026-12-26
+## [14.65.0] - 2027-01-02
 
 Sudo access, stored per connection and granted per account.
 
@@ -23,6 +23,99 @@ Sudo access, stored per connection and granted per account.
 ### Database
 
 - New table `connection_sudo` (one row per connection, removed with the connection) and new column `users.sudo_access`. Additive only; the previous version still starts on the new database.
+
+## [14.63.8] - 2027-01-02
+
+v14.63.7 has a tag but no download: its release notes were longer than GitHub accepts. This version brings everything of v14.63.7, without another change to WRM.
+
+### Changed
+
+- `RELEASE_NOTES.md` holds the latest versions only; all versions are in this changelog. CI checks the length before a merge.
+
+### Database
+
+- As v14.63.7: two new columns, added at the first start. No new settings.
+
+## [14.63.7] - 2027-01-02
+
+The second part of the security audit: sign-in, tunnels, Git, shares, recordings and the release itself. The first part is v14.63.6.
+
+### Security
+
+- **Git, shared sources:** whoever shared a Git source with you decided what your next deployment from it ran, without you agreeing. A shared source now has to be accepted first, and is used only when your Git settings name it. Another address asks again. **Members of shared sources: accept the source and choose it in the Git settings.**
+- **Git, production:** environment and Medium deployments, upgrades and rollbacks to servers tagged `env:prod` need the typed environment name, also when the environment has another name.
+- **Git on servers:** temporary files have names nobody can guess and are never opened through a link that another user of the server made. Bundles have a limit for the unpacked size (1 GB, 200,000 entries). Copying a file from another installation does not follow links.
+- **Second factor:** new recovery codes need a code from the authenticator app, an unused recovery code or a passkey, not only the password. A sign-in that waits for its second factor ends when the access of the account ends. A break-glass account cannot turn off its last second factor.
+- **LDAP or OIDC turned off or removed:** the people who can sign in only through it lose their access, including AI connections. Before, sessions from LDAP went on.
+- **No lockout:** WRM refuses a change after which no administrator could sign in: turning a provider off or on, the policy for local sign-in, making an account break-glass that has no WRM password, and disabling, demoting, stopping or deleting the last one.
+- **Tunnels:** requests WRM makes itself (chain checks, storages, NetBox, Git servers and CI, network tools, BMC, Zabbix, AI providers, addons) no longer enter the local tunnel of another user.
+- **First start:** a web page that points its own host name at this computer (DNS rebinding) cannot register the first administrator without the setup code.
+- **Recordings** that were changed after the session are refused, with the audit entry `recording.integrity_failed`.
+- **Shares:** a role given earlier in a room no longer outlives the role a member gets later. The list shows the role each person really has. Letting more people use a saved credential needs a confirmation. Subfolders made by members follow the depth limit.
+- **Guests** cannot use the name of an account without the mark `(guest)`, or hide characters in their name.
+- **Accounts:** the link in a confirmation mail no longer opens an account that an administrator stopped. SCIM refuses an `active` it cannot read, and keeps the state when it is left out.
+- **Password reset on the server:** a request (`confirm`) is used once and ends after 24 hours.
+- **Addons:** a personal addon that an administrator turns off stays off when its owner updates it at the same moment. Paths with `..;` are refused. Only real WebSocket connections are without the limits of a request.
+- **Other:** artifact feeds stop with the account. The owner of a session sees only their own audit entries of it. Cells of CSV exports cannot start a formula through an address, and `WRM_TRUST_PROXY=1` takes only real addresses from the headers.
+- **Releases:** a release is built only from a version on `main`, and the signed checksums come from the run that built the files.
+
+### Database
+
+- Two new columns (`git_relay_members.accepted`, `users.access_epoch`), added at the first start. No new settings. The previous version still starts on the database.
+- Tests: `v14637_auth_test.go`, `v14637_git_test.go`, `v14637_net_test.go`, `v14637_share_test.go` and others.
+
+## [14.63.6] - 2027-01-02
+
+The first part of a new security audit: what the AI assistant and MCP clients may run without a question.
+
+### Security
+
+- **AI and MCP, read-only and ask mode:** some commands that run a program or change something counted as reading and ran without an approval, because an option that only reads stood next to them. **Update if you use the AI assistant or MCP.**
+  - `tar If "program" x.tar -t` ran the program.
+  - `docker --version rm -f web` (also podman and nerdctl) ran the command after `--version`.
+  - `ip netns add x -V`, `ip route del … -V` and others changed the network, with a root login.
+  - `awk` with a function called by name (`@f()`, gawk) split over two lines could run a program.
+  - `unzip a.zip -x -l` unpacked the archive.
+  - `"$\` with `(command)"` on the next line ran the command: the shell joins the two lines before it reads them.
+  - `uniq a 12>/dev/null` wrote a file `12`, and `date … 010112002030>/dev/null` could set the clock: only one digit before `>` is a descriptor for every shell.
+  - A wildcard in the value of an option (`awk -v x=*`, `sed -e s,a*,b,`) could bring in a program from the names of files that somebody had prepared.
+  - `uniq` and `xxd` with a wildcard, and `xxd file -p`, could write a file.
+  - `kubectl -A events delete …` and `zypper -p … install`: the options before the subcommand hid what runs.
+- **Secrets:** no longer shown without a question are environments of processes (`ps -ax -ue`), single variables by value (`awk` ENVIRON, `jq`/`yq` env, `Get-Content env:`, templates of `docker inspect` and `kubectl`), secret files whose name is hidden by `$[…]` inside double quotes, by a quote in `[…]`, by a line break or by a control character, files such as `.env` that `grep .*` reads, files that `bzgrep` takes from the value of an option, and the words of a file that `rpm -qp` cannot read.
+- `docker compose -f` with a file on another machine, the network files of gawk (`/inet/tcp/…`) and `Win32_PingStatus` ask first.
+- A command with control characters is refused in every mode, because neither WRM nor the person who approves it sees what runs.
+- **Redaction** also finds a secret whose name and value stand apart: `name: DB_PASSWORD` with `value: …` below it (Kubernetes), JSON, CSV and the table of `Get-ChildItem env:`.
+- **Automatic mode:** after a `cd`, a command that runs what the folder holds (`./deploy.sh`, `make build`) asks, because the allow list meant another folder. Use a full path such as `make -C /srv/app build`. A pattern that allows every argument (`docker *`) works as before, except for programs of the folder itself (`./tool.sh *`).
+- **AI rookie profile:** "never deletes" also holds for quoted words and for options before the verb (`kubectl -n prod delete`).
+
+### Changed
+
+- `docker inspect` and `systemctl show` without named properties ask when their output goes to `awk`, `sed` or `cut`, because that can show a variable without its name. `docker inspect -f`, `jq '.[0].State'` and `systemctl show -p` need no question.
+- The AI asks for a few harmless spellings too: options of `kubectl` and `zypper` other than the namespace, context and similar ones belong after the subcommand (`kubectl get pods -A`), options of `xxd` before the file, and `awk` and `sed` scripts and values of options with a wildcard need quotes.
+
+### Database
+
+- No schema change and no new settings.
+- Tests: `v14636_ai_test.go`.
+
+## [14.63.5] - 2027-01-01
+
+The first start of WRM when the database fails.
+
+### Fixed
+
+- **First start:** the administrator account, the installation profile, the access mode with its allowlist and the security level are stored in one transaction. Before, the account came first and errors of the rest were ignored: WRM answered that all was well, but could be reachable from every address at the level *Home* although an allowlist and *Business* had been chosen. Now nothing is stored when something fails, and the same form with the same setup code can be sent again.
+- When the answer of the database to the last step is lost, WRM looks whether the account was stored and then applies the limits, in the background if it has to. What the administrator has changed meanwhile stays.
+- When the account was created and only the sign-in after it failed, the first-run screen says so and offers the sign-in. Before, it showed "Server error", and another attempt ended with "Registration is disabled", as if WRM had to be installed again.
+- The first password must be as long as the chosen security level asks (12 characters at *Business*, 14 at *Enterprise*).
+- An unknown security level or an allowlist that is too long is refused with the reason.
+- A sign-in that fails because the session cannot be stored answers 503 with the reason instead of "Server error".
+- A stop that runs over its time limit is always written to the log. When the last steps ended at once while the first ones were stuck, the line was sometimes missing.
+
+### Database
+
+- No schema change and no new settings.
+- Tests: `v14635_first_admin_test.go`, `tools/test-first-run.js`.
 
 ## [14.63.4] - 2026-12-25
 

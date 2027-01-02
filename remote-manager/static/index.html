@@ -4275,6 +4275,9 @@ Object.assign(LANGS.en, {
 "twofa": "Two-factor authentication",
 "twofa_disable_code": "Enter a code from your authenticator app (or a recovery code)",
 "twofa_disable_pw": "Enter your password",
+"twofa_regen_code": "Enter a new code from your authenticator app (each code works once), or an unused recovery code",
+"twofa_regen_how": "New recovery codes need your second factor. Confirm with your passkey, or enter a code.",
+"twofa_regen_use_code": "Enter a code",
 "twofa_disabled": "Two-factor authentication turned off",
 "twofa_enabled": "Two-factor authentication is on.",
 "twofa_forced_note": "Your administrator requires two-factor authentication. Set it up to continue.",
@@ -4796,6 +4799,9 @@ Object.assign(LANGS.hr, {
 "twofa": "Dvofaktorska autentifikacija",
 "twofa_disable_code": "Upiši kod iz aplikacije za autentifikaciju (ili kod za oporavak)",
 "twofa_disable_pw": "Upiši svoju lozinku",
+"twofa_regen_code": "Upiši novi kod iz aplikacije za autentifikaciju (svaki kod vrijedi jednom) ili neiskorišten kod za oporavak",
+"twofa_regen_how": "Za nove kodove za oporavak treba tvoj drugi faktor. Potvrdi passkeyem ili upiši kod.",
+"twofa_regen_use_code": "Upiši kod",
 "twofa_disabled": "Dvofaktorska autentifikacija isključena",
 "twofa_enabled": "Dvofaktorska autentifikacija je uključena.",
 "twofa_forced_note": "Administrator traži dvofaktorsku autentifikaciju. Postavi je za nastavak.",
@@ -6793,6 +6799,7 @@ Object.assign(LANGS.en, {
  "cr_st_approved": "Approved",
  "cr_st_rejected": "Rejected",
  "cr_st_done": "Done",
+ "cr_st_expired": "Expired",
  "cr_2fa": "also turns off 2FA",
  "cr_approve": "Approve",
  "cr_reject": "Reject",
@@ -7049,6 +7056,7 @@ Object.assign(LANGS.hr, {
  "cr_st_approved": "Odobreno",
  "cr_st_rejected": "Odbijeno",
  "cr_st_done": "Provedeno",
+ "cr_st_expired": "Isteklo",
  "cr_2fa": "isključuje i 2FA",
  "cr_approve": "Odobri",
  "cr_reject": "Odbij",
@@ -8153,6 +8161,7 @@ Object.assign(LANGS.hr, { logout_not_stored: 'Ovaj je preglednik odjavljen, ali 
 
 Object.assign(LANGS.en, {
   su_msg_secret: 'This sends a saved password or token to another address. Confirm that it is you, or go back and enter the secret again.',
+  su_msg_share: 'This lets more people use a saved login.',
   su_msg_file: 'This writes a saved password into a file on the server, where everyone who can read the file sees it.',
   secret_moves: 'After a change of address WRM asks you to confirm.',
   hosts_only_for: 'only for connections of {u}',
@@ -8160,6 +8169,7 @@ Object.assign(LANGS.en, {
 });
 Object.assign(LANGS.hr, {
   su_msg_secret: 'Ovo šalje spremljenu lozinku ili token na drugu adresu. Potvrdi da si to ti, ili se vrati i ponovno upiši tajnu.',
+  su_msg_share: 'Ovo daje još nekome da koristi spremljenu prijavu.',
   su_msg_file: 'Ovo upisuje spremljenu lozinku u datoteku na serveru, gdje je vidi svatko tko može čitati tu datoteku.',
   secret_moves: 'Nakon promjene adrese WRM traži potvrdu.',
   hosts_only_for: 'samo za veze korisnika {u}',
@@ -8232,6 +8242,18 @@ Object.assign(LANGS.hr, {
 });
 Object.assign(LANGS.en, { share_fold:'Open or close {name}' });
 Object.assign(LANGS.hr, { share_fold:'Otvori ili zatvori {name}' });
+Object.assign(LANGS.en, { auth_created_sign_in:'The account was created, but WRM could not sign you in just now. Sign in with the username and password you chose.',
+  auth_exists_sign_in:'The administrator account exists already. If you have just created it, sign in with the username and password you chose.' });
+Object.assign(LANGS.hr, { auth_created_sign_in:'Račun je stvoren, ali vas WRM trenutno nije mogao prijaviti. Prijavite se odabranim korisničkim imenom i lozinkom.',
+  auth_exists_sign_in:'Administratorski račun već postoji. Ako ste ga upravo stvorili, prijavite se odabranim korisničkim imenom i lozinkom.' });
+// v14.63.7
+Object.assign(LANGS.en, { no_admin_left:'Nothing was changed: no administrator could sign in to WRM afterwards. First set up an administrator with a local WRM password, best a break-glass administrator, then try again.',
+  break_glass_password:'Nothing was changed: a break-glass administrator signs in with a WRM password, and this account signs in through a directory. Set a WRM password for it and remove its LDAP link first, or use another account.',
+  share_role_now:'now: {r}', share_role_now_tip:'The role this person really has. A team with a higher role raises it; a lower role set in the room keeps it down.' });
+Object.assign(LANGS.hr, { no_admin_left:'Ništa nije promijenjeno: nakon toga se nijedan administrator ne bi mogao prijaviti u WRM. Prvo postavite administratora s lokalnom WRM lozinkom, najbolje break-glass administratora, pa pokušajte ponovno.',
+  break_glass_password:'Ništa nije promijenjeno: break-glass administrator prijavljuje se WRM lozinkom, a ovaj se račun prijavljuje preko direktorija. Prvo mu postavite WRM lozinku i uklonite LDAP vezu, ili odaberite drugi račun.',
+  share_role_now:'sada: {r}', share_role_now_tip:'Uloga koju ova osoba stvarno ima. Tim s višom ulogom je podiže, a niža uloga postavljena u sobi je ograničava.' });
+
 Object.assign(LANGS.en, {
   sudo_title: 'Sudo access',
   sudo_help: 'Stored sudo credentials let WRM run privileged operations on this server — file permissions, AI and script commands that ask for a password, service restarts and security setup. The password is encrypted on the server, never shown in the browser and never typed into the terminal.',
@@ -8988,6 +9010,25 @@ function resetAuthSteps() {
 
 function authErr(id, msg) { const e = document.getElementById(id); e.textContent = msg; e.style.display = 'block'; }
 
+// A registration that ends with an error, or without an answer, can have made the account all the
+// same. The page then offers the sign-in instead of a form that can only be refused.
+async function accountMadeAnyway(res) {
+  if (authMode === 'login') return false;
+  const made = !!res && res.headers.get('X-WRM-Account-Created') === '1';
+  if (!made) {
+    if (!authConfig.first_run) return false;
+    try { const r = await fetch('/api/auth/config'); if (!r.ok || (await r.json()).first_run !== false) return false; } catch (_) { return false; }
+  }
+  document.getElementById('auth-note').style.display = 'none';
+  authConfig.first_run = false;
+  switchAuthTab('login');
+  await loadAuthConfig();
+  // A toast would stay hidden behind the sign-in page.
+  const restart = made && res.headers.get('X-WRM-Restart-Required') === '1' ? ' ' + t('sec_https_restart') : '';
+  authErr('auth-error', t(made ? 'auth_created_sign_in' : 'auth_exists_sign_in') + restart);
+  return true;
+}
+
 async function doAuth() {
   const user = document.getElementById('auth-user').value.trim();
   const pass = document.getElementById('auth-pass').value;
@@ -9021,6 +9062,7 @@ async function doAuth() {
       body: JSON.stringify(body)
     });
     const data = await res.json().catch(() => ({}));
+    if (!res.ok && await accountMadeAnyway(res)) return;
     if (!res.ok) { authErr('auth-error', data.error || t('auth_failed')); return; }
     if (res.headers.get('X-WRM-Restart-Required') === '1') setTimeout(() => { if (typeof showToast === 'function') showToast(t('sec_https_restart'), 'info', 12000); }, 900);
     if (data.mfa_required) { showMFAStep(data.mfa_token, data.mfa_methods); return; }
@@ -9035,7 +9077,7 @@ async function doAuth() {
     }
     onSignedIn(data);
   } catch(e) {
-    authErr('auth-error', t('network_error_retry'));
+    if (!await accountMadeAnyway(null)) authErr('auth-error', t('network_error_retry'));
   } finally { btn.disabled = false; }
 }
 
@@ -11086,7 +11128,7 @@ function openShareModal(opts) {
   shareDraft = {
     editId: edit ? edit.id : null,
     mode: edit ? edit.access_mode : 'members',
-    members: edit ? (edit.members || []).map(m => ({user_id: m.user_id, username: m.username, role: m.role})) : [],
+    members: edit ? (edit.members || []).map(m => ({user_id: m.user_id, username: m.username, role: m.role, effective: m.effective_role})) : [],
     teams: edit ? (edit.teams || []).map(x => ({team_id: x.team_id, name: x.name, role: x.role})) : [],
     connIds: new Set(edit ? edit.connection_ids : (opts.connIds || [])),
     folderIds: new Set(edit ? edit.folder_ids : (opts.folderIds || [])),
@@ -11196,6 +11238,7 @@ function renderShareMembers() {
   list.innerHTML = shareDraft.members.map((m, i) => `<div class="member-row">
       <span class="nm">👤 ${esc(m.username)}</span>
       <select onchange="shareDraft.members[${i}].role=this.value">${roleOptions(m.role)}</select>
+      ${m.effective && m.effective !== m.role ? `<span class="pill" title="${esc(t('share_role_now_tip'))}">${esc(t('share_role_now').replace('{r}', t('role_' + m.effective)))}</span>` : ''}
       <button class="icon-btn" title="${esc(t('remove'))}" onclick="shareDraft.members.splice(${i},1);renderShareMembers()">✕</button>
     </div>`).join('');
 }
@@ -11347,7 +11390,7 @@ async function openManageShares() {
         </div>
         <div class="sc-meta">
           <span>🖥 ${s.connections} ${esc(t('connections_lc'))}</span>
-          <span>👤 ${(s.members || []).length} ${esc(t('members_lc'))}${(s.members || []).length ? ': ' + (s.members || []).slice(0, 5).map(m => esc(m.username) + ' (' + esc(t('role_' + m.role)) + ')').join(', ') + ((s.members || []).length > 5 ? '…' : '') : ''}</span>
+          <span>👤 ${(s.members || []).length} ${esc(t('members_lc'))}${(s.members || []).length ? ': ' + (s.members || []).slice(0, 5).map(m => esc(m.username) + ' (' + esc(t('role_' + (m.effective_role || m.role))) + ')').join(', ') + ((s.members || []).length > 5 ? '…' : '') : ''}</span>
           ${s.access_mode !== 'members' ? `<span>${esc(t('others_role_short'))}: ${esc(t('role_' + s.guest_role))}</span>` : ''}
           <span>${esc(t('created'))} ${esc(new Date(s.created_at).toLocaleDateString())}</span>
         </div>
@@ -11411,7 +11454,7 @@ async function openSharePeople(id) {
     list.map(p => `<tr>
       <td>${p.online ? '<span class="online-dot"></span>' : ''}<b style="color:var(--text);">${esc(p.name || p.username)}</b> ${p.guest ? `<span class="guest-badge">${esc(t('guest'))}</span>` : ''} ${p.member ? `<span class="pill">${esc(t('member'))}</span>` : ''} ${p.banned ? `<span class="pill bad">${esc(t('banned'))}</span>` : ''}
         <div class="sub">${esc(t('first_seen'))} ${p.first_seen ? esc(new Date(p.first_seen).toLocaleString()) : '—'}</div></td>
-      <td>${p.role === 'owner' ? roleBadge('owner') : `<select class="inline-select" onchange="setShareParticipant(${id}, ${p.id}, {role: this.value})">${roleOptions(p.role_override || '', 'moderator', t('role_default') + ' (' + t('role_' + (p.member ? p.role : (manageSharesCache.find(x => x.id === id) || {}).guest_role || p.role)) + ')')}</select>`}</td>
+      <td>${p.role === 'owner' ? roleBadge('owner') : `<select class="inline-select" onchange="setShareParticipant(${id}, ${p.id}, {role: this.value})">${roleOptions(p.role_override || '', 'moderator', t('role_default') + ' (' + t('role_' + (p.role_default || p.role)) + ')')}</select>`}</td>
       <td>${p.last_seen ? esc(new Date(p.last_seen).toLocaleString()) : '—'}</td>
       <td class="mono">${esc(p.last_ip || '')}</td>
       <td>${p.role === 'owner' ? '' : (p.banned ? `<button class="btn-sec btn-sm" onclick="setShareParticipant(${id}, ${p.id}, {banned: false})">${esc(t('unban'))}</button>` : `<button class="btn-danger btn-sm" onclick="setShareParticipant(${id}, ${p.id}, {banned: true})">${esc(t('ban'))}</button>`)}</td>
@@ -11863,7 +11906,7 @@ window.wrmStepUp = function (info) {
     if (_stepUp) _stepUp.resolve(false);
     _stepUp = {resolve, action: info.action || ''};
     const pw = info.password !== false, sso = info.sso || [];
-    document.getElementById('su-msg').textContent = ({saved_secret_address: t('su_msg_secret') + ' ', saved_secret_file: t('su_msg_file') + ' '}[info.action] || '') + t(pw ? 'su_msg' : sso.length ? 'su_msg_sso' : 'pk_su_msg').replace('{m}', (currentUser && currentUser.step_up && currentUser.step_up.minutes) || 10);
+    document.getElementById('su-msg').textContent = ({saved_secret_address: t('su_msg_secret') + ' ', saved_secret_file: t('su_msg_file') + ' ', saved_secret_share: t('su_msg_share') + ' '}[info.action] || '') + t(pw ? 'su_msg' : sso.length ? 'su_msg_sso' : 'pk_su_msg').replace('{m}', (currentUser && currentUser.step_up && currentUser.step_up.minutes) || 10);
     document.getElementById('su-code-wrap').style.display = info.totp && pw ? '' : 'none';
     document.getElementById('su-pw-wrap').style.display = pw ? '' : 'none';
     document.getElementById('su-submit').style.display = pw ? '' : 'none';
@@ -13188,7 +13231,7 @@ async function cliResetsLoad() {
   const reqs = d.requests || [];
   const rows = reqs.map(q => `<tr><td><b>${esc(q.username)}</b>${q.reset_2fa ? `<div class="sub">${esc(t('cr_2fa'))}</div>` : ''}</td><td>${esc(q.host)}</td>
       <td style="white-space:nowrap;">${esc(fmtTime(q.created_at))}</td><td style="white-space:nowrap;">${q.status === 'pending' ? esc(fmtTime(q.effective_at)) : '—'}</td>
-      <td><span class="pill ${q.status === 'pending' ? 'warn' : q.status === 'rejected' ? 'bad' : 'ok'}">${esc(t('cr_st_' + q.status))}</span>${q.decided_by ? `<div class="sub">${esc(q.decided_by)}</div>` : ''}</td>
+      <td><span class="pill ${q.status === 'pending' ? 'warn' : ['rejected', 'expired'].includes(q.status) ? 'bad' : 'ok'}">${esc(t('cr_st_' + q.status))}</span>${q.decided_by ? `<div class="sub">${esc(q.decided_by)}</div>` : ''}</td>
       <td style="white-space:nowrap;">${q.status !== 'pending' ? '' : q.username.toLowerCase() === me.toLowerCase() ? `<span class="muted-text">${esc(t('cr_own'))}</span>` :
         `<button class="btn-sec btn-sm" onclick="cliResetDecide(${q.id}, 'approve', ${jsq(q.username)})">✔ ${esc(t('cr_approve'))}</button> <button class="btn-danger btn-sm" onclick="cliResetDecide(${q.id}, 'reject', ${jsq(q.username)})">✖ ${esc(t('cr_reject'))}</button>`}</td></tr>`).join('');
   box.innerHTML = `<div class="adm-h">🔑 ${esc(t('cr_title'))}</div>
@@ -19014,7 +19057,7 @@ function isFtpConn(c) { return c && (c.protocol === 'FTP' || c.protocol === 'FTP
 
 async function apiError(res) {
   const txt = await res.text().catch(() => '');
-  try { const j = JSON.parse(txt); if (j && j.read_only) return t('auditor_read_only'); if (j && j.error) return j.error; } catch(_) {}
+  try { const j = JSON.parse(txt); if (j && j.read_only) return t('auditor_read_only'); if (j && (j.code === 'no_admin_left' || j.code === 'break_glass_password')) return t(j.code); if (j && j.error) return j.error; } catch(_) {}
   return (txt || res.statusText || ('HTTP ' + res.status)).trim();
 }
 
@@ -21904,9 +21947,20 @@ async function disable2FA() {
 }
 
 async function regenRecoveryCodes() {
-  const pw = currentUser.sso_only && !currentUser.directory_password ? ((await ssoConfirmSelf()) ? '' : null) : await uiPrompt(t('twofa_disable_pw'), '', {okText: t('continue'), password: true});
-  if (pw === null || pw === false) return;
-  const res = await fetch('/api/auth/2fa/recovery', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({password: pw})});
+  // New codes need a second factor: a passkey, which confirms by itself, or the password and a code.
+  const how = (await wrmPasskeys.usable()) ? await uiConfirm(t('twofa_regen_how'), {okText: '🔑 ' + t('pk_use'), altText: t('twofa_regen_use_code')}) : 'alt';
+  if (!how) return;
+  let body;
+  if (how === true) {
+    try { body = {passkey: await wrmPasskeys.proof('step_up')}; } catch (e) { showToast(wrmPasskeys.message(e), 'error', 6000); return; }
+  } else {
+    const pw = currentUser.sso_only && !currentUser.directory_password ? ((await ssoConfirmSelf()) ? '' : null) : await uiPrompt(t('twofa_disable_pw'), '', {okText: t('continue'), password: true});
+    if (pw === null || pw === false) return;
+    const code = await uiPrompt(t('twofa_regen_code'), '', {okText: t('continue')});
+    if (code === null || code === false) return;
+    body = {password: pw, code};
+  }
+  const res = await fetch('/api/auth/2fa/recovery', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   const d = await res.json().catch(() => ({}));
   if (!res.ok) { showToast(d.error || t('failed'), 'error'); return; }
   showRecoveryCodes(d.recovery_codes, false, true);
@@ -22611,13 +22665,19 @@ function handleControlMsg(m) {
     if (w._hasControl) { focusWindow(w.id); try { w.viewerTerm.focus(); } catch(_) {} }
   });
   if (m.granted) {
-    showToast('🎮 ' + t('control_granted_by').replace('{n}', m.by || ''), 'success', 4000);
+    showToast('🎮 ' + t('control_granted_by').replace('{n}', () => isolatedText(m.by)), 'success', 4000);
     if (!(screenViewers[key] || []).length) startScreenViewer(m.sharer, m.sid);
   } else showToast('🔒 ' + t('control_ended'), 'info');
 }
 
+// A name inside a sentence keeps its writing direction to itself (isolate … pop), as the room's
+// system messages do (isolated in collab.go).
+function isolatedText(s) { return '\u2068' + String(s || '').replace(/[\u202a-\u202e\u2066-\u2069]/g, '') + '\u2069'; }
+
 function showControlRequest(m) {
-  showActionToast(`🎮 ${t('control_request_msg').replace('{n}', m.name).replace('{t}', m.title || '')}`, [
+  // A guest chooses the name freely: say that it is one.
+  const who = m.guest ? `${isolatedText(m.name.replace(/ \(guest\)$/, ''))} (${t('guest')})` : isolatedText(m.name);
+  showActionToast(`🎮 ${t('control_request_msg').replace('{t}', () => isolatedText(m.title)).replace('{n}', () => who)}`, [
     {label: t('allow'), fn: () => grantControl(m.from, m.sid)},
     {label: t('deny'), fn: () => {}, sec: true},
   ], 20000);

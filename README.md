@@ -19,21 +19,21 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 
 **Sudo, without typing it every time.** Some work on a server needs root: changing file permissions, restarting services, installing software. An administrator can give an account the *sudo access* permission. On connections it owns, a **Sudo** box then stores a password (the connection's login password, a specific one encrypted on the server, or none) and chooses which facilities may use it — AI commands, the terminal (which shows a hint when a command needs root), security checks, software installations, system changes and monitoring checks. WRM never types the stored password into a terminal, so a program on the server cannot trick it into sending it. Passwords never reach the browser, every use is audited, and an export carries one only when it carries secrets.
 
-## What's new in v14.63.4
+## What's new in v14.63.8
 
-- **Share dialog:** folders and connections are one tree, sorted by name. Open the folder you need and choose all of it, a subfolder or single connections (#209).
+The first download with the fixes of v14.63.7 below, whose release could not be published. Nothing else changed in WRM.
 
-## What's new in v14.63.3
+## What's new in v14.63.7
 
-**Tried on real servers.** WRM was run against OpenLDAP, Active Directory, S3, Vault, syslog, RDP, VNC and others, and this is now repeated every week. What that showed is fixed: saving at the same moment, or during a flood of audit entries, no longer ends with "database is locked", a directory that is down is not a wrong password, `@` and `€` arrive in remote desktops, and large Git updates work. Dialogs keep what you typed, imports are complete or not stored at all, self-signed certificates renew themselves, and assistants ask before a lookup that could carry data out. It also closes a gap in the AI guard: `find -- …` could change a server in read-only mode. With LDAP, read [Upgrading](docs/UPGRADING.md) first.
+- **Security audit, second part:** shared Git sources need your consent before a deployment uses them, production deployments always need the typed name, a directory that is turned off ends the access through it, and WRM keeps an administrator who can sign in. Members of shared Git sources: see [Upgrading](docs/UPGRADING.md).
 
-## What's new in v14.63.1
+## What's new in v14.63.6
 
-**The second part of the review.** When you edit a command before you approve it, the edited one runs, checked by the same rules. Installing the service again keeps its settings, key and database. A failed FTP upload leaves the existing file alone, a planned restart waits for its Git update, and linking an account to LDAP cannot lock out an administrator. More secrets are hidden from assistants, and a small Excel file can no longer fill the memory. Details: [changelog](CHANGELOG.md).
+- **AI guard:** in read-only and ask mode, commands such as `tar If "program" x.tar -t` or `docker --version rm -f web` no longer count as reading. Update if you use the AI assistant or MCP.
 
-## What's new in v14.63.0
+## What's new in v14.63.5
 
-**Passkeys.** Sign in with your fingerprint, your face or a security key: Windows Hello, Touch ID, Face ID, Android, a phone next to the computer or a password manager. A passkey can replace the password, be the second step after it, unlock the screen lock and confirm sensitive actions. Fingerprint, face and PIN never leave your device, a PIN alone never signs in, and a fake page cannot use your passkey. Administrators choose what passkeys may do. Needs HTTPS on a host name.
+- **First start:** the administrator account and the limits chosen on the first-run screen (who may reach WRM, security level) are stored together or not at all. When something fails you can send the form again, and when only the sign-in fails WRM says that the account exists.
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -306,7 +306,7 @@ Whoever can run WRM's executable against its database on the server can reset an
 |---|---|---|
 | `alert` (default) | Home | Resets at once and prints a temporary password the user must change. Every administrator gets a security alert. |
 | `stopped` | Business | As `alert`, but refused while a WRM server uses the database (it writes a heartbeat every 20 s). Stop the service, run the command, start WRM. A refused attempt is reported too. |
-| `confirm` | Enterprise | Files a request and reports it. The reset takes effect when the command is run again and another administrator approved it in *Admin panel → Security* (with a fresh password/2FA confirmation; nobody approves a reset of their own account), or at once with the user's own current 2FA or recovery code (`-reset-code 123456`), or after one hour unless an administrator rejected it. A request without `-reset-2fa` cannot be used to turn off 2FA. |
+| `confirm` | Enterprise | Files a request and reports it. The reset takes effect when the command is run again and another administrator approved it in *Admin panel → Security* (with a fresh password/2FA confirmation; nobody approves a reset of their own account), or at once with the user's own current 2FA or recovery code (`-reset-code 123456`), or after one hour unless an administrator rejected it. A request ends after 24 hours and is used once. A request without `-reset-2fa` cannot be used to turn off 2FA. |
 
 - Every reset, refused attempt, request and wrong 2FA code is a `security.alert` (rule `alert_cli_reset`, on by default) with the server's host name: it reaches every administrator's inbox and notification channels, the audit log and the SIEM. The reset itself is audited as `admin.user_password_reset` with `cli` and the mode; requests and decisions as `admin.cli_reset_requested`, `admin.cli_reset_approved`, `admin.cli_reset_rejected`.
 - The command runs in its caller's environment, so `WRM_CLI_PASSWORD_RESET` and `WRM_ALERT_CLI_RESET` set there can only make it stricter than what the server stores, never looser.
@@ -3316,6 +3316,7 @@ remote-manager/
   siem.go         SIEM export: destinations, event format, syslog / file / Splunk / Elastic / Sentinel / HTTPS delivery, status, admin API
   alerts.go       security alert rules on the audit log
   lockdown.go     lockdown (UI, wrm -lockdown, WRM_LOCKDOWN) and Stop user
+  first_admin.go     the first administrator and the choices of the first-run screen, stored in one transaction
   security_level.go  security levels: rules, preview and apply, deviations, the first-run and start-up level, HTTPS for sign-in
   security_posture.go  the security posture checks for Admin → Security
   releasesign.go  release signatures (ed25519 over SHA256SUMS.txt): verification for the self-update, -release-keygen/-sign/-verify
@@ -3417,6 +3418,7 @@ remote-manager/
   v1454_signin_audit_test.go     signed ends of the audit log: removed or replaced entries, retention, an older version in between, a rotated key, two processes
   v1454_signin_confirm_test.go, v1454_signin_lock_test.go  guesses at the same time, directory confirmations with `auth_time`, screen lock on every route
   v1454_signin_register_test.go, v1454_signin_mail_test.go  first registration with an unreadable database, mail links after a change
+  v14635_first_admin_test.go     first start: the account and the chosen limits are stored together or not at all
   v1454_signin_admin_test.go, v1454_signin_secrets_test.go  administrator actions that need a confirmation, password resets that end the sessions or fail, redaction, weak ENCRYPTION_KEY
   v1454_lifetime_test.go         withdrawn access ends what it opened: sign-in sessions, stopped share owners, expired shares, a login that is still running
   v1454_lifetime_tunnel_test.go  tunnels of share members, "always" tunnels that wait for just-in-time access, a tunnel stopped while it connects
@@ -3525,6 +3527,7 @@ remote-manager/
   ../tools/test-desktop-keys.js  AltGr characters and letters in VNC, in Node
   ../tools/test-mcpb-bridge.js  the bridge of the Claude Desktop extension against a fake WRM, in Node
   ../tools/browser.js     starts the browser for the tests that need a running WRM (WRM_URL); CI runs all of them
+  ../tools/test-first-run.js  the first-run screen when the database fails, in a browser with simulated answers (needs WRM_URL)
   ../tools/test-share-picker.js  the Share dialog as a tree of folders and connections in a browser (needs WRM_URL)
   ../tools/test-dialogs.js  typed text, double clicks, Escape, hidden links and signing out in a browser (needs WRM_URL)
   ../tools/test-directory-sign-in.js  the window of an organisation sign-in in a browser (needs WRM_URL)

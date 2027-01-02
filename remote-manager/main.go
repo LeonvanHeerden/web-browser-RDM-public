@@ -1748,6 +1748,8 @@ func createSchema() {
 	db.Exec(`CREATE TABLE IF NOT EXISTS oidc_issuer_checks (issuer TEXT PRIMARY KEY, checked_at TEXT NOT NULL DEFAULT '')`)
 	db.Exec(`ALTER TABLE users ADD COLUMN sso_only INTEGER NOT NULL DEFAULT 0`)
 	db.Exec(`ALTER TABLE auth_sessions ADD COLUMN identity_id INTEGER NOT NULL DEFAULT 0`)
+	// v14.63.7: counts up whenever the sign-ins of an account end (endUserSessions).
+	db.Exec(`ALTER TABLE users ADD COLUMN access_epoch INTEGER NOT NULL DEFAULT 0`)
 	db.Exec(`ALTER TABLE team_members ADD COLUMN source TEXT NOT NULL DEFAULT ''`)
 	// v12.6.25: LDAP / Active Directory sign-in and SCIM provisioning.
 	ensureTable("ldap_directories", `CREATE TABLE IF NOT EXISTS ldap_directories (
@@ -2002,6 +2004,7 @@ func createSchema() {
 	if !dbPostgres { // rows of versions before the unique index below
 		db.Exec(`DELETE FROM share_members WHERE rowid NOT IN (SELECT MIN(rowid) FROM share_members GROUP BY share_id, user_id)`)
 	}
+	mustExec(clearMemberRoleOverrides) // after the columns above
 	for _, q := range []string{
 		`CREATE UNIQUE INDEX IF NOT EXISTS ux_share_members ON share_members(share_id, user_id)`,
 		`CREATE INDEX IF NOT EXISTS ix_audit_ts ON audit_log(ts)`,

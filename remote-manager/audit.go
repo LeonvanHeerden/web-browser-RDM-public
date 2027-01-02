@@ -534,7 +534,7 @@ func apiAdminAuditHandler(w http.ResponseWriter, r *http.Request) {
 		cw := csv.NewWriter(w)
 		cw.Write([]string{"id", "time_utc", "user", "ip", "action", "target", "details", "connection_id", "session_id", "hash"})
 		for _, e := range entries {
-			cw.Write([]string{strconv.Itoa(e.ID), e.TS, csvSafe(e.Username), e.IP, e.Action, csvSafe(e.Target), csvSafe(e.Details),
+			cw.Write([]string{strconv.Itoa(e.ID), e.TS, csvSafe(e.Username), csvSafe(e.IP), csvSafe(e.Action), csvSafe(e.Target), csvSafe(e.Details),
 				intPtrStr(e.ConnID), intPtrStr(e.SessionID), e.Hash})
 		}
 		cw.Flush()

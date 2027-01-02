@@ -212,14 +212,19 @@ func recordDeviation(r *http.Request, userID int, key, note string) {
 	if userID > 0 {
 		username = usernameOf(userID)
 	}
-	if _, err := db.Exec(`INSERT INTO security_deviations (key, value, required, level, note, user_id, username, created_at) VALUES (?,?,?,?,?,?,?,?)
-		ON CONFLICT(key) DO UPDATE SET value=excluded.value, required=excluded.required, level=excluded.level, note=excluded.note,
-		user_id=excluded.user_id, username=excluded.username, created_at=excluded.created_at`,
-		key, value, need, level, note, userID, username, time.Now().UTC().Format(time.RFC3339)); err != nil {
+	if _, err := db.Exec(storeDeviation, key, value, need, level, note, userID, username, time.Now().UTC().Format(time.RFC3339)); err != nil {
 		logLine("security level: the deviation of %s could not be stored: %v", key, err)
 		return
 	}
-	auditLogAs(r, userID, username, "security.deviation", key, map[string]string{"value": value, "required": need, "level": level, "note": note})
+	auditDeviation(r, userID, username, key, value, level, note)
+}
+
+const storeDeviation = `INSERT INTO security_deviations (key, value, required, level, note, user_id, username, created_at) VALUES (?,?,?,?,?,?,?,?)
+	ON CONFLICT(key) DO UPDATE SET value=excluded.value, required=excluded.required, level=excluded.level, note=excluded.note,
+	user_id=excluded.user_id, username=excluded.username, created_at=excluded.created_at`
+
+func auditDeviation(r *http.Request, userID int, username, key, value, level, note string) {
+	auditLogAs(r, userID, username, "security.deviation", key, map[string]string{"value": value, "required": levelNeed(level, key), "level": level, "note": note})
 }
 
 func removeDeviation(r *http.Request, userID int, key, why string) {
@@ -461,23 +466,6 @@ func applySecurityLevelAtStart(initial string) {
 	}
 }
 
-// applyFirstRunLevel stores the level the first administrator chose on the first-run screen.
-func applyFirstRunLevel(r *http.Request, userID int, level string) {
-	l, ok := validSecurityLevel(level)
-	if !ok || levelChosen() || settingLocked("security_level") {
-		return
-	}
-	if _, err := setSetting("security_level", l); err != nil {
-		return
-	}
-	auditLog(r, userID, "security.level_changed", l, map[string]string{"from": "home", "to": l, "by": "first-run screen"})
-	// Choosing Business over plain HTTP must not lock the administrator out of the next sign-in.
-	if levelNeed(l, "require_https") == "1" && !secureTransport(r) && !settingBool("require_https") && !settingLocked("require_https") && !tlsConfigured() {
-		recordDeviation(r, userID, "require_https", "Chosen on the first-run screen over plain HTTP. Turn on HTTPS, then remove this deviation.")
-	}
-	settingsChanged(userID, enforceSecurityLevel(r, userID, "first-run screen"))
-}
-
 // ─── link shares ─────────────────────────────────────
 
 // checkLinkShareExpiry applies link_share_max_days to links for people without an account.
@@ -588,6 +576,11 @@ func apiAdminSecurityHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		for _, c := range plan.Changes {
+			if c.Key == "local_login" && keep[c.Key] == "" && !adminUnderBreakGlassPolicy(w) {
+				return
+			}
+		}
 		from := securityLevel()
 		if level != from {
 			if _, err := setSetting("security_level", level); err != nil {
@@ -606,6 +599,7 @@ func apiAdminSecurityHandler(w http.ResponseWriter, r *http.Request) {
 		signedOut := int64(0)
 		if in.ApplyNow {
 			signedOut, _ = endSignIns("The security level was changed; sign in again", `DELETE FROM auth_sessions WHERE id != ? RETURNING id`, sess.ID)
+			db.Exec(`UPDATE users SET access_epoch=access_epoch+1`) // also sign-ins that wait for their second step
 		}
 		keys := []string{}
 		for k := range changed {

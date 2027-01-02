@@ -162,7 +162,7 @@ func jsonUnmarshalBytes(b []byte, v interface{}) { json.Unmarshal(b, v) }
 // ─── settings and catalog ────────────────────────────
 
 type gitSettings struct {
-	SourceID     int               `json:"source_id"` // API source used for live targets (0 = the first one)
+	SourceID     int               `json:"source_id"` // API source used for live targets (0 = the first of the user's own)
 	Mode         string            `json:"mode"`      // auto | live | bundle
 	BundleID     int               `json:"bundle_id"` // bundle source (0 = the newest with the service)
 	RefMode      string            `json:"ref_mode"`  // catalog | default | branch
@@ -342,6 +342,8 @@ func (t gitTarget) brief() gitTargetBrief {
 		Error: t.Error, ComputedAt: t.ComputedAt, APICalls: t.APICalls}
 }
 
+// loadGitTarget returns the stored target of a service. One that came from a shared source the user
+// does not use (any more) has only an error.
 func loadGitTarget(userID int, app string) (gitTarget, bool) {
 	var data string
 	if db.QueryRow(`SELECT data FROM git_targets WHERE user_id=? AND app=?`, userID, app).Scan(&data) != nil {
@@ -351,7 +353,38 @@ func loadGitTarget(userID int, app string) (gitTarget, bool) {
 	if json.Unmarshal([]byte(data), &t) != nil {
 		return gitTarget{}, false
 	}
-	return t, true
+	return t.ifUsable(userID), true
+}
+
+func (t gitTarget) ifUsable(userID int) gitTarget {
+	if err := gitSourceUsable(userID, t.SourceID); err != nil {
+		return gitTarget{App: t.App, Error: err.Error(), Files: map[string]gitTargetFile{}, ComputedAt: t.ComputedAt}
+	}
+	return t
+}
+
+// gitSourceUsable: what WRM deploys comes from the user's own sources or from the shared one that
+// they accepted and that their settings name (pickSources, mdFindSource). Plans, reviews and stored
+// targets are checked again when they are used. A deleted source has no content left.
+func gitSourceUsable(userID, id int) error {
+	var owner int
+	var name string
+	err := db.QueryRow(`SELECT user_id, name FROM git_sources WHERE id=?`, id).Scan(&owner, &name)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return errDatabaseDown{err}
+	}
+	if (owner != userID || loadGitRelayMeta(id).OwnerID > 0) && !relaySourceAllowed(userID, id) {
+		return fmt.Errorf("shared Git source access has been removed")
+	}
+	if owner != userID {
+		if _, st := loadGitWorkspace(userID); st.SourceID != id {
+			return fmt.Errorf("the shared Git source %s is not the one chosen in your settings: choose it there, or refresh the targets", name)
+		}
+	}
+	return nil
 }
 
 func loadGitTargets(userID int) []gitTargetBrief {
@@ -360,19 +393,25 @@ func loadGitTargets(userID int) []gitTargetBrief {
 	if err != nil {
 		return out
 	}
-	defer rows.Close()
+	var list []gitTarget
 	for rows.Next() {
 		var data string
 		rows.Scan(&data)
 		var t gitTarget
 		if json.Unmarshal([]byte(data), &t) == nil {
-			out = append(out, t.brief())
+			list = append(list, t)
 		}
+	}
+	rows.Close()
+	for _, t := range list {
+		out = append(out, t.ifUsable(userID).brief())
 	}
 	return out
 }
 
-// pickSources returns the API source and the bundles used for targets.
+// pickSources returns the API source and the bundles used for targets: the source the settings
+// name, else the first of the user's own. A source somebody shares is used only when the settings
+// name it and the user accepted it; while it waits for their answer no other one takes its place.
 func pickSources(userID int, st gitSettings) (*gitSource, []gitSource) {
 	var api *gitSource
 	var bundles []gitSource
@@ -380,9 +419,12 @@ func pickSources(userID int, st gitSettings) (*gitSource, []gitSource) {
 		s := s
 		if s.Kind == "bundle" {
 			bundles = append(bundles, s)
-		} else if api == nil || s.ID == st.SourceID {
+		} else if api == nil && s.Owned || s.ID == st.SourceID {
 			api = &s
 		}
+	}
+	if pendingGitSource(userID, st) != nil {
+		api = nil
 	}
 	// newest bundle first
 	sort.SliceStable(bundles, func(i, j int) bool {
@@ -392,6 +434,14 @@ func pickSources(userID int, st gitSettings) (*gitSource, []gitSource) {
 		return bundles[i].ID > bundles[j].ID
 	})
 	return api, bundles
+}
+
+// noGitSource explains why pickSources found no API source.
+func noGitSource(userID int, st gitSettings, otherwise string) error {
+	if o := pendingGitSource(userID, st); o != nil {
+		return fmt.Errorf("the Git source %s is shared by %s and waits for your answer: accept it or choose another source (Settings)", o.Name, o.Owner)
+	}
+	return errors.New(otherwise)
 }
 
 type gitTargetChange struct {
@@ -408,12 +458,12 @@ func refreshTargets(userID int, apps []string) ([]gitTarget, []gitTargetChange) 
 		want[a] = true
 	}
 	all := effectiveApps(userID, cat)
-	useBundle := st.Mode == "bundle" || (st.Mode == "auto" && api == nil)
+	useBundle := st.Mode == "bundle" || (st.Mode == "auto" && api == nil && pendingGitSource(userID, st) == nil)
 	var p *gitProvider
 	var perr error
 	if !useBundle {
 		if api == nil {
-			perr = fmt.Errorf("no Git source configured (Settings)")
+			perr = noGitSource(userID, st, "no Git source configured (Settings)")
 		} else {
 			p, perr = newGitProvider(*api)
 		}
@@ -466,7 +516,8 @@ func refreshTargets(userID int, apps []string) ([]gitTarget, []gitTargetChange) 
 			changes = append(changes, gitTargetChange{App: t.App, Old: old.Version, New: t.Version})
 		}
 		if t.Error != "" {
-			// keep the last good target for comparisons, but record the error
+			// keep the last good target for comparisons, but record the error (not one of a shared
+			// source that is not used any more: loadGitTarget returns an error for it)
 			if old, ok := loadGitTarget(userID, t.App); ok && old.Error == "" {
 				old.Error = ""
 				old.Warnings = append([]string{"last refresh failed: " + t.Error}, nonNil(old.Warnings)...)
@@ -540,7 +591,7 @@ func gitState(userID int) map[string]interface{} {
 		fromBundle = append(fromBundle, a.Name)
 	}
 	return map[string]interface{}{
-		"catalog": cat, "settings": st, "sources": loadGitSources(userID), "targets": loadGitTargets(userID),
+		"catalog": cat, "settings": st, "sources": loadGitSources(userID), "source_offers": loadGitSourceOffers(userID), "targets": loadGitTargets(userID),
 		"server_health": loadGitServerHealth(userID), "installs": loadGitInstalls(userID, false, ""), "bundle_apps": fromBundle, "last_check_at": last,
 		"can_check": gitChecksAllowed(userID), "interval_minutes": settingInt("git_check_interval_minutes"),
 		"notifications": settingBool("notifications_enabled"), "deploy": gitDeployPolicies(userID),
@@ -805,6 +856,12 @@ func apiGitHandler(w http.ResponseWriter, r *http.Request) {
 				tx.Exec(`DELETE FROM git_relay_cache WHERE source_id=?`, id)
 				tx.Exec(`DELETE FROM git_blobs WHERE source_id=?`, id)
 				tx.Exec(`DELETE FROM git_trees WHERE source_id=?`, id)
+				// the members accepted the old address: ask them again. After the row of git_relay_meta,
+				// which apiGitRelay locks as well before it reads who accepted.
+				if _, err := tx.Exec(`UPDATE git_relay_members SET accepted=0 WHERE source_id=?`, id); err != nil {
+					jsonError(w, "Cannot update source", 500)
+					return
+				}
 			}
 			if err := tx.Commit(); err != nil {
 				jsonError(w, "Cannot update source", 500)
@@ -860,7 +917,7 @@ func apiGitHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		api, _ := pickSources(userID, st)
 		if api == nil {
-			jsonError(w, "Add a Git source first (Settings)", 400)
+			jsonError(w, noGitSource(userID, st, "Add a Git source first (Settings)").Error(), 400)
 			return
 		}
 		p, err := newGitProvider(*api)
@@ -903,7 +960,7 @@ func apiGitHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		api, _ := pickSources(userID, st)
 		if api == nil {
-			jsonError(w, "Add a GitLab or GitHub source first (Settings)", 400)
+			jsonError(w, noGitSource(userID, st, "Add a GitLab or GitHub source first (Settings)").Error(), 400)
 			return
 		}
 		p, err := newGitProvider(*api)

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -200,7 +202,64 @@ var reAIDelete = regexp.MustCompile(`(?i)(^|[\s;&|(/\\` + "`" + `]|\$\()` +
 
 // aiCommandDeletes reports whether a shell or PowerShell command deletes something.
 func aiCommandDeletes(cmd string) bool {
-	return reAIDelete.MatchString(cmd)
+	if reAIDelete.MatchString(cmd) {
+		return true
+	}
+	// The same words without quotes, and behind options of the program: kubectl -n prod delete.
+	for _, s := range shParse(cmd).Segs {
+		if reAIDelete.MatchString(strings.Join(s.Words, " ")) {
+			return true
+		}
+		if aiVerbDeletes(s.Words) {
+			return true
+		}
+	}
+	return false
+}
+
+// aiVerbs are the programs whose subcommand deletes: the verbs, groups of subcommands that a
+// verb follows, and the options before them that take the next word as their value.
+var aiVerbs = map[string]struct{ verbs, groups, values string }{
+	"git":     {"clean rm", "", "-C -c --git-dir --work-tree --namespace --exec-path"},
+	"kubectl": {"delete", "", "-n --namespace --context --cluster --user -s --server --kubeconfig --token --as --request-timeout -v"},
+	"helm":    {"uninstall delete un del", "", "-n --namespace --kube-context --kubeconfig --kube-apiserver --kube-token"},
+	"docker":  {"rm rmi prune remove down", aiDockerGroups, aiDockerValues},
+	"podman":  {"rm rmi prune remove down", aiDockerGroups, aiDockerValues},
+	"nerdctl": {"rm rmi prune remove down", aiDockerGroups, aiDockerValues},
+}
+
+const (
+	aiDockerGroups = "container image volume network system builder buildx compose stack service secret config context plugin pod machine manifest node swarm"
+	aiDockerValues = "-H --host -c --context -l --log-level --config --tlscacert --tlscert --tlskey -n --namespace -f --file -p --project-name --project-directory --profile --env-file --url --connection --root"
+)
+
+// aiVerbDeletes finds the subcommand behind the options of a program: kubectl -n prod delete.
+func aiVerbDeletes(words []string) bool {
+	for i, w := range words {
+		prog, ok := aiVerbs[strings.TrimSuffix(strings.ToLower(path.Base(w)), ".exe")]
+		if !ok {
+			continue
+		}
+		rest := words[i+1:]
+		for k := 0; k < len(rest); k++ {
+			switch {
+			case strings.HasPrefix(rest[k], "-"):
+				if oneOf(rest[k], strings.Fields(prog.values)...) {
+					k++
+				}
+			case oneOf(rest[k], strings.Fields(prog.verbs)...):
+				return true
+			case oneOf(rest[k], "branch", "push") && prog.groups == "" && strings.Contains(prog.verbs, "clean"):
+				return slices.ContainsFunc(rest[k+1:], func(a string) bool {
+					return oneOf(a, "-d", "-D", "--delete") || strings.HasPrefix(a, ":") && len(a) > 1
+				})
+			case !oneOf(rest[k], strings.Fields(prog.groups)...):
+				return false
+			}
+		}
+		return false
+	}
+	return false
 }
 
 // aiProfileDecision applies the profile's delete rule to a command decision.

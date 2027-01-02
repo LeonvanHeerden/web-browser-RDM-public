@@ -312,7 +312,7 @@ func vertexToken(ctx context.Context, p aiProvider) (string, error) {
 	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:jwt-bearer"}, "assertion": {unsigned + "." + enc.EncodeToString(sig)}}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, sa.TokenURI, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := aiHTTPClient.Do(req)
+	resp, err := aiDo(req)
 	if err != nil {
 		return "", fmt.Errorf("cannot get a Google access token: %v", err)
 	}

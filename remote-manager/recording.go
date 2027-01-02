@@ -121,7 +121,7 @@ func (rf *recFile) recorder(cols, rows int, title, term string, recordInput bool
 		start: now, ch: make(chan castEvent, 8192), done: make(chan struct{}), watch: watch,
 		recordInput: recordInput, maxBytes: maxBytes, limit: maxBytes, relPath: rf.rel, file: rf.f, sum: sha256.New(),
 	}
-	rec.gz, _ = gzip.NewWriterLevel(countWriter{io.MultiWriter(rf.f, rec.sum), &rec.stored}, gzip.BestSpeed)
+	rec.gz, _ = gzip.NewWriterLevel(countWriter{&hashingWriter{w: rf.f, h: rec.sum}, &rec.stored}, gzip.BestSpeed)
 	rec.bw = bufio.NewWriterSize(rec.gz, 64*1024)
 	if term == "" {
 		term = "xterm-256color"
@@ -931,8 +931,13 @@ func apiRecordingsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(parts) == 1 {
 		events := []auditEntry{}
+		// Who else watched the session, and from where, is for administrators and auditors.
+		own, args := "", []interface{}{id}
+		if !admin {
+			own, args = " AND user_id = ?", append(args, userID)
+		}
 		if rows, err := db.Query(`SELECT id, ts, user_id, username, ip, action, target, details, conn_id, session_id, hash
-			FROM audit_log WHERE session_id = ? ORDER BY id`, id); err == nil {
+			FROM audit_log WHERE session_id = ?`+own+` ORDER BY id`, args...); err == nil {
 			for rows.Next() {
 				var e auditEntry
 				var uid, cid, sid sql.NullInt64
@@ -1178,7 +1183,7 @@ func apiAdminTransfersHandler(w http.ResponseWriter, r *http.Request) {
 	cw := csv.NewWriter(w)
 	cw.Write([]string{"id", "time_utc", "user", "ip", "direction", "source_host", "source_path", "destination_host", "destination_path", "bytes", "sha256", "status", "error"})
 	for _, v := range out {
-		cw.Write([]string{strconv.FormatInt(v.ID, 10), v.TS, csvSafe(v.Username), v.ClientIP, v.Direction, csvSafe(v.SrcHost), csvSafe(v.SrcPath),
+		cw.Write([]string{strconv.FormatInt(v.ID, 10), v.TS, csvSafe(v.Username), csvSafe(v.ClientIP), v.Direction, csvSafe(v.SrcHost), csvSafe(v.SrcPath),
 			csvSafe(v.DstHost), csvSafe(v.DstPath), strconv.FormatInt(v.Size, 10), v.SHA256, v.Status, csvSafe(v.Error)})
 	}
 	cw.Flush()

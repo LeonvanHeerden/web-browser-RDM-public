@@ -361,7 +361,7 @@ func newRedfish(c Connection, b bmcConfig) (*redfishClient, error) {
 	if hop != nil {
 		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) { return hop.Dial("tcp", addr) }
 	} else {
-		tr.DialContext = egressDialContext
+		tr.DialContext = egressDialFor(c.UserID)
 	}
 	hc := &http.Client{Timeout: 90 * time.Second, Transport: tr, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if req.URL.Host != hostport || len(via) > 3 {

@@ -172,6 +172,13 @@ func userActivationPending(userID int) bool {
 	return v == 1
 }
 
+// dropActivation makes the links WRM mailed to an account that is stopped useless: the one that
+// confirms a registration would enable it again. It reports whether the account waited for that.
+func dropActivation(tx *allOrNothing, userID int) bool {
+	tx.Exec(`UPDATE auth_links SET used_at=? WHERE user_id=? AND used_at=''`, "stopped", userID)
+	return tx.count(`UPDATE users SET activation_pending=0 WHERE id=? AND activation_pending=1`, userID) > 0
+}
+
 // resetRefusal says why the account cannot use "Forgot password" ("" = it can).
 func resetRefusal(u *userRow) (string, error) {
 	link, err := userLDAPIdentity(u.ID)

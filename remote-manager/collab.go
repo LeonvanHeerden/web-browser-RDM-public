@@ -127,16 +127,16 @@ func dropRoomIfEmpty(rm *room) {
 }
 
 func (rm *room) loadHistory() {
-	rows, err := db.Query(`SELECT id, ts, name, kind, text FROM (SELECT id, ts, name, kind, text FROM collab_messages WHERE share_id=? ORDER BY id DESC LIMIT 100) AS last ORDER BY id`, rm.shareID)
+	rows, err := db.Query(`SELECT id, ts, pkey, name, kind, text FROM (SELECT id, ts, pkey, name, kind, text FROM collab_messages WHERE share_id=? ORDER BY id DESC LIMIT 100) AS last ORDER BY id`, rm.shareID)
 	if err != nil {
 		return
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int
-		var ts, name, kind, text string
-		rows.Scan(&id, &ts, &name, &kind, &text)
-		m := map[string]interface{}{"type": kind, "id": id, "name": name, "ts": ts}
+		var ts, pkey, name, kind, text string
+		rows.Scan(&id, &ts, &pkey, &name, &kind, &text)
+		m := map[string]interface{}{"type": kind, "id": id, "name": name, "guest": strings.HasPrefix(pkey, "g:"), "ts": ts}
 		if kind == "file" {
 			m["file"] = text
 		} else {
@@ -219,6 +219,17 @@ func (rm *room) broadcastLocked(v interface{}, except *participant) {
 	}
 }
 
+// isolated keeps the writing direction of a name inside it (first strong isolate … pop): without it
+// a name in a right-to-left script moves the words next to it.
+func isolated(name string) string {
+	return "\u2068" + strings.Map(func(r rune) rune {
+		if invisibleRune(r) { // also a pop of its own
+			return -1
+		}
+		return r
+	}, name) + "\u2069"
+}
+
 func (rm *room) systemLocked(text string, except *participant) {
 	rm.broadcastLocked(map[string]interface{}{"type": "system", "text": text, "ts": time.Now().UTC().Format(time.RFC3339)}, except)
 }
@@ -270,6 +281,33 @@ func (rm *room) participantsLocked() []map[string]interface{} {
 
 func (rm *room) presenceLocked() {
 	rm.broadcastLocked(map[string]interface{}{"type": "participants", "participants": rm.participantsLocked()}, nil)
+}
+
+// guestRoomName is the name a guest gets in a room: one that an account has is marked. The
+// comparison is made here because NOCASE knows only the letters of ASCII.
+func guestRoomName(name string) string {
+	const mark = " (guest)"
+	if name = cleanDisplayName(name); name == "" { // stored by an older version
+		name = "Guest"
+	}
+	rows, err := db.Query(`SELECT username, COALESCE(display_name,'') FROM users`)
+	if err != nil {
+		return name + mark // not known whose name it is
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var username, display string
+		if rows.Scan(&username, &display) != nil {
+			return name + mark
+		}
+		if strings.EqualFold(name, cleanDisplayName(username)) || strings.EqualFold(name, cleanDisplayName(display)) {
+			return name + mark
+		}
+	}
+	if rows.Err() != nil {
+		return name + mark
+	}
+	return name
 }
 
 func (rm *room) uniqueNameLocked(base string) string {
@@ -359,11 +397,7 @@ func shareWSHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	base := sa.Name
 	if sa.Guest {
-		var n int
-		db.QueryRow(`SELECT COUNT(1) FROM users WHERE username=? COLLATE NOCASE`, base).Scan(&n)
-		if n > 0 {
-			base += " (guest)"
-		}
+		base = guestRoomName(base)
 	}
 	touchParticipant(sa, p.ip)
 	go p.writer()
@@ -400,7 +434,7 @@ func shareWSHandler(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 	rm.presenceLocked()
-	rm.systemLocked(p.name+" joined", p)
+	rm.systemLocked(isolated(p.name)+" joined", p)
 	rm.mu.Unlock()
 	auditLogAs(r, sa.UserID, participantAuditName(sa), "collab.join", sa.Share.Name, map[string]interface{}{"share_id": sa.Share.ID, "role": sa.Role, "as": p.name})
 	liveAdmit(p.access, func(reason string) { rm.endSeat(p, reason) })
@@ -489,7 +523,7 @@ func (rm *room) leaveLocked(p *participant) {
 		rm.broadcastLocked(map[string]interface{}{"type": "voice-left", "pid": p.pid}, nil)
 	}
 	rm.presenceLocked()
-	rm.systemLocked(p.name+" left", nil)
+	rm.systemLocked(isolated(p.name)+" left", nil)
 }
 
 // rateOK allows short bursts (40 messages / 2 s) of control messages per participant.
@@ -598,10 +632,10 @@ func (rm *room) handle(p *participant, m *inMsg, r *http.Request) {
 		p.sa.Name = name
 		db.Exec(`UPDATE share_participants SET name=? WHERE share_id=? AND pkey=?`, name, rm.shareID, p.sa.PKey)
 		p.name = ""
-		p.name = rm.uniqueNameLocked(name)
+		p.name = rm.uniqueNameLocked(guestRoomName(name))
 		p.sendJSON(map[string]string{"type": "renamed", "name": p.name})
 		rm.presenceLocked()
-		rm.systemLocked(old+" is now "+p.name, nil)
+		rm.systemLocked(isolated(old)+" is now "+isolated(p.name), nil)
 
 	case "screen":
 		rm.handleScreenLocked(p, m, errorTo)
@@ -640,7 +674,7 @@ func (rm *room) handle(p *participant, m *inMsg, r *http.Request) {
 		rm.control[target.pid] = controlGrant{Sharer: p.pid, SID: m.SID}
 		target.sendJSON(map[string]interface{}{"type": "control", "granted": true, "sharer": p.pid, "sid": m.SID, "by": p.name})
 		rm.presenceLocked()
-		rm.systemLocked(p.name+" gave keyboard control to "+target.name, nil)
+		rm.systemLocked(isolated(p.name)+" gave keyboard control to "+isolated(target.name), nil)
 		auditLogAs(r, p.sa.UserID, participantAuditName(p.sa), "collab.control_granted", target.name, map[string]interface{}{"share_id": rm.shareID, "terminal": p.streams[m.SID].Title})
 
 	case "control-revoke":
@@ -662,7 +696,7 @@ func (rm *room) handle(p *participant, m *inMsg, r *http.Request) {
 			errorTo("Your role cannot take keyboard control")
 			return
 		}
-		sharer.sendJSON(map[string]interface{}{"type": "control-request", "from": p.pid, "name": p.name, "sid": m.SID, "title": sharer.streams[m.SID].Title})
+		sharer.sendJSON(map[string]interface{}{"type": "control-request", "from": p.pid, "name": p.name, "guest": p.sa.Guest, "sid": m.SID, "title": sharer.streams[m.SID].Title})
 
 	case "remote-input":
 		g, ok := rm.control[p.pid]
@@ -737,7 +771,7 @@ func (rm *room) handle(p *participant, m *inMsg, r *http.Request) {
 		p.hand = m.Up
 		rm.presenceLocked()
 		if m.Up {
-			rm.systemLocked("✋ "+p.name+" raised a hand", nil)
+			rm.systemLocked("✋ "+isolated(p.name)+" raised a hand", nil)
 		}
 
 	case "mod":
@@ -794,7 +828,7 @@ func (rm *room) handleScreenLocked(p *participant, m *inMsg, errorTo func(string
 		}
 		p.streams[sid] = &screenStream{Title: title, Cols: clampInt(m.Cols, 2, 1000), Rows: clampInt(m.Rows, 1, 500), watchers: map[string]bool{}}
 		rm.presenceLocked()
-		rm.systemLocked("📡 "+p.name+" is sharing "+title, nil)
+		rm.systemLocked("📡 "+isolated(p.name)+" is sharing "+isolated(title), nil)
 		rm.broadcastLocked(map[string]interface{}{"type": "screen", "action": "start", "pid": p.pid, "sid": sid, "title": title, "name": p.name}, p)
 	case "stop":
 		if p.streams[sid] != nil {
@@ -909,7 +943,7 @@ func (rm *room) moderateLocked(p *participant, m *inMsg, r *http.Request, errorT
 		// (server_muted in the participant list), whatever the muted one does.
 		rm.muteLocked(target, true, p.name)
 		rm.presenceLocked()
-		rm.systemLocked("🔇 "+p.name+" muted "+target.name, nil)
+		rm.systemLocked("🔇 "+isolated(p.name)+" muted "+isolated(target.name), nil)
 		audit("mute", nil)
 	case "unmute":
 		if self {
@@ -946,7 +980,7 @@ func (rm *room) moderateLocked(p *participant, m *inMsg, r *http.Request, errorT
 		target.closeWith(map[string]interface{}{"type": "kicked", "by": p.name, "ban": m.Action == "ban",
 			"message": fmt.Sprintf("%s %s you from the room", p.name, verb)}, 4010, verb)
 		rm.leaveLocked(target)
-		rm.systemLocked(target.name+" was "+verb+" by "+p.name, nil)
+		rm.systemLocked(isolated(target.name)+" was "+verb+" by "+isolated(p.name), nil)
 		audit(m.Action, nil)
 	case "set-role":
 		if self || !validAssignableRole(m.Role, roleRank[p.sa.Role]-1) {
@@ -1013,7 +1047,7 @@ func revalidateRoom(shareID int) {
 			if _, ok := rm.control[p.pid]; ok && !roleCan(sa.Role, PermControl) {
 				rm.revokeControlLocked(p.pid, "")
 			}
-			rm.systemLocked(p.name+" is now "+sa.Role, nil)
+			rm.systemLocked(isolated(p.name)+" is now "+sa.Role, nil)
 			changed = true
 		}
 	}

@@ -120,3 +120,28 @@ test('confidence translations exist in both languages and UI hooks are wired', (
   assert.ok(source.includes('id="gs-risk"'));
   assert.ok(source.includes('simpleRiskUpdate'));
 });
+
+test('a shared source asks before it is used and is no silent choice', () => {
+  const ctx = {LANGS: {en: {}, hr: {}}, window: {}, currentUser: {id: 1}, conns: [], sortedConns: x => x, localStorage: {getItem: () => null}, document: {getElementById: () => null},
+    t: k => k, tf: (k, v) => k + JSON.stringify(v), esc: s => String(s ?? '').replace(/</g, '&lt;'), jsq: s => JSON.stringify(s), fmtTime: s => s};
+  vm.createContext(ctx);
+  vm.runInContext(source.replace('window.gitWorkspace = {', 'window.internal={G,settingsHTML};window.gitWorkspace = {'), ctx);
+  const {G, settingsHTML} = ctx.window.internal;
+  const own = {id: 7, kind: 'gitlab', name: 'mine', url: 'https://git.example.com', owned: true};
+  const catalog = {apps: [], gitlab: {}};
+  G.state = {can_check: true, settings: {source_id: 0}, catalog, sources: [{...own, id: 3, name: 'theirs', owned: false}, own], source_offers: [{id: 4, name: '<b>x', url: 'https://g.example.com', owner: 'ana'}]};
+  let html = settingsHTML();
+  assert.match(html, /answerOffer\(4,true\)/);
+  assert.match(html, /answerOffer\(4,false\)/);
+  assert.doesNotMatch(html, /<b><b>x/);
+  assert.match(html, /<option value="0" selected>/);
+  assert.match(html, /answerOffer\(3,false\)/); // stop using an accepted one
+  G.state.settings.source_id = 4; // saved before the offer existed: saving other settings keeps it
+  html = settingsHTML();
+  assert.match(html, /<option value="4" selected>/);
+  assert.match(html, /<option value="0" >/);
+  G.state = {settings: {source_id: 7}, catalog, sources: [own], source_offers: []};
+  html = settingsHTML();
+  assert.doesNotMatch(html, /gso_title/);
+  assert.match(html, /<option value="7" selected>/);
+});

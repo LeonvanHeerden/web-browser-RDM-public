@@ -714,7 +714,7 @@ func TestV1457LiveRecordingOfAnotherNode(t *testing.T) {
 		polExec(t, `UPDATE terminal_sessions SET node=? WHERE id=?`, node, r.session)
 	}
 	at("there")
-	resp, err := n.here.nodeOpen(context.Background(), "there", streamRecording, recordingAsk{r.rel}, false) // what a node sends
+	resp, err := n.here.nodeOpen(context.Background(), "there", streamRecording, recordingAsk{Path: r.rel}, false) // what a node sends
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -723,7 +723,7 @@ func TestV1457LiveRecordingOfAnotherNode(t *testing.T) {
 	}
 	resp.Body.Close()
 	for _, bad := range []string{"../wrm.db", "", "/etc/hostname", "v1455/01/none.cast.gz"} {
-		_, err := n.here.nodeOpen(context.Background(), "there", streamRecording, recordingAsk{bad}, false)
+		_, err := n.here.nodeOpen(context.Background(), "there", streamRecording, recordingAsk{Path: bad}, false)
 		if no := (*nodeAnswer)(nil); !errors.As(err, &no) || no.status != 404 {
 			t.Errorf("a node sends the file %q: %v", bad, err)
 		}

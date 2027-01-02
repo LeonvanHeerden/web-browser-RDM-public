@@ -115,6 +115,29 @@ type roWord struct {
 	Wild bool   // starts with an unquoted wildcard
 }
 
+// globbed reports whether the word has a wildcard outside quotes: the shell may put several
+// names, or a name somebody chose, in its place.
+func (w roWord) globbed() bool {
+	quote := byte(0)
+	for i := 0; i < len(w.Raw); i++ {
+		switch c := w.Raw[i]; {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else if c == '\\' && quote == '"' {
+				i++
+			}
+		case c == '\\':
+			i++
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '*' || c == '?' || c == '[':
+			return true
+		}
+	}
+	return false
+}
+
 // roCall is a command whose options were all accepted.
 type roCall struct {
 	Args  []roWord            // everything, as given
@@ -160,6 +183,10 @@ func (c *roCall) numbers() int {
 	return n
 }
 
+func severalWords(w roWord) string {
+	return "the wildcard in " + w.Text + " may expand to several words: quote it"
+}
+
 // parse reads the options of a call. The second result says why a call is not accepted.
 func (s *roSpec) parse(args []roWord) (*roCall, string) {
 	c := &roCall{Args: args, Vals: map[string][]string{}}
@@ -202,7 +229,14 @@ func (s *roSpec) parse(args []roWord) (*roCall, string) {
 				// sed -l -i.bak: for GNU sed -i.bak is the value of -l, for BSD sed an option
 				return "", v + " after " + w + " may be an option of its own: attach the value"
 			}
+			if s.harm == nil && args[i].globbed() { // also for +reads: grep -e .* reads .env
+				return "", severalWords(args[i])
+			}
 			return args[i].Text, wild(args[i])
+		}
+		// A wildcard in a value may become several words: a value, and then operands or options.
+		if !s.reads && s.harm == nil && a.globbed() && !ended && strings.HasPrefix(w, "-") {
+			return nil, severalWords(a)
 		}
 		switch {
 		case ended || w == "-" || !strings.HasPrefix(w, "-"):
@@ -230,6 +264,9 @@ func (s *roSpec) parse(args []roWord) (*roCall, string) {
 				i += 2
 				if hasVal || i >= len(args) {
 					return nil, name + " needs two values"
+				}
+				if args[i-1].globbed() || args[i].globbed() {
+					return nil, severalWords(args[i])
 				}
 			case (k == roValue || k == roFile) && !hasVal:
 				v, why := next()

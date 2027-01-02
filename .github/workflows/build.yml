@@ -32,6 +32,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ startsWith(github.ref, 'refs/tags/v') && '0' || '1' }} # a release needs the history of main
+
+      # Every other job of a release waits for this one, so nothing is built, signed or published
+      # from a tag that fails here. Holds for a pushed tag, a dispatch on a tag and a re-run.
+      - name: The tag is a version on main
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          code=$(grep -oE 'AppVersion = "v[0-9.]+"' remote-manager/main.go | grep -oE 'v[0-9.]+' || true)
+          top=$(grep -m1 -oE '^## \[[0-9]+\.[0-9]+\.[0-9]+\]' CHANGELOG.md | tr -d '#[] ' || true)
+          if [ "$APP_VERSION" != "$TAG" ] || [ "$code" != "$TAG" ] || [ "v$top" != "$TAG" ]; then
+            echo "::error::Version mismatch: tag $TAG, APP_VERSION $APP_VERSION, AppVersion $code, CHANGELOG $top. Not releasing."; exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::The commit of $TAG ($(git rev-parse HEAD)) is not on main. Not releasing."; exit 1
+          fi
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -570,6 +587,16 @@ jobs:
           cat SHA256SUMS.txt
           gh release upload "${GITHUB_REF_NAME}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
 
+      # For the signing job. Not named wrm-*: a repeated run of this job downloads those as packages.
+      - name: Hand the checksums to the signing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-checksums
+          path: dist/SHA256SUMS.txt
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
+
       # The Claude plugin as a zip for Claude → Customize → Plugins → Upload plugin (works
       # without adding the marketplace). Not a wrm-pro-* package, so not in SHA256SUMS.txt.
       - name: Claude plugin package
@@ -602,6 +629,8 @@ jobs:
   # Sign SHA256SUMS.txt in its own job: it checks out the repository source and runs the
   # small maintainer tool from source. It never executes a downloaded release binary while
   # the private release key is in the environment (the downloaded binaries stay in finalize).
+  # The checksums come from finalize of this run, not from the draft release: whoever can write
+  # releases could have changed them there.
   sign-release:
     name: Sign release checksums
     runs-on: ubuntu-24.04
@@ -617,16 +646,17 @@ jobs:
         with:
           go-version-file: remote-manager/go.mod
           cache: false
-      - name: Download SHA256SUMS.txt from the draft release
-        run: |
-          mkdir -p dist
-          gh release download "${GITHUB_REF_NAME}" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir dist
-          test -s dist/SHA256SUMS.txt
+      - name: Checksums that this run made
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-checksums
+          path: dist
       - name: Sign SHA256SUMS.txt
         env:
           WRM_RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           set -euo pipefail
+          test -s dist/SHA256SUMS.txt
           builtin=0
           if awk '/^var builtinReleaseKeys = /,/^}/' remote-manager/releasesign.go | grep 'wrm-ed25519:' > /dev/null; then
             builtin=1
@@ -654,7 +684,7 @@ jobs:
               < dist/SHA256SUMS.txt > dist/SHA256SUMS.txt.sig
           fi
           test -s dist/SHA256SUMS.txt.sig
-          gh release upload "${GITHUB_REF_NAME}" dist/SHA256SUMS.txt.sig --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "${GITHUB_REF_NAME}" dist/SHA256SUMS.txt dist/SHA256SUMS.txt.sig --repo "$GITHUB_REPOSITORY" --clobber
 
   publish:
     name: Publish release

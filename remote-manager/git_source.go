@@ -59,9 +59,10 @@ type gitSource struct {
 	writeToken string
 }
 
+// loadGitSources lists the user's own sources and the shared ones they accepted.
 func loadGitSources(userID int) []gitSource {
 	out := []gitSource{}
-	rows, err := db.Query(`SELECT id, kind, name, url, token, info, created_at, last_error, write_token, hook_id, hook_at, user_id FROM git_sources s WHERE user_id=? OR EXISTS(SELECT 1 FROM git_relay_members m JOIN git_relay_meta r ON r.source_id=m.source_id WHERE m.source_id=s.id AND m.user_id=? AND r.enabled=1) ORDER BY kind='bundle', id`, userID, userID)
+	rows, err := db.Query(`SELECT id, kind, name, url, token, info, created_at, last_error, write_token, hook_id, hook_at, user_id FROM git_sources s WHERE user_id=? OR EXISTS(SELECT 1 FROM git_relay_members m JOIN git_relay_meta r ON r.source_id=m.source_id WHERE m.source_id=s.id AND m.user_id=? AND m.accepted=1 AND r.enabled=1) ORDER BY kind='bundle', id`, userID, userID)
 	if err != nil {
 		return out
 	}
@@ -171,7 +172,7 @@ func newGitProvider(s gitSource) (*gitProvider, error) {
 		return &gitProvider{kind: s.Kind, api: api, client: &http.Client{Transport: &gitRelayTransport{Source: s.ID, UserID: s.ViewerID, Generation: meta.Published, API: api}}}, nil
 	}
 	u, _ := url.Parse(api)
-	tr := egressHTTPTransport()
+	tr := egressHTTPTransportFor(s.ViewerID)
 	if u.Scheme == "https" {
 		tr.TLSClientConfig = pinnedTLSConfig("git://", u.Host, Connection{})
 	}

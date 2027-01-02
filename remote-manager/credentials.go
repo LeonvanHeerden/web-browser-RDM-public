@@ -1177,6 +1177,18 @@ func notifyCredentialsChanged(cr credential, grants []int) {
 	}
 }
 
+// credentialWidened: would somebody who may not use the credential now be able to?
+func credentialWidened(cur *credential, sharedAll bool, grants []int) (bool, error) {
+	if cur.SharedAll {
+		return false, nil
+	}
+	if sharedAll {
+		return true, nil
+	}
+	had, err := readIDs(db, `SELECT user_id FROM credential_grants WHERE credential_id=?`, cur.ID)
+	return slices.ContainsFunc(grants, func(g int) bool { return !slices.Contains(had, g) }), err
+}
+
 func saveCredential(w http.ResponseWriter, r *http.Request, userID int, cur *credential) {
 	var in struct {
 		Name          string `json:"name"`
@@ -1257,6 +1269,23 @@ func saveCredential(w http.ResponseWriter, r *http.Request, userID int, cur *cre
 	if cur != nil && cur.password != "" && in.Password == "" && !in.ClearPassword && cur.Hosts != "" && hosts != cur.Hosts &&
 		!(jitRequireForCredential(w, r, userID, "secret", cur.ID) && confirmSavedSecretMove(w, r)) {
 		return // another host list lets the saved password go to other servers
+	}
+	if cur != nil && (cur.password != "" && in.Password == "" && !in.ClearPassword || cur.KeyID != nil && intPtrEq(in.KeyID, cur.KeyID)) {
+		wider, err := credentialWidened(cur, in.SharedAll, grants)
+		if err != nil {
+			databaseDown(w, "read who may use a credential", err)
+			return
+		}
+		if wider && !(jitRequireForCredential(w, r, userID, "secret", cur.ID) && confirmSavedSecretShare(w, r)) {
+			return
+		}
+	}
+	// Another saved key for people who could not use it through this credential.
+	if in.KeyID != nil && (cur == nil || !intPtrEq(in.KeyID, cur.KeyID)) && (in.SharedAll || len(grants) > 0) {
+		if cur != nil && !jitRequireForCredential(w, r, userID, "secret", cur.ID) ||
+			!(jitRequireForSecret(w, r, userID, "secret", jitWhereKey, *in.KeyID) && confirmSavedSecretShare(w, r)) {
+			return
+		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	var id int

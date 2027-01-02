@@ -139,6 +139,24 @@ func teamShareRole(shareID, userID int) (string, error) {
 	return best, err
 }
 
+// shareTeamRoles is teamShareRole for everybody in the teams of a share.
+func shareTeamRoles(shareID int) (map[int]string, error) {
+	best := map[int]string{}
+	err := eachRow(`SELECT tm.user_id, st.role FROM share_teams st JOIN team_members tm ON tm.team_id=st.team_id WHERE st.share_id=?`, func(row rowScanner) error {
+		var uid int
+		var role string
+		err := row.Scan(&uid, &role)
+		if !validAssignableRole(role, roleRank[RoleModerator]) {
+			role = RoleOperator
+		}
+		if roleRank[role] > roleRank[best[uid]] {
+			best[uid] = role
+		}
+		return err
+	}, shareID)
+	return best, err
+}
+
 func applyShareTeams(tx *allOrNothing, shareID int, teams []teamMemberInput) {
 	tx.Exec(`DELETE FROM share_teams WHERE share_id=?`, shareID)
 	seen := map[int]bool{}

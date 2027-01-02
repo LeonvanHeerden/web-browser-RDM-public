@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/gorilla/websocket"
 )
 
 // ─── ADDON APPS (capability app.proxy) ───────────────
@@ -130,7 +132,7 @@ func addonAppDecodeRequestPath(raw string) (string, bool) {
 		return "", false
 	}
 	for _, seg := range strings.Split(p, "/") {
-		if seg == "." || seg == ".." {
+		if addonDotSegment(seg) {
 			return "", false
 		}
 	}
@@ -956,7 +958,7 @@ func addonAppServe(w http.ResponseWriter, r *http.Request, iid int) {
 	app := acc.rec.App
 	rt := addonAppRT(iid)
 	rt.lastUse.Store(time.Now().Unix())
-	isWS := strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+	isWS := r.Method == http.MethodGet && websocket.IsWebSocketUpgrade(r)
 	if isWS && !app.WebSocket {
 		addonAppDeny(w, origin, 403, "This app does not declare WebSocket", nil)
 		return
@@ -1001,8 +1003,8 @@ func addonAppServe(w http.ResponseWriter, r *http.Request, iid int) {
 			return
 		}
 		defer rt.inflight.Add(-1)
-		r.Body = http.MaxBytesReader(w, r.Body, addonAppBodyMax)
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, addonAppBodyMax)
 	rt.active.Add(1)
 	defer func() {
 		rt.active.Add(-1)

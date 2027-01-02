@@ -98,6 +98,66 @@ func (e gitEnvironment) needsConfirm() bool {
 	return e.Confirm || prodEnvNames[strings.ToLower(e.Name)]
 }
 
+// prodPlaces knows a user's production destinations: a connection tagged as production (env:prod…),
+// or an installation at the same connection and path that is production (isProdInstall). The plan,
+// the overview and the start of a run ask it, in environments and in Medium, so the name is asked
+// for wherever it is needed.
+type prodPlaces struct {
+	conns map[int]bool
+	names map[string][]int // lower-case connection name
+	paths map[string]bool  // place(conn, path)
+}
+
+func (p prodPlaces) place(connID int, dir string) string {
+	return strconv.Itoa(connID) + ":" + path.Clean(dir)
+}
+
+func loadProdPlaces(userID int) prodPlaces {
+	p := prodPlaces{conns: map[int]bool{}, names: map[string][]int{}, paths: map[string]bool{}}
+	if rows, err := db.Query(`SELECT id, name, COALESCE(tags,'') FROM connections WHERE user_id=?`, userID); err == nil {
+		for rows.Next() {
+			var id int
+			var name, tags string
+			rows.Scan(&id, &name, &tags)
+			name = strings.ToLower(name)
+			p.names[name] = append(p.names[name], id)
+			p.conns[id] = isProdInstall(gitInstall{Tags: parseTags(tags)})
+		}
+		rows.Close()
+	}
+	if rows, err := db.Query(`SELECT conn_id, path, env FROM git_installs WHERE user_id=?`, userID); err == nil {
+		for rows.Next() {
+			var id int
+			var dir, env string
+			rows.Scan(&id, &dir, &env)
+			if isProdInstall(gitInstall{Env: env}) {
+				p.paths[p.place(id, dir)] = true
+			}
+		}
+		rows.Close()
+	}
+	return p
+}
+
+// prod tells whether a directory on a connection is a production destination.
+func (p prodPlaces) prod(connID int, dir string) bool {
+	return p.conns[connID] || p.paths[p.place(connID, dir)]
+}
+
+// prodServers lists the servers of the production destinations; a deploy or rollback on them needs
+// the typed environment name too, whatever the environment is called.
+func (e gitEnvironment) prodServers(p prodPlaces) []string {
+	out := []string{}
+	for _, d := range e.Destinations {
+		for _, id := range p.names[strings.ToLower(d.Server)] {
+			if p.prod(id, d.Path) && !oneOf(d.Server, out...) {
+				out = append(out, d.Server)
+			}
+		}
+	}
+	return out
+}
+
 func (e gitEnvironment) keep() int {
 	if e.KeepBackups <= 0 {
 		return gitEnvKeepDefault
@@ -476,12 +536,24 @@ func scriptError(out string) error {
 	return nil
 }
 
-// envWriteFile writes a file of the state directory atomically (content on stdin).
-func envWriteFile(cl *ssh.Client, file string, content []byte) error {
-	script := fmt.Sprintf(`F=%s; mkdir -p "${F%%/*}" || exit 3
-cat > "$F.wrm-tmp" && mv -f "$F.wrm-tmp" "$F" && echo WRM_OK
+// stateWriteScript replaces a file of a state directory atomically with stdin.
+func stateWriteScript(file string) string {
+	return fmt.Sprintf(`F=%s; T=%s
+mkdir -p -- "${F%%/*}" && (set -C; cat > "$T") && mv -f -- "$T" "$F" || { rm -f -- "$T"; exit 3; }
+`, shellQuote(file), shellQuote(gitTmpName(path.Dir(file), "wrm-tmp")))
+}
+
+// stateAppendScript appends stdin to a file of a state directory, never through a link.
+func stateAppendScript(file string) string {
+	return fmt.Sprintf(`F=%s; mkdir -p -- "${F%%/*}" || exit 3
+if [ -L "$F" ]; then echo "$F is a symbolic link; nothing is written through it" >&2; exit 3; fi
+cat >> "$F" || exit 3
 `, shellQuote(file))
-	out, err := runRemoteScript(cl, script, string(content), gitStepTimeout)
+}
+
+// envWriteFile writes a file of the state directory atomically.
+func envWriteFile(cl *ssh.Client, file string, content []byte) error {
+	out, err := runRemoteScript(cl, stateWriteScript(file)+"echo WRM_OK\n", string(content), gitStepTimeout)
 	if err == nil && !strings.Contains(out, "WRM_OK") {
 		err = fmt.Errorf("%s could not be written", file)
 	}
@@ -491,10 +563,7 @@ cat > "$F.wrm-tmp" && mv -f "$F.wrm-tmp" "$F" && echo WRM_OK
 // envAppendHistory appends one JSON line to history.jsonl.
 func envAppendHistory(cl *ssh.Client, stateDir string, entry map[string]interface{}) error {
 	line := string(jsonMarshal(entry))
-	script := fmt.Sprintf(`F=%s/history.jsonl; mkdir -p "${F%%/*}" || exit 3
-cat >> "$F" && echo WRM_OK
-`, shellQuote(stateDir))
-	out, err := runRemoteScript(cl, script, line+"\n", gitStepTimeout)
+	out, err := runRemoteScript(cl, stateAppendScript(stateDir+"/history.jsonl")+"echo WRM_OK\n", line+"\n", gitStepTimeout)
 	if err == nil && !strings.Contains(out, "WRM_OK") {
 		err = fmt.Errorf("history.jsonl could not be written")
 	}
@@ -569,6 +638,7 @@ type gitEnvPlan struct {
 	RefName    string                     `json:"ref_name"`
 	Target     gitTargetBrief             `json:"target"`
 	Confirm    bool                       `json:"confirm"`
+	Prod       []string                   `json:"prod_servers"` // servers of the production destinations
 	PostDeploy string                     `json:"post_deploy,omitempty"`
 	Dests      []*gitEnvDestPlan          `json:"dests"`
 	Excluded   map[string]gitEnvExclusion `json:"excluded"` // remembered per-run exclusions
@@ -1133,7 +1203,8 @@ func envPlanRequest(userID int, app, env, ref string) (*gitEnvPlan, int, error) 
 	if err != nil {
 		return nil, 400, err
 	}
-	p := &gitEnvPlan{ID: randomID(12), App: app, Env: env, Ref: strings.TrimSpace(ref), RefName: refName(t), Target: t.brief(), Confirm: e.needsConfirm(),
+	prod := e.prodServers(loadProdPlaces(userID))
+	p := &gitEnvPlan{ID: randomID(12), App: app, Env: env, Ref: strings.TrimSpace(ref), RefName: refName(t), Target: t.brief(), Confirm: e.needsConfirm() || len(prod) > 0, Prod: prod,
 		PostDeploy: e.PostDeploy, Dests: []*gitEnvDestPlan{}, Errors: []string{}, CreatedAt: nowStamp(), userID: userID, created: time.Now(), target: t,
 		Excluded: loadEnvExclusions(userID, app, env)}
 	if !refAllowed(t, e.AllowedRefs) {
@@ -1674,6 +1745,7 @@ func apiGitEnv(w http.ResponseWriter, r *http.Request, userID int, rest string) 
 			App  string     `json:"app"`
 			Envs []envBrief `json:"envs"`
 		}
+		prod := loadProdPlaces(userID)
 		list := []svc{}
 		names := map[string]bool{}
 		var order []string
@@ -1683,7 +1755,7 @@ func apiGitEnv(w http.ResponseWriter, r *http.Request, userID int, rest string) 
 			}
 			s := svc{App: a.Name}
 			for _, e := range a.Environments {
-				s.Envs = append(s.Envs, envBrief{e.Name, e.Destinations, e.needsConfirm(), nonNil(e.AllowedRefs), e.PostDeploy, e.Auto})
+				s.Envs = append(s.Envs, envBrief{e.Name, e.Destinations, e.needsConfirm() || len(e.prodServers(prod)) > 0, nonNil(e.AllowedRefs), e.PostDeploy, e.Auto})
 				if !names[e.Name] {
 					names[e.Name] = true
 					order = append(order, e.Name)

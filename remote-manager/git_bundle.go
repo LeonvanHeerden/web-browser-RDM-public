@@ -25,7 +25,25 @@ import (
 const (
 	gitMaxBundle   = 200 << 20
 	gitMaxManifest = 64 << 20
+	gitMaxEntries  = 200000 // files and directories in the archive
 )
+
+// gitMaxUnpacked limits what one bundle unpacks to (a variable for the tests).
+var gitMaxUnpacked int64 = 1 << 30
+
+// unpackedReader ends with an error once more than left bytes were read.
+type unpackedReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (u *unpackedReader) Read(p []byte) (int, error) {
+	n, err := u.r.Read(p)
+	if u.left -= int64(n); u.left < 0 {
+		return 0, fmt.Errorf("the bundle is larger than %d MB unpacked", gitMaxUnpacked>>20)
+	}
+	return n, err
+}
 
 type gitBundleFile struct {
 	Hash    string         `json:"hash"`
@@ -60,6 +78,13 @@ type gitBundleManifest struct {
 	HistoryDepth int                     `json:"history_depth"`
 	Groups       []string                `json:"groups"`
 	Apps         map[string]gitBundleApp `json:"apps"`
+}
+
+// names tells whether the manifest has the payload file <app>/<rel>.
+func (m *gitBundleManifest) names(p string) bool {
+	app, rel, _ := strings.Cut(p, "/")
+	_, ok := m.Apps[app].Files[rel]
+	return ok
 }
 
 func bundleBlobID(hash string) string { return "sha256:" + hash }
@@ -112,7 +137,7 @@ func importBundle(userID int, r io.Reader) (*bundleImportResult, error) {
 		return nil, fmt.Errorf("not a .tar.gz file")
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
+	tr := tar.NewReader(&unpackedReader{gz, gitMaxUnpacked})
 	res, err := db.Exec(`INSERT INTO git_sources (user_id, kind, name, url, token, info, created_at, last_error) VALUES (?,?,?,?,?,?,?,?)`,
 		userID, "bundle", "", "", "", "", nowStamp(), "")
 	if err != nil {
@@ -127,9 +152,13 @@ func importBundle(userID int, r io.Reader) (*bundleImportResult, error) {
 		}
 	}()
 	top := ""
+	stored := map[string]bool{} // hashes
 	var manifest *gitBundleManifest
 	payload := map[string]string{} // app/rel → hash
-	for {
+	for entries := 0; ; entries++ {
+		if entries > gitMaxEntries {
+			return nil, fmt.Errorf("the bundle has more than %d entries", gitMaxEntries)
+		}
 		h, err := tr.Next()
 		if err == io.EOF {
 			break
@@ -171,6 +200,9 @@ func importBundle(userID int, r io.Reader) (*bundleImportResult, error) {
 			if !validBundleRel(p) {
 				return nil, fmt.Errorf("unsafe payload path %q", p)
 			}
+			if manifest != nil && !manifest.names(p) {
+				continue
+			}
 			if h.Size > gitMaxBlobFetch {
 				return nil, fmt.Errorf("%s is too large", p)
 			}
@@ -182,6 +214,7 @@ func importBundle(userID int, r io.Reader) (*bundleImportResult, error) {
 			if _, have := lookupBlob(srcID, bundleBlobID(hash)); !have {
 				storeBlob(srcID, bundleBlobID(hash), data)
 			}
+			stored[hash] = true
 			payload[p] = hash
 		}
 	}
@@ -193,6 +226,18 @@ func importBundle(userID int, r io.Reader) (*bundleImportResult, error) {
 	}
 	if manifest.BundleID != "" && !gitNameRe.MatchString(manifest.BundleID) {
 		return nil, fmt.Errorf("invalid bundle id %q", manifest.BundleID)
+	}
+	// what came before bundle.json and is not named in it goes
+	named := map[string]bool{}
+	for p, hash := range payload {
+		if manifest.names(p) {
+			named[hash] = true
+		}
+	}
+	for hash := range stored {
+		if !named[hash] {
+			db.Exec(`DELETE FROM git_blobs WHERE source_id=? AND blob=?`, srcID, bundleBlobID(hash))
+		}
 	}
 	out := &bundleImportResult{Warnings: []string{}}
 	for name, a := range manifest.Apps {
@@ -359,8 +404,8 @@ func writeBundle(w io.Writer, userID int, cat *gitCatalog, st gitSettings, targe
 	contents := map[string][]byte{} // app/rel → content
 	providers := map[int]*gitProvider{}
 	for _, t := range targets {
-		if loadGitRelayMeta(t.SourceID).OwnerID > 0 && !relaySourceAllowed(userID, t.SourceID) {
-			return "", fmt.Errorf("shared Git source access has been removed")
+		if err := gitSourceUsable(userID, t.SourceID); err != nil {
+			return "", err
 		}
 		if t.Error != "" {
 			return "", fmt.Errorf("%s: %s", t.App, t.Error)

@@ -2,6 +2,7 @@
 // Checks the links between the Markdown files of the repository: the file exists, and so does the
 // heading behind a #. Links to other sites are not opened; links to this repository on GitHub
 // (…/blob/main/…) are looked up in the working copy.
+// RELEASE_NOTES.md must also stay short enough for a GitHub release (at most 125,000 characters).
 // Usage: node tools/check-links.js [folder]     (exit code 1 on dead links)
 'use strict';
 const fs = require('fs');
@@ -63,6 +64,11 @@ for (const file of files) {
       else if (anchor && target.endsWith('.md') && !anchors(target).has(decodeURIComponent(anchor))) say('no such heading');
     }
   });
+}
+const notes = path.join(root, 'RELEASE_NOTES.md');
+if (fs.existsSync(notes) && fs.readFileSync(notes, 'utf8').length > 100000) {
+  console.error('RELEASE_NOTES.md: more than 100,000 characters; remove the oldest "Included from" sections, CHANGELOG.md keeps them');
+  process.exit(1);
 }
 if (dead) { console.error(`${dead} dead link(s)`); process.exit(1); }
 console.log(`Link check: ${links} links in ${files.length} Markdown files, ok`);

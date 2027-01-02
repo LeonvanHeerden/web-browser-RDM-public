@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -51,6 +52,7 @@ type shParsed struct {
 	Glob       bool // unquoted * ? [
 	Brace      bool // unquoted brace expansion: a{b,c} or {1..9}
 	Err        string
+	Odd        string  // shells read this line in different ways: only a session that allows every command runs it without a question
 	fixes      []shFix // how to write the operators only bash has in plain sh
 }
 
@@ -115,6 +117,64 @@ func shCommand(script string) string {
 	return b.String()
 }
 
+var reShArray = regexp.MustCompile(`^"?\$\{\w+\[|^\w+\[[^\]]*\]\+?=`)
+
+// shQuoteInBracket finds a quoted character in an unquoted bracket: shado[w"]"] is shadow or
+// shado], and without its quotes the word reads differently.
+func shQuoteInBracket(raw []rune) bool {
+	quote, open := rune(0), false
+	for i := 0; i < len(raw); i++ {
+		switch c := raw[i]; {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else if c == '\\' && quote == '"' {
+				i++
+			}
+		case c == '\\' || c == '\'' || c == '"':
+			if open {
+				return true
+			}
+			if c == '\\' {
+				i++
+			} else {
+				quote = c
+			}
+		case c == '[':
+			open = true
+		case c == ']':
+			open = false
+		}
+	}
+	return false
+}
+
+const shErrJoined = "a backslash at the end of a line joins two halves of a word: write it on one line"
+
+// shJoinsWord reports whether the line continuation at i (a backslash and a newline) has a word
+// on both sides. The shell takes it out before it reads anything else, so "$\" and "(id)" on the
+// next line are $(id). Between words, where people break long lines, it does no harm.
+func shJoinsWord(rs []rune, i int) bool {
+	from, to := i, i+2
+	for from >= 2 && rs[from-1] == '\n' && rs[from-2] == '\\' {
+		from -= 2
+	}
+	for to+1 < len(rs) && rs[to] == '\\' && rs[to+1] == '\n' {
+		to += 2
+	}
+	if from == 0 || to >= len(rs) || strings.ContainsRune(" \t\n", rs[from-1]) || strings.ContainsRune(" \t\n", rs[to]) {
+		return false
+	}
+	// "a &&\" and "b" on the next line; but "&\" and "&" are one operator
+	return !strings.ContainsRune("&|;", rs[from-1]) || strings.ContainsRune("&|;<>()", rs[to])
+}
+
+// shHidden returns a control character that a command must not have: the shell drops a NUL, so
+// "shado\x00w" is shadow, and a person who approves the command does not see it either.
+func shHidden(cmd string) bool {
+	return strings.ContainsFunc(cmd, func(r rune) bool { return r < ' ' && !strings.ContainsRune("\t\n\r", r) || r == 0x7f })
+}
+
 func shParse(cmd string) shParsed {
 	var p shParsed
 	var seg shSegment
@@ -148,6 +208,14 @@ func shParse(cmd string) shParsed {
 			pendingRedir = ""
 			return
 		}
+		if raw := rs[start:pos]; shQuoteInBracket(raw) {
+			const why = "a quote inside […] hides which files match"
+			if reShArray.MatchString(string(raw)) { // ${m["a"]} and m["a"]=1 are no file names
+				p.Odd = why
+			} else {
+				p.Err = why
+			}
+		}
 		seg.Words = append(seg.Words, w)
 		seg.Raw = append(seg.Raw, string(rs[start:pos]))
 		seg.Wild = append(seg.Wild, isWild)
@@ -169,6 +237,9 @@ func shParse(cmd string) shParsed {
 	startRedir := func(op string) {
 		// a word made only of digits right before > or < is the descriptor ("2>")
 		if inWord && !quotedWord && isAllDigits(word.String()) {
+			if word.Len() > 1 { // for dash the 12 in "uniq a 12>x" is a word of its own
+				p.Odd = "a descriptor with more than one digit: not every shell reads it as one"
+			}
 			op = word.String() + op
 			word.Reset()
 			inWord = false
@@ -184,9 +255,9 @@ func shParse(cmd string) shParsed {
 		// rs[i] == '$'
 		if i+1 < n {
 			switch c := rs[i+1]; {
-			case !quoted && (c == '\'' || c == '"' || c == '['):
-				// $'…' decodes escapes (\x2f is /), $"…" translates, $[…] is arithmetic:
-				// what runs cannot be read from the text, so the command is not understood.
+			case !quoted && (c == '\'' || c == '"') || c == '[':
+				// $'…' decodes escapes (\x2f is /), $"…" translates, $[…] is arithmetic, for
+				// bash also inside double quotes ("id_ed$[25519]" is id_ed25519): what runs cannot be read from the text, so the command is not understood.
 				p.Err = "ANSI-C or locale quoting ($'…', $\"…\") and $[…] are not supported"
 			case c == '(':
 				p.Subst = true
@@ -208,8 +279,14 @@ func shParse(cmd string) shParsed {
 		}
 		switch {
 		case c == '\\':
+			if i+1 == n { // the shell keeps it: uniq a \ writes a file called \
+				p.Err = "a backslash at the end"
+			}
 			if i+1 < n {
 				if rs[i+1] == '\n' { // line continuation
+					if shJoinsWord(rs, i) {
+						p.Err = shErrJoined
+					}
 					i++
 					continue
 				}
@@ -238,6 +315,8 @@ func shParse(cmd string) shParsed {
 						j++
 						if rs[j] != '\n' {
 							word.WriteRune(rs[j])
+						} else if shJoinsWord(rs, j-1) {
+							p.Err = shErrJoined
 						}
 						continue
 					}

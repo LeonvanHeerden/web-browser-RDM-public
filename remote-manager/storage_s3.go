@@ -94,7 +94,7 @@ func newS3Client(cfg s3Config) (*s3Client, error) {
 	}
 	client := func(wait time.Duration) *http.Client {
 		return &http.Client{
-			Transport: s3TransportFor(u, cfg.CAFingerprint, wait),
+			Transport: s3TransportFor(cfg.OwnerID, u, cfg.CAFingerprint, wait),
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse // a redirect to another host would leak the signature
 			},
@@ -103,7 +103,7 @@ func newS3Client(cfg s3Config) (*s3Client, error) {
 	return &s3Client{cfg: cfg, base: u, http: client(s3AnswerWait), slow: client(s3CopyWait)}, nil
 }
 
-// s3Transports has one transport for each storage server, so that a client for one object uses
+// s3Transports has one transport for each owner and storage server, so that a client for one object uses
 // the connection of the object before it: moving thousands of recordings would otherwise open,
 // and hold for a while, one connection for each of them. A transport knows no keys; every request
 // is signed on its own.
@@ -115,10 +115,11 @@ var s3Transports struct {
 const s3TransportsMax = 128
 
 // s3TransportFor: the name holds everything a connection was checked with, so a changed
-// fingerprint or egress policy never uses a connection that was opened before.
-func s3TransportFor(u *url.URL, fingerprint string, wait time.Duration) *http.Transport {
+// fingerprint or egress policy never uses a connection that was opened before, and nobody one
+// through the tunnel of another user.
+func s3TransportFor(owner int, u *url.URL, fingerprint string, wait time.Duration) *http.Transport {
 	pin := strings.ToLower(fingerprint)
-	name := strings.Join([]string{u.Scheme, strings.ToLower(u.Host), pin, getSetting("egress_policy"), getSetting("egress_allow_hosts"), wait.String()}, "\n")
+	name := strings.Join([]string{strconv.Itoa(owner), u.Scheme, strings.ToLower(u.Host), pin, getSetting("egress_policy"), getSetting("egress_allow_hosts"), wait.String()}, "\n")
 	s3Transports.Lock()
 	defer s3Transports.Unlock()
 	if tr := s3Transports.m[name]; tr != nil {
@@ -134,13 +135,13 @@ func s3TransportFor(u *url.URL, fingerprint string, wait time.Duration) *http.Tr
 		tr.CloseIdleConnections() // whoever has it goes on; its connections end when they are idle
 		delete(s3Transports.m, old)
 	}
-	tr := newS3Transport(pin)
+	tr := newS3Transport(owner, pin)
 	tr.ResponseHeaderTimeout = wait
 	s3Transports.m[name] = tr
 	return tr
 }
 
-func newS3Transport(pin string) *http.Transport {
+func newS3Transport(owner int, pin string) *http.Transport {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if pin != "" {
 		// The certificate is pinned by its SHA-256 digest instead of a public CA, which is the
@@ -161,7 +162,7 @@ func newS3Transport(pin string) *http.Transport {
 		}
 	}
 	return &http.Transport{
-		DialContext:         egressDialContext, // re-checks the resolved address on every connection
+		DialContext:         egressDialFor(owner), // re-checks the resolved address on every connection
 		TLSClientConfig:     tlsCfg,
 		TLSHandshakeTimeout: 10 * time.Second,
 		IdleConnTimeout:     15 * time.Second, // before the storage closes it (a request on a closed one fails)
