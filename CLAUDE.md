@@ -44,7 +44,7 @@ node ../tools/check-links.js    # links inside the Markdown files
   - `remote-manager/build-all.sh`;
   - README (current version, download file names).
 - **CHANGELOG.md:** a new section at the top (Keep a Changelog: Added / Changed / Fixed).
-- **RELEASE_NOTES.md:** a new top section (same structure as the current one, links to the new tag). The previous top section becomes "Included from vX.Y.Z" (its `###` headings become `####`). Download links point to the new version.
+- **RELEASE_NOTES.md:** a new top section (same structure as the current one, links to the new tag). The previous top section becomes "Included from vX.Y.Z" (its `###` headings become `####`); keep about ten of them, because GitHub refuses a release with more than 125,000 characters (`tools/check-links.js` stops at 100,000). Download links point to the new version.
 - **README.md:** a "What's new in vX.Y.Z" section at the top; the README keeps only the **five latest**, so move the oldest one to the top of `docs/WHATS-NEW.md`. Also feature documentation, configuration table, API reference, project layout, tests list, troubleshooting, as far as the change touches them. The README is the product page: no upgrade notes there.
 - **docs/UPGRADING.md:** a new top "Upgrading from vPrev" section (database, settings, behaviour changes).
 - **ARCHITECTURE.md, SECURITY.md, CONTRIBUTING.md:** where the change touches them.
