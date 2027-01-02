@@ -195,12 +195,21 @@ func TestSudoPromptScan(t *testing.T) {
 			t.Errorf("%s: root-needed error should match", os)
 		}
 	}
-	// the "a password is required" rule is Linux-only
+	// the "a password is required" rule matches every Unix family (sudo prints
+	// the same "sudo: " prefix on Linux, macOS and FreeBSD)
 	if !sudoPromptScan("linux", []byte("sudo: a password is required")) {
 		t.Error("linux sudo -n error should match")
 	}
-	if sudoPromptScan("freebsd", []byte("sudo: a password is required")) {
-		t.Error("the linux-only rule should not match freebsd")
+	if !sudoPromptScan("freebsd", []byte("sudo: a password is required")) {
+		t.Error("freebsd sudo -n error should match")
+	}
+	// every localized "a password is required" message from sudoers.mo matches
+	for _, os := range []string{"linux", "darwin", "freebsd"} {
+		for _, text := range sudoPasswordRequiredLocalized {
+			if !sudoPromptScan(os, []byte("prefix "+text+" suffix")) {
+				t.Errorf("%s: localized sudo -n error %q should match", os, text)
+			}
+		}
 	}
 	// a password prompt is never a trigger any more: the terminal does not answer it
 	for _, text := range []string{"[sudo] password for leon:", "==== AUTHENTICATING FOR"} {
@@ -211,6 +220,57 @@ func TestSudoPromptScan(t *testing.T) {
 	// ordinary output matches nothing
 	if sudoPromptScan("linux", []byte("hello world, nothing special")) {
 		t.Error("ordinary output should not match")
+	}
+}
+
+func TestSudoPromptScanCarryCoversNeedles(t *testing.T) {
+	// the pump keeps sudoScanCarry bytes between reads, so every needle must fit
+	// inside that window or a split message could be missed
+	for i := range sudoPromptRules {
+		n := len(sudoPromptRules[i].needle)
+		if n == 0 || n > sudoScanCarry {
+			t.Errorf("needle %q has length %d, outside 1..%d", sudoPromptRules[i].text, n, sudoScanCarry)
+		}
+	}
+}
+
+func TestTerminalSudoOS(t *testing.T) {
+	calls := 0
+	detect := func() (string, string, error) {
+		calls++
+		return "linux", "LANG=hr_HR.UTF-8", nil
+	}
+	// Auto is stored as "": the server is asked
+	if os, _, err := terminalSudoOS("", detect); err != nil || os != "linux" || calls != 1 {
+		t.Errorf("Auto: os=%q calls=%d err=%v, want linux from one detection", os, calls, err)
+	}
+	// a chosen family is used as it is
+	if os, _, err := terminalSudoOS("windows", detect); err != nil || os != "windows" || calls != 1 {
+		t.Errorf("chosen: os=%q calls=%d err=%v, want windows without detection", os, calls, err)
+	}
+}
+
+func TestParseSudoDetect(t *testing.T) {
+	cases := []struct {
+		name   string
+		out    string
+		os     string
+		locale string
+	}{
+		{"linux hr", "Linux\nLANG=hr_HR.UTF-8 LC_ALL= LC_MESSAGES=\n", "linux", "LANG=hr_HR.UTF-8 LC_ALL= LC_MESSAGES="},
+		{"darwin", "Darwin\nLANG=en_US.UTF-8 LC_ALL= LC_MESSAGES=\n", "darwin", "LANG=en_US.UTF-8 LC_ALL= LC_MESSAGES="},
+		{"freebsd", "FreeBSD\nLANG= LC_ALL= LC_MESSAGES=C.UTF-8\n", "freebsd", "LANG= LC_ALL= LC_MESSAGES=C.UTF-8"},
+		{"unknown", "OpenBSD\nLANG=\n", "", "LANG="},
+		{"empty", "", "", ""},
+		{"windows-like", "MINGW64_NT-10.0\nLANG=\n", "", "LANG="},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			os, locale := parseSudoDetect(c.out)
+			if os != c.os || locale != c.locale {
+				t.Fatalf("parseSudoDetect(%q) = (%q, %q), want (%q, %q)", c.out, os, locale, c.os, c.locale)
+			}
+		})
 	}
 }
 

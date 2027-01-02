@@ -2399,7 +2399,7 @@ details.help summary { cursor: pointer; color: var(--accent); font-weight: 600; 
             <option value="freebsd">FreeBSD</option>
             <option value="windows" data-i18n="sudo_os_windows">Windows (never uses sudo)</option>
           </select>
-          <div class="muted-text" style="margin-top:4px;" data-i18n="sudo_os_help">Each operating system asks for the sudo password in its own words; WRM matches the exact prompt before answering in the terminal. With Auto the terminal helper stays off and the automated flows run sudo without prompt matching.</div></div>
+          <div class="muted-text" style="margin-top:4px;" data-i18n="sudo_os_help">Each operating system words the "needs root" message in its own way; WRM matches the exact message in the terminal. With Auto, WRM reads the system type from the server when the terminal connects.</div></div>
       </div>
       <div class="muted-text" id="m-sudo-err" style="display:none;"></div>
     </details>
@@ -8255,7 +8255,7 @@ Object.assign(LANGS.en, {
   sudo_os_auto: 'Auto (detect)',
   sudo_os_darwin: 'macOS (Darwin)',
   sudo_os_windows: 'Windows (never uses sudo)',
-  sudo_os_help: 'Each operating system words the "needs root" message in its own way; WRM matches the exact message in the terminal. With Auto the terminal hint stays off.',
+  sudo_os_help: 'Each operating system words the "needs root" message in its own way; WRM matches the exact message in the terminal. With Auto, WRM reads the system type from the server when the terminal connects.',
   sudo_pill: 'sudo',
   sudo_access: 'Sudo access',
   sudo_access_d: 'This account may use stored sudo credentials on connections it owns. Administrators always have it.',
@@ -8287,7 +8287,7 @@ Object.assign(LANGS.hr, {
   sudo_os_auto: 'Auto (detekcija)',
   sudo_os_darwin: 'macOS (Darwin)',
   sudo_os_windows: 'Windows (nikad ne koristi sudo)',
-  sudo_os_help: 'Svaki operativni sustav poruku o potrebi za rootom ispisuje na svoj način; WRM prepoznaje točnu poruku u terminalu. Uz Auto savjet u terminalu ostaje isključen.',
+  sudo_os_help: 'Svaki operativni sustav poruku o potrebi za rootom ispisuje na svoj način; WRM prepoznaje točnu poruku u terminalu. Uz Auto WRM pri spajanju terminala čita vrstu sustava s poslužitelja.',
   sudo_pill: 'sudo',
   sudo_access: 'Sudo pristup',
   sudo_access_d: 'Ovaj račun može koristiti spremljene sudo podatke na vezama koje posjeduje. Administratori ga uvijek imaju.',

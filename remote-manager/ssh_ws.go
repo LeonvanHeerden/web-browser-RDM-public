@@ -262,7 +262,15 @@ func sshHandler(w http.ResponseWriter, r *http.Request) {
 	var sudoOS string
 	if console == "" && !serial && userMaySudo(actorID) {
 		if cfg, err := loadSudoConfig(c.ID); err == nil && cfg.Enabled && sudoFacilityAllowed(cfg, "scripts") {
-			sudoOS = cfg.OSHint
+			// With Auto the OS family is read from the server (no sudo, no user
+			// input); the stored setting stays Auto.
+			detected, locale, derr := terminalSudoOS(cfg.OSHint, func() (string, string, error) { return detectSudoSystem(sshCl) })
+			if derr != nil {
+				log.Printf("[sudo] detect OS family on connect conn=%d: %v", c.ID, derr)
+			} else if cfg.OSHint == "" {
+				log.Printf("[sudo] detect OS family on connect conn=%d os=%q locale=%q", c.ID, detected, locale)
+			}
+			sudoOS = detected
 		}
 	}
 
