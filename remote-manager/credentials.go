@@ -1280,6 +1280,13 @@ func saveCredential(w http.ResponseWriter, r *http.Request, userID int, cur *cre
 			return
 		}
 	}
+	// Another saved key for people who could not use it through this credential.
+	if in.KeyID != nil && (cur == nil || !intPtrEq(in.KeyID, cur.KeyID)) && (in.SharedAll || len(grants) > 0) {
+		if cur != nil && !jitRequireForCredential(w, r, userID, "secret", cur.ID) ||
+			!(jitRequireForSecret(w, r, userID, "secret", jitWhereKey, *in.KeyID) && confirmSavedSecretShare(w, r)) {
+			return
+		}
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	var id int
 	if cur == nil {

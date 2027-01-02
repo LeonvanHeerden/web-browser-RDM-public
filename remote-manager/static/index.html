@@ -8206,6 +8206,12 @@ Object.assign(LANGS.en, { auth_created_sign_in:'The account was created, but WRM
   auth_exists_sign_in:'The administrator account exists already. If you have just created it, sign in with the username and password you chose.' });
 Object.assign(LANGS.hr, { auth_created_sign_in:'Račun je stvoren, ali vas WRM trenutno nije mogao prijaviti. Prijavite se odabranim korisničkim imenom i lozinkom.',
   auth_exists_sign_in:'Administratorski račun već postoji. Ako ste ga upravo stvorili, prijavite se odabranim korisničkim imenom i lozinkom.' });
+// v14.63.7
+Object.assign(LANGS.en, { no_admin_left:'Nothing was changed: no administrator could sign in to WRM afterwards. First set up an administrator with a local WRM password, best a break-glass administrator, then try again.',
+  share_role_now:'now: {r}', share_role_now_tip:'The role this person really has. A team with a higher role raises it; a lower role set in the room keeps it down.' });
+Object.assign(LANGS.hr, { no_admin_left:'Ništa nije promijenjeno: nakon toga se nijedan administrator ne bi mogao prijaviti u WRM. Prvo postavite administratora s lokalnom WRM lozinkom, najbolje break-glass administratora, pa pokušajte ponovno.',
+  share_role_now:'sada: {r}', share_role_now_tip:'Uloga koju ova osoba stvarno ima. Tim s višom ulogom je podiže, a niža uloga postavljena u sobi je ograničava.' });
+
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
 // textOr returns the text of a key that not everything has, or something else.
 function textOr(k, other) { const v = t(k); return v === k ? other : v; }
@@ -10942,7 +10948,7 @@ function openShareModal(opts) {
   shareDraft = {
     editId: edit ? edit.id : null,
     mode: edit ? edit.access_mode : 'members',
-    members: edit ? (edit.members || []).map(m => ({user_id: m.user_id, username: m.username, role: m.role})) : [],
+    members: edit ? (edit.members || []).map(m => ({user_id: m.user_id, username: m.username, role: m.role, effective: m.effective_role})) : [],
     teams: edit ? (edit.teams || []).map(x => ({team_id: x.team_id, name: x.name, role: x.role})) : [],
     connIds: new Set(edit ? edit.connection_ids : (opts.connIds || [])),
     folderIds: new Set(edit ? edit.folder_ids : (opts.folderIds || [])),
@@ -11052,6 +11058,7 @@ function renderShareMembers() {
   list.innerHTML = shareDraft.members.map((m, i) => `<div class="member-row">
       <span class="nm">👤 ${esc(m.username)}</span>
       <select onchange="shareDraft.members[${i}].role=this.value">${roleOptions(m.role)}</select>
+      ${m.effective && m.effective !== m.role ? `<span class="pill" title="${esc(t('share_role_now_tip'))}">${esc(t('share_role_now').replace('{r}', t('role_' + m.effective)))}</span>` : ''}
       <button class="icon-btn" title="${esc(t('remove'))}" onclick="shareDraft.members.splice(${i},1);renderShareMembers()">✕</button>
     </div>`).join('');
 }
@@ -11203,7 +11210,7 @@ async function openManageShares() {
         </div>
         <div class="sc-meta">
           <span>🖥 ${s.connections} ${esc(t('connections_lc'))}</span>
-          <span>👤 ${(s.members || []).length} ${esc(t('members_lc'))}${(s.members || []).length ? ': ' + (s.members || []).slice(0, 5).map(m => esc(m.username) + ' (' + esc(t('role_' + m.role)) + ')').join(', ') + ((s.members || []).length > 5 ? '…' : '') : ''}</span>
+          <span>👤 ${(s.members || []).length} ${esc(t('members_lc'))}${(s.members || []).length ? ': ' + (s.members || []).slice(0, 5).map(m => esc(m.username) + ' (' + esc(t('role_' + (m.effective_role || m.role))) + ')').join(', ') + ((s.members || []).length > 5 ? '…' : '') : ''}</span>
           ${s.access_mode !== 'members' ? `<span>${esc(t('others_role_short'))}: ${esc(t('role_' + s.guest_role))}</span>` : ''}
           <span>${esc(t('created'))} ${esc(new Date(s.created_at).toLocaleDateString())}</span>
         </div>
@@ -11267,7 +11274,7 @@ async function openSharePeople(id) {
     list.map(p => `<tr>
       <td>${p.online ? '<span class="online-dot"></span>' : ''}<b style="color:var(--text);">${esc(p.name || p.username)}</b> ${p.guest ? `<span class="guest-badge">${esc(t('guest'))}</span>` : ''} ${p.member ? `<span class="pill">${esc(t('member'))}</span>` : ''} ${p.banned ? `<span class="pill bad">${esc(t('banned'))}</span>` : ''}
         <div class="sub">${esc(t('first_seen'))} ${p.first_seen ? esc(new Date(p.first_seen).toLocaleString()) : '—'}</div></td>
-      <td>${p.role === 'owner' ? roleBadge('owner') : `<select class="inline-select" onchange="setShareParticipant(${id}, ${p.id}, {role: this.value})">${roleOptions(p.role_override || '', 'moderator', t('role_default') + ' (' + t('role_' + (p.member ? p.role : (manageSharesCache.find(x => x.id === id) || {}).guest_role || p.role)) + ')')}</select>`}</td>
+      <td>${p.role === 'owner' ? roleBadge('owner') : `<select class="inline-select" onchange="setShareParticipant(${id}, ${p.id}, {role: this.value})">${roleOptions(p.role_override || '', 'moderator', t('role_default') + ' (' + t('role_' + (p.role_default || p.role)) + ')')}</select>`}</td>
       <td>${p.last_seen ? esc(new Date(p.last_seen).toLocaleString()) : '—'}</td>
       <td class="mono">${esc(p.last_ip || '')}</td>
       <td>${p.role === 'owner' ? '' : (p.banned ? `<button class="btn-sec btn-sm" onclick="setShareParticipant(${id}, ${p.id}, {banned: false})">${esc(t('unban'))}</button>` : `<button class="btn-danger btn-sm" onclick="setShareParticipant(${id}, ${p.id}, {banned: true})">${esc(t('ban'))}</button>`)}</td>
@@ -18857,7 +18864,7 @@ function isFtpConn(c) { return c && (c.protocol === 'FTP' || c.protocol === 'FTP
 
 async function apiError(res) {
   const txt = await res.text().catch(() => '');
-  try { const j = JSON.parse(txt); if (j && j.read_only) return t('auditor_read_only'); if (j && j.error) return j.error; } catch(_) {}
+  try { const j = JSON.parse(txt); if (j && j.read_only) return t('auditor_read_only'); if (j && j.code === 'no_admin_left') return t('no_admin_left'); if (j && j.error) return j.error; } catch(_) {}
   return (txt || res.statusText || ('HTTP ' + res.status)).trim();
 }
 
