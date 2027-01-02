@@ -72,7 +72,7 @@ func scimUnavailable(w http.ResponseWriter, what string, err error) {
 // scimNotChanged answers a request that left the account as it was.
 func scimNotChanged(w http.ResponseWriter, what string, err error) {
 	if errors.Is(err, errLastAdmin) {
-		scimError(w, http.StatusConflict, "", "This account is the last active administrator of WRM and stays enabled. Make another account an administrator, then send the request again.")
+		scimError(w, http.StatusConflict, "", "This account is the last active administrator who can sign in to WRM and stays enabled. Make another account an administrator, then send the request again.")
 		return
 	}
 	scimUnavailable(w, what, err)

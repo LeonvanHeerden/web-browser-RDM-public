@@ -401,13 +401,13 @@ func stopUser(w http.ResponseWriter, r *http.Request, adminID int, target *userR
 		return
 	}
 	if target.IsAdmin && !target.Disabled {
-		admins, err := activeAdminCount(db)
+		others, err := activeAdminCount(db, target.ID)
 		if err != nil {
 			databaseDown(w, "count the administrators", err)
 			return
 		}
-		if admins <= 1 {
-			jsonError(w, "The last active administrator cannot be stopped", 400)
+		if others == 0 {
+			jsonError(w, "The last active administrator who can sign in cannot be stopped", 400)
 			return
 		}
 	}
@@ -427,7 +427,7 @@ func stopUser(w http.ResponseWriter, r *http.Request, adminID int, target *userR
 		}
 	})
 	if errors.Is(err, errLastAdmin) {
-		jsonError(w, "The last active administrator cannot be stopped", 400)
+		jsonError(w, "The last active administrator who can sign in cannot be stopped", 400)
 		return
 	}
 	if err != nil {

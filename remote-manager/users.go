@@ -1510,15 +1510,23 @@ func apiUsersHandler(w http.ResponseWriter, r *http.Request) {
 
 // ─── ADMIN: USER MANAGEMENT ──────────────────────────
 
-func activeAdminCount(d dbHandle) (int, error) {
+// activeAdminCount counts the administrators who can still sign in: with the WRM password where
+// the policy allows it, or through a directory that is on (these refuse break-glass accounts).
+// except leaves accounts out.
+func activeAdminCount(d dbHandle, except ...int) (int, error) {
+	q, args := `SELECT COUNT(*) FROM users u WHERE u.is_admin=1 AND u.disabled=0 AND (`+localSignInSQL+` OR COALESCE(u.break_glass,0)=0 AND (`+enabledOIDCSQL+` OR `+enabledLDAPSQL+`))`, []interface{}{localLoginPolicy()}
+	for _, id := range except {
+		q += ` AND u.id<>?`
+		args = append(args, id)
+	}
 	var n int
-	err := d.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM users WHERE is_admin=1 AND disabled=0`).Scan(&n)
+	err := d.QueryRowContext(context.Background(), q, args...).Scan(&n)
 	return n, err
 }
 
-var errLastAdmin = errors.New("this is the last active administrator")
+var errLastAdmin = errors.New("this is the last active administrator who can sign in")
 
-// keepsAdmin ends the transaction when what it wrote leaves WRM without an active administrator.
+// keepsAdmin ends the transaction when what it wrote leaves WRM without an administrator who can sign in.
 // Two of them can remove each other at the same time; only one of these changes may be stored.
 func (t *allOrNothing) keepsAdmin() {
 	if t.err != nil {
@@ -1714,12 +1722,12 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	lastAdmin := false
 	if target.IsAdmin && !target.Disabled {
-		admins, err := activeAdminCount(db)
+		others, err := activeAdminCount(db, id)
 		if err != nil {
 			databaseDown(w, "count the administrators", err)
 			return
 		}
-		lastAdmin = admins <= 1
+		lastAdmin = others == 0
 	}
 	switch {
 	case action == "" && r.Method == http.MethodPut:
@@ -1758,12 +1766,12 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		isAdmin := newRole == userRoleAdmin
 		if newRole != target.Role && target.IsAdmin && !isAdmin && (id == adminID || lastAdmin) {
-			jsonError(w, "You cannot remove admin rights from yourself or from the last administrator", 400)
+			jsonError(w, "You cannot remove admin rights from yourself or from the last administrator who can sign in", 400)
 			return
 		}
 		disable := p.Disabled != nil && *p.Disabled && !target.Disabled
 		if disable && (id == adminID || lastAdmin) {
-			jsonError(w, "You cannot disable yourself or the last administrator", 400)
+			jsonError(w, "You cannot disable yourself or the last administrator who can sign in", 400)
 			return
 		}
 		if p.RecordingLevel != nil {
@@ -1805,14 +1813,14 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 				tx.Exec(`UPDATE users SET recording_level=? WHERE id=?`, *p.RecordingLevel, id)
 				changes["recording_level"] = *p.RecordingLevel
 			}
-			if disable || !isAdmin && target.IsAdmin {
+			if target.IsAdmin && (disable || !isAdmin || p.BreakGlass != nil && !*p.BreakGlass && target.BreakGlass) {
 				tx.keepsAdmin()
 			}
 		}
 		if disable {
 			ended, err := endUserAccess(r, id, adminID, "the account was disabled", store)
 			if errors.Is(err, errLastAdmin) {
-				jsonError(w, "You cannot disable yourself or the last administrator", 400)
+				jsonError(w, "You cannot disable yourself or the last administrator who can sign in", 400)
 				return
 			}
 			if err != nil {
@@ -1828,8 +1836,11 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 				if store(tx); signOut {
 					sessions = endUserSessions(tx, id, 0)
 				}
-			}); errors.Is(err, errLastAdmin) {
-				jsonError(w, "You cannot remove admin rights from yourself or from the last administrator", 400)
+			}); errors.Is(err, errLastAdmin) && isAdmin { // break-glass was taken away
+				noAdminLeft(w)
+				return
+			} else if errors.Is(err, errLastAdmin) {
+				jsonError(w, "You cannot remove admin rights from yourself or from the last administrator who can sign in", 400)
 				return
 			} else if err != nil {
 				unchanged(w, "change an account", err)
@@ -1863,7 +1874,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 		jsonOK(w, map[string]interface{}{"owned": ownedCounts(id), "suggested_user_id": to, "suggested_username": usernameOf(to), "suggested_reason": why, "teams": userTeams(id)})
 	case action == "" && r.Method == http.MethodDelete:
 		if id == adminID || lastAdmin {
-			jsonError(w, "You cannot delete your own account or the last administrator", 400)
+			jsonError(w, "You cannot delete your own account or the last administrator who can sign in", 400)
 			return
 		}
 		if !requireStepUp(w, r, "user_delete") {
@@ -1884,7 +1895,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 			auditLog(r, adminID, "admin.user_handover", target.Username, details)
 		}
 		if err := deleteUserCompletely(id); errors.Is(err, errLastAdmin) {
-			jsonError(w, "You cannot delete your own account or the last administrator", 400)
+			jsonError(w, "You cannot delete your own account or the last administrator who can sign in", 400)
 			return
 		} else if err != nil {
 			log.Printf("delete user %d: %v", id, err)

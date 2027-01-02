@@ -612,7 +612,7 @@ type reportPerson struct {
 
 // reportSharePeople lists who a share lets in and with which role. It follows
 // resolveShareAccessCtx, and TestReportAccessMatchesShares compares the two: the higher of the
-// direct role and the best team role, then the role or ban set for one person.
+// direct role and the best team role, then the role (personShareRole) or ban set for one person.
 func reportSharePeople(s ShareLink, users []reportUser, active map[int]bool) ([]reportPerson, error) {
 	direct, teams := map[int]string{}, map[int]string{}
 	if err := eachRow(`SELECT user_id, role FROM share_members WHERE share_id=?`, func(sc rowScanner) error {
@@ -680,9 +680,7 @@ func reportSharePeople(s ShareLink, users []reportUser, active map[int]bool) ([]
 			}
 		}
 		member := p.role != ""
-		if role := set[u.id]; role != "" && direct[u.id] == "" {
-			p.role = role
-		}
+		p.role = personShareRole(direct[u.id], p.role, set[u.id])
 		switch {
 		case banned[u.id]:
 			if open {
