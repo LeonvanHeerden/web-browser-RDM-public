@@ -2,6 +2,11 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.63.5
+
+- **Database and settings:** no change.
+- **AI and MCP:** a few commands that ran without a question now need an approval, see the changelog. In automatic mode, `cd /srv/app && make build` asks although `make build` is on the allow list: allow `make -C /srv/app build` instead. Look through *AI sessions* and the audit log for `tar`, `docker --version`, `ip … -V`, `unzip … -x` and `awk` if an assistant or an MCP client worked on servers with content you do not trust.
+
 ## Upgrading from v14.63.4
 
 - **Database and settings:** no change. Accounts and limits of existing installations stay as they are.

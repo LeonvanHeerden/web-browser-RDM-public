@@ -1,3 +1,37 @@
+## [14.63.6] - 2027-01-02
+
+The first part of a new security audit: what the AI assistant and MCP clients may run without a question.
+
+### Security
+
+- **AI and MCP, read-only and ask mode:** some commands that run a program or change something counted as reading and ran without an approval, because an option that only reads stood next to them. **Update if you use the AI assistant or MCP.**
+  - `tar If "program" x.tar -t` ran the program.
+  - `docker --version rm -f web` (also podman and nerdctl) ran the command after `--version`.
+  - `ip netns add x -V`, `ip route del … -V` and others changed the network, with a root login.
+  - `awk` with a function called by name (`@f()`, gawk) split over two lines could run a program.
+  - `unzip a.zip -x -l` unpacked the archive.
+  - `"$\` with `(command)"` on the next line ran the command: the shell joins the two lines before it reads them.
+  - `uniq a 12>/dev/null` wrote a file `12`, and `date … 010112002030>/dev/null` could set the clock: only one digit before `>` is a descriptor for every shell.
+  - A wildcard in the value of an option (`awk -v x=*`, `sed -e s,a*,b,`) could bring in a program from the names of files that somebody had prepared.
+  - `uniq` and `xxd` with a wildcard, and `xxd file -p`, could write a file.
+  - `kubectl -A events delete …` and `zypper -p … install`: the options before the subcommand hid what runs.
+- **Secrets:** no longer shown without a question are environments of processes (`ps -ax -ue`), single variables by value (`awk` ENVIRON, `jq`/`yq` env, `Get-Content env:`, templates of `docker inspect` and `kubectl`), secret files whose name is hidden by `$[…]` inside double quotes, by a quote in `[…]`, by a line break or by a control character, files such as `.env` that `grep .*` reads, files that `bzgrep` takes from the value of an option, and the words of a file that `rpm -qp` cannot read.
+- `docker compose -f` with a file on another machine, the network files of gawk (`/inet/tcp/…`) and `Win32_PingStatus` ask first.
+- A command with control characters is refused in every mode, because neither WRM nor the person who approves it sees what runs.
+- **Redaction** also finds a secret whose name and value stand apart: `name: DB_PASSWORD` with `value: …` below it (Kubernetes), JSON, CSV and the table of `Get-ChildItem env:`.
+- **Automatic mode:** after a `cd`, a command that runs what the folder holds (`./deploy.sh`, `make build`) asks, because the allow list meant another folder. Use a full path such as `make -C /srv/app build`. A pattern that allows every argument (`docker *`) works as before, except for programs of the folder itself (`./tool.sh *`).
+- **AI rookie profile:** "never deletes" also holds for quoted words and for options before the verb (`kubectl -n prod delete`).
+
+### Changed
+
+- `docker inspect` and `systemctl show` without named properties ask when their output goes to `awk`, `sed` or `cut`, because that can show a variable without its name. `docker inspect -f`, `jq '.[0].State'` and `systemctl show -p` need no question.
+- The AI asks for a few harmless spellings too: options of `kubectl` and `zypper` other than the namespace, context and similar ones belong after the subcommand (`kubectl get pods -A`), options of `xxd` before the file, and `awk` and `sed` scripts and values of options with a wildcard need quotes.
+
+### Database
+
+- No schema change and no new settings.
+- Tests: `v14636_ai_test.go`.
+
 ## [14.63.5] - 2027-01-01
 
 The first start of WRM when the database fails.

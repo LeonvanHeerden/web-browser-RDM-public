@@ -980,6 +980,8 @@ func classifyReadOnly(cmd string) roVerdict {
 	switch {
 	case p.Err != "":
 		return roVerdict{Reason: "cannot parse: " + p.Err}
+	case p.Odd != "":
+		return roVerdict{Reason: p.Odd}
 	case p.Subst:
 		return roVerdict{Reason: "command substitution hides what runs"}
 	case p.Heredoc:
