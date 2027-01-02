@@ -1,3 +1,15 @@
+## [14.63.8] - 2027-01-02
+
+v14.63.7 has a tag but no download: its release notes were longer than GitHub accepts. This version brings everything of v14.63.7, without another change to WRM.
+
+### Changed
+
+- `RELEASE_NOTES.md` holds the latest versions only; all versions are in this changelog. CI checks the length before a merge.
+
+### Database
+
+- As v14.63.7: two new columns, added at the first start. No new settings.
+
 ## [14.63.7] - 2027-01-02
 
 The second part of the security audit: sign-in, tunnels, Git, shares, recordings and the release itself. The first part is v14.63.6.
