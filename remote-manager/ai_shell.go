@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -51,6 +52,7 @@ type shParsed struct {
 	Glob       bool // unquoted * ? [
 	Brace      bool // unquoted brace expansion: a{b,c} or {1..9}
 	Err        string
+	Odd        string  // shells read this line in different ways: only a session that allows every command runs it without a question
 	fixes      []shFix // how to write the operators only bash has in plain sh
 }
 
@@ -114,6 +116,8 @@ func shCommand(script string) string {
 	b.WriteByte('\'')
 	return b.String()
 }
+
+var reShArray = regexp.MustCompile(`^"?\$\{\w+\[|^\w+\[[^\]]*\]\+?=`)
 
 // shQuoteInBracket finds a quoted character in an unquoted bracket: shado[w"]"] is shadow or
 // shado], and without its quotes the word reads differently.
@@ -204,8 +208,13 @@ func shParse(cmd string) shParsed {
 			pendingRedir = ""
 			return
 		}
-		if shQuoteInBracket(rs[start:pos]) {
-			p.Err = "a quote inside […] hides which files match"
+		if raw := rs[start:pos]; shQuoteInBracket(raw) {
+			const why = "a quote inside […] hides which files match"
+			if reShArray.MatchString(string(raw)) { // ${m["a"]} and m["a"]=1 are no file names
+				p.Odd = why
+			} else {
+				p.Err = why
+			}
 		}
 		seg.Words = append(seg.Words, w)
 		seg.Raw = append(seg.Raw, string(rs[start:pos]))
@@ -229,7 +238,7 @@ func shParse(cmd string) shParsed {
 		// a word made only of digits right before > or < is the descriptor ("2>")
 		if inWord && !quotedWord && isAllDigits(word.String()) {
 			if word.Len() > 1 { // for dash the 12 in "uniq a 12>x" is a word of its own
-				p.Err = "a descriptor with more than one digit"
+				p.Odd = "a descriptor with more than one digit: not every shell reads it as one"
 			}
 			op = word.String() + op
 			word.Reset()

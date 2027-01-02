@@ -238,7 +238,7 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.63.5/wrm-pro-v14.63.6-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.63.6/wrm-pro-v14.63.6-android-arm64
    chmod +x wrm-pro-v14.63.6-android-arm64 && ./wrm-pro-v14.63.6-android-arm64
    ```
 

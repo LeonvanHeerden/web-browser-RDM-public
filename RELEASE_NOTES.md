@@ -5,6 +5,7 @@
 - **AI assistant and MCP:** in read-only and ask mode some commands that run a program or change something went without an approval (for example `tar If "program" x.tar -t` or `docker --version rm -f web`). **Update if you use the AI assistant or MCP.**
 - Variables and environments of processes that may hold secrets are no longer shown without a question.
 - The profile *AI rookie* refuses deleting commands however they are written.
+- In automatic mode, `cd /srv/app && make build` asks although `make build` is allowed: use `make -C /srv/app build`.
 
 ### Upgrade
 

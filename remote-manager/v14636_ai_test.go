@@ -134,6 +134,21 @@ func TestV14636NotReadOnly(t *testing.T) {
 		`docker inspect -f '{{json .Config.Env}}' web | cut -d= -f2`,
 		`docker inspect web | jq -r '.[0].Config.Env[]|split("=")[1]'`,
 		`systemctl show-environment | cut -d= -f2`,
+		`docker inspect web | jq '.[0].State, .[0].Config.Env[0][12:]'`,
+		`docker inspect web | jq '.[0].State // .[0].Config.Env[0][12:]'`,
+		`docker inspect web | jq '.[0] | .Config.Env[0][12:]'`,
+		`docker inspect web | jq '.[0].Config | .Env[0][12:]'`,
+		`docker inspect web | jq '.[0].Config.Env' | cut -d= -f2`,
+		`docker inspect web | jq '. as $x | .[0].State | $x'`,
+		`docker container inspect web | cut -d= -f2`,
+		`podman inspect web | jq '.[0].Config.CreateCommand | .[5][12:]'`,
+		`docker inspect web | jq '.[0].Config["Env"] | .[0][12:]'`,
+		`docker service inspect web | jq '.[0].Spec.TaskTemplate | .ContainerSpec.Env[0][12:]'`,
+		`docker service inspect web | jq '.[0].PreviousSpec | .TaskTemplate.ContainerSpec.Env[0][12:]'`,
+		`docker image inspect web | jq '.[0].ContainerConfig | .Env[0][12:]'`,
+		`docker plugin inspect p | jq '.[0].Settings | .Env[0][12:]'`,
+		`docker inspect web | jq '.[0].State | env.DB_PASSWORD[1:]'`,
+		`docker inspect web | jq '.[0]["Spec"] | .TaskTemplate.ContainerSpec.Env[0][12:]'`,
 		`systemctl show -p Environment --value x | cut -d= -f2`,
 		`yq null//env.DB_PASSWORD//.json f.yml`,
 		`yq env.DB.json f.yml`,
@@ -180,6 +195,20 @@ func TestV14636StillReadOnly(t *testing.T) {
 		`ps -ef --sort=-pcpu`,
 		`ps -eo pid,args --sort=-rss`,
 		`docker ps --filter 'name=web*'`,
+		`docker inspect web | jq '.[0].State.Health.Log[-1].Output'`,
+		`docker inspect web | jq '.[0].State | {Status, ExitCode, OOMKilled}'`,
+		`docker inspect web | jq '.[] | .State.Health'`,
+		`docker inspect web | jq '.[0].Mounts[] | {Source, Destination}'`,
+		`docker inspect web | jq '.[0]["State"]'`,
+		`docker service inspect web | jq '.[0].Spec.Mode | keys'`,
+		`docker inspect web | jq '.[0].Config.Labels | keys'`,
+		`docker inspect web | jq '.[0].NetworkSettings.Networks | keys'`,
+		`docker inspect web | jq '.[0].State' | head -20`,
+		`docker inspect web | jq -r '.[0].State.Status' | tr a-z A-Z`,
+		`docker inspect web | jq -r '.[0].Config.Image' | cut -d: -f2`,
+		`docker network inspect n | jq '.[0].Containers[] | .Name'`,
+		`docker volume inspect v | jq '.[] | .Mountpoint'`,
+		`ps -eo pid,args --sort -rss`,
 		`docker inspect -f '{{.State.Status}}' web`,
 		`docker inspect -f '{{json .Config.Env}}' web`,
 		`docker inspect -f '{{index .Config.Labels "x"}}' web`,
@@ -287,14 +316,15 @@ func TestV14636ProfileNoDelete(t *testing.T) {
 
 // A command on the allow list does not run what another folder holds.
 func TestV14636AllowListAndFolders(t *testing.T) {
-	allow := []string{"./deploy.sh", "make build", "systemctl restart nginx", "make test", "cd /srv/app && make test", "/srv/app/run.sh *", "docker *", "./tool.sh *"}
+	allow := []string{"./deploy.sh", "make build", "systemctl restart nginx", "systemctl restart php", "make -C /srv/app build", "docker restart web", "python3.11 app.py", "make test", "cd /srv/app && make test", "/srv/app/run.sh *", "docker *", "./tool.sh *"}
 	guardDecides(t, allow, aiApprove, `
 cd /tmp/x && ./deploy.sh
 cd /tmp/x && make build
 cd /tmp/x; sudo -n make build
 cd /tmp && cd x && make build
 cd /tmp/x && make test
-cd /tmp/x && ./tool.sh a`)
+cd /tmp/x && ./tool.sh a
+cd /tmp/x && python3.11 app.py`)
 	guardDecides(t, allow, aiAllow, `
 ./deploy.sh
 make build
@@ -302,10 +332,17 @@ cd /srv/app && make test
 cd /tmp/x && systemctl restart nginx
 cd /tmp/x && /srv/app/run.sh now
 cd /srv/app && docker compose up -d
+cd /srv/app && docker pull registry.example.com/x/y
+cd /tmp && systemctl restart php
+cd /srv/app && make -C /srv/app build
+cd /var/log && docker restart web
 uptime && make build`)
 	guardDecides(t, []string{"*"}, aiAllow, `
 cd /srv/app && make build
-cd /srv/app && ./deploy.sh`)
+cd /srv/app && ./deploy.sh
+(flock -n 200 || exit 1; /srv/backup.sh) 200>/var/lock/backup.lock
+m["a"]=1; echo ${m["a"]}`)
+	guardDecides(t, []string{"*"}, aiApprove, `cat /etc/shado[w"]"]`)
 	guardDecides(t, []string{"*"}, aiDeny, "systemctl\x00 restart nginx")
 }
 
@@ -320,6 +357,8 @@ func TestV14636RedactPairs(t *testing.T) {
 		"Name  : DB_PASSWORD\r\nValue : " + secret + "\r\n",
 		"\"Name\",\"Value\"\r\n\"DB_PASSWORD\",\"" + secret + "\"\r\n",
 		"\nName                           Value\n----                           -----\nPATH                           C:\\x\nDB_PASSWORD                    " + secret + "\n",
+		"- name: DB_PASSWORD\n  value: |\n    first\n\n    " + secret + "\n  other: 1\n",
+		"- name: DB_PASSWORD\n  value: abc,def}" + secret + "\n",
 	} {
 		if out, n := redactSecrets(s); n == 0 || strings.Contains(out, "hunter") {
 			t.Errorf("not hidden: %q", out)
@@ -330,9 +369,21 @@ func TestV14636RedactPairs(t *testing.T) {
 		"- name: LOG_LEVEL\n  value: debug\n",
 		"- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef:\n",
 		"Name   Value\n----   -----\nPATH   C:\\x\n",
+		"- name: TOKEN_TTL\n  value: \"3600\"\n",
+		`{"name":"secret_rotation","value":true}`,
+		`{"name":"password_policy","value":{"min":8}}`,
+		`{"name":"API_TOKEN","value": null}`,
+		"\"secret-service\",\"running\"\n",
 	} {
 		if out, n := redactSecrets(s); n != 0 {
 			t.Errorf("changed without need: %q", out)
 		}
+	}
+}
+
+func TestV14636RedactBlockEnds(t *testing.T) {
+	out, _ := redactSecrets("- name: DB_PASSWORD\n  value: |\n    secret1\n- name: LOG\n  value: debug\n")
+	if want := "- name: DB_PASSWORD\n  value: " + aiRedacted + "\n- name: LOG\n  value: debug\n"; out != want {
+		t.Errorf("got %q, want %q", out, want)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -728,7 +729,7 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 	// only a command WRM cannot parse at all still asks.
 	all := allowsAll(auto.Allow)
 	// brace expansion asks even with "*": cat /etc/shado{w,} names no sensitive file as written
-	if p.Err != "" || p.Brace || (!all && (p.opaque() || p.Vars)) {
+	if p.Err != "" || p.Brace || (!all && (p.opaque() || p.Vars || p.Odd != "")) {
 		return aiDecision{Action: aiApprove, Rule: "auto_outside", Reason: "the command cannot be checked against the allow list (" + v.Reason + ")"}
 	}
 	st, stack := newROState(), newShDirStack()
@@ -865,19 +866,67 @@ func aiEvaluateAuto(auto *aiAutoLimits, cmd, home string, now time.Time, v roVer
 
 // shRunsFolder reports whether a command runs what it finds in the current folder: ./deploy.sh,
 // or a tool whose file there says what to do. "make build" on the allow list means the folder
-// the session starts in, not cd /tmp/x && make build. A pattern such as "docker *" allows every
-// argument, so the folder changes nothing.
+// the session starts in, not cd /tmp/x && make build.
 func shRunsFolder(words, allow []string, line string) bool {
-	for _, w := range words {
-		if strings.Contains(w, "/") && !strings.HasPrefix(w, "/") && !strings.HasPrefix(w, "~") && !strings.HasPrefix(w, "-") {
-			return true
-		}
-		if matchAny(allow, line+" --any other", false) == "" && oneOf(path.Base(w), "make", "gmake", "npm", "npx", "yarn", "pnpm", "bun", "deno", "docker", "docker-compose", "podman", "podman-compose", "nerdctl", "cargo", "go", "mvn", "gradle", "ant", "rake",
-			"bundle", "composer", "just", "task", "tox", "poetry", "uv", "pip", "pip3", "pytest", "ansible-playbook", "ansible", "terraform", "tofu", "helm", "kubectl", "vagrant", "git", "python", "python3", "node", "php", "ruby", "perl", "bash", "sh") {
-			return true
+	words = behindWrappers(words)
+	if len(words) == 0 {
+		return false
+	}
+	name, args := words[0], words[1:]
+	if strings.Contains(name, "/") && !strings.HasPrefix(name, "/") && !strings.HasPrefix(name, "~") {
+		return true
+	}
+	if matchAny(allow, line+" --any other", false) != "" {
+		return false // "docker *" allows every argument, so the folder changes nothing
+	}
+	for i, a := range args {
+		opt, dir, attached := strings.Cut(a, "=")
+		if oneOf(opt, "-C", "--directory", "--prefix", "--cwd", "--project-directory", "--project-dir") {
+			if !attached && i+1 < len(args) {
+				dir = args[i+1]
+			}
+			if strings.HasPrefix(dir, "/") {
+				return false
+			}
 		}
 	}
-	return false
+	name = strings.TrimRight(path.Base(name), "0123456789.")
+	switch {
+	case oneOf(name, "docker", "podman", "nerdctl"):
+		return slices.ContainsFunc(args, func(a string) bool { return oneOf(a, "compose", "build", "buildx", "stack") })
+	case name == "kubectl":
+		return slices.ContainsFunc(args, func(a string) bool {
+			return strings.HasPrefix(a, "-f") || strings.HasPrefix(a, "-k") || strings.HasPrefix(a, "--filename") || strings.HasPrefix(a, "--kustomize")
+		})
+	case oneOf(name, "bash", "sh", "dash", "zsh", "ksh", "python", "pypy", "node", "deno", "bun", "php", "ruby", "perl", "source", "", "java"):
+		return slices.ContainsFunc(args, func(a string) bool {
+			return !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "/") && !strings.HasPrefix(a, "~")
+		})
+	}
+	return oneOf(name, "make", "gmake", "ninja", "cmake", "meson", "npm", "npx", "yarn", "pnpm", "gulp", "grunt", "docker-compose", "podman-compose", "cargo", "go", "dotnet", "mvn", "mvnw",
+		"gradle", "gradlew", "ant", "rake", "bundle", "composer", "just", "task", "tox", "poetry", "uv", "pytest", "ansible", "ansible-playbook", "terraform", "tofu", "helm", "skaffold", "vagrant", "git")
+}
+
+// behindWrappers leaves out sudo, timeout and the like, with their options.
+func behindWrappers(words []string) []string {
+	for len(words) > 0 {
+		switch {
+		case reAssignment.MatchString(words[0]):
+			words = words[1:]
+		case oneOf(path.Base(words[0]), "sudo", "doas", "env", "nohup", "nice", "ionice", "timeout", "time", "command", "exec", "stdbuf", "setsid", "xargs"):
+			words = words[1:]
+			for len(words) > 0 && (strings.HasPrefix(words[0], "-") || reDuration.MatchString(words[0])) {
+				value := oneOf(words[0], "-u", "-g", "-s", "-k", "-c", "--user", "--group", "--signal")
+				words = words[1:]
+				if value && len(words) > 0 {
+					words = words[1:]
+				}
+			}
+		default:
+			return words
+		}
+	}
+	return nil
 }
 
 func aiExpandHome(p, home string) string {

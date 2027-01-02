@@ -21,12 +21,91 @@ var aiSecretKeyWords = append(append([]string{}, secretKeys...),
 	"pgpass", "encryption_key", "signing_key", "master_key", "app_key", "session_key", "jwt_key", "hmac_key", "cookie_key", "license_key", "webhook_key",
 	"refresh_token", "session_token", "private-key", "pass", "pwd_hash", "sas", "connectionstring", "account_key", "accountkey")
 
-// The table of Get-ChildItem env: has the name and the value in two columns. Without its header
-// the same form is ordinary text (password  required  pam_unix.so).
+// Forms in which the name and the value of a secret stand apart.
 var (
-	aiSecretRow  *regexp.Regexp // set with the rules
+	aiSecretRow  *regexp.Regexp // the three are set with the rules
+	aiSecretCSV  *regexp.Regexp
+	aiSecretPair *regexp.Regexp
+	// The table of Get-ChildItem env: and its CSV. Without the header the same form is ordinary
+	// text (password  required  pam_unix.so).
 	reTwoColumns = regexp.MustCompile(`(?m)^[ \t]*Name[ \t]+Value[ \t]*\r?\n[ \t]*-+[ \t]+-+`)
+	reTwoCSV     = regexp.MustCompile(`(?m)^"Name","Value"[ \t]*\r?\n`)
+	rePlainValue = regexp.MustCompile(`^(?:true|false|null|""|'')?[ \t]*(?:[,}\r\n]|$)`)
+	reNumberHere = regexp.MustCompile(`^["']?\d{1,6}["']?[ \t]*(?:[,}\r\n]|$)`)
 )
+
+// redactPairs hides the value of name: DB_PASSWORD and value: … below it, as Kubernetes, Docker
+// and Format-List write it, also as a block of lines (value: |).
+func redactPairs(s string) (string, int) {
+	var b strings.Builder
+	n, done := 0, 0
+	for _, at := range aiSecretPair.FindAllStringSubmatchIndex(s, -1) {
+		from := at[1]
+		if from < done {
+			continue
+		}
+		rest := s[from:]
+		num := reNumberHere.FindString(rest)
+		if rePlainValue.MatchString(rest) || rest[0] == '{' || rest[0] == '[' || strings.HasPrefix(strings.Trim(rest[:min(len(rest), 12)], `"'`), aiRedacted) ||
+			num != "" && reKeyNumber.MatchString(s[at[2]:at[3]]+"="+strings.Trim(num, "\"', }\t\r\n")) {
+			continue
+		}
+		line := strings.IndexAny(rest, "\r\n")
+		if line < 0 {
+			line = len(rest)
+		}
+		end, shown := line, aiRedacted
+		switch c := rest[0]; {
+		case c == '"' || c == '\'':
+			for end = 1; end < len(rest) && rest[end] != c; end++ {
+				if c == '"' && rest[end] == '\\' {
+					end++
+				}
+			}
+			end, shown = min(end+1, len(rest)), string(c)+aiRedacted+string(c)
+		case c == '|' || c == '>':
+			// the lines of the block stand further in than the word value
+			key := s[strings.LastIndexByte(s[:from], '\n')+1 : from]
+			column := strings.Index(strings.ToLower(key), "value")
+			for end < len(rest) {
+				next := end + strings.IndexByte(rest[end:], '\n') + 1
+				if next <= end {
+					break
+				}
+				text := strings.TrimLeft(rest[next:], " ")
+				if in := len(rest) - next - len(text); in <= column && text != "" && text[0] != '\n' && text[0] != '\r' {
+					break
+				}
+				if end = next + strings.IndexByte(rest[next:], '\n'); end < next {
+					end = len(rest)
+				}
+			}
+		case strings.HasSuffix(strings.TrimRight(s[at[0]:from], " \t"), `":`): // JSON
+			if i := strings.IndexAny(rest[:line], ",}"); i >= 0 {
+				end = i
+			}
+		}
+		b.WriteString(s[done:from] + shown)
+		done = from + end
+		n++
+	}
+	return b.String() + s[done:], n
+}
+
+// redactBelow hides the values of secrets in the lines after a header.
+func redactBelow(s string, header, row *regexp.Regexp, repl string) (string, int) {
+	at, n := header.FindStringIndex(s), 0
+	if at == nil {
+		return s, 0
+	}
+	return s[:at[1]] + row.ReplaceAllStringFunc(s[at[1]:], func(r string) string {
+		if strings.Contains(r, aiRedacted) {
+			return r
+		}
+		n++
+		return row.ReplaceAllString(r, repl)
+	}), n
+}
 
 var aiRedactRules = func() []struct {
 	re   *regexp.Regexp
@@ -42,7 +121,8 @@ var aiRedactRules = func() []struct {
 		// short names that need one: SMTP_PWD (but not PWD, the current directory), db_pw, wpa_psk
 		`|[A-Za-z0-9_.-]*[_.-](?:pwd|pw|psk|passcode)|psk|rootpw)`
 	aiSecretRow = regexp.MustCompile(`(?im)^([ \t]*)` + keyRe + `([ \t]+)(\S[^\r\n]*)`)
-	keyPair := `(?i)(\bname"?\s*:\s*["']?)` + keyRe + `(["']?\s*,?\s*["']?value["']?\s*:\s*)`
+	aiSecretCSV = regexp.MustCompile(`(?im)^(")` + strings.TrimPrefix(keyRe, `\b`) + `(",")((?:[^"]|"")*)"`)
+	aiSecretPair = regexp.MustCompile(`(?i)\bname["']?[ \t]*:[ \t]*["']?` + keyRe + `["']?\s*,?\s*["']?value["']?[ \t]*:[ \t]*`)
 	keyRe = `(?i)` + keyRe
 	return []struct {
 		re   *regexp.Regexp
@@ -108,9 +188,6 @@ var aiRedactRules = func() []struct {
 		{regexp.MustCompile(`(?im)(^\s*(?:requirepass|masterauth)[ \t]+)(\S.*)$`), "${1}" + aiRedacted},
 		{regexp.MustCompile(`(?i)((?:--|\bconfig\s+set\s+['"]?)(?:requirepass|masterauth)(?:['"]?\s*,\s*|['"]?[ \t=]+))` + shellWord), "${1}" + aiRedacted},
 		{regexp.MustCompile(`(?im)^((?:\s*\d+\)[ \t]*)?"?(?:requirepass|masterauth)"?[ \t]*\r?\n[ \t]*(?:\d+\)[ \t]*)?)([^\s][^\r\n]*)`), "${1}" + aiRedacted},
-		// name: DB_PASSWORD and value: … of Kubernetes, Docker Compose, CSV and Format-List
-		{regexp.MustCompile(keyPair + `("(?:\\.|[^"\\])*"|'[^']*'|[^\s"'][^\r\n,}]*)`), "${1}${2}${3}" + aiRedacted},
-		{regexp.MustCompile(`(?im)^(")` + strings.TrimPrefix(keyRe, "(?i)\\b") + `(",")([^"\r\n]*)"`), "${1}${2}${3}" + aiRedacted + `"`},
 		// .pgpass: host:port:database:user:password
 		{regexp.MustCompile(`(?m)^((?:localhost|\*|[\w-]+\.[\w.-]+):(?:1?[56]\d{3}|2506\d|\*):[^:\s]+:[^:\s]+:)([^:\s]+)$`), "${1}" + aiRedacted},
 		// Quoted assignments can contain spaces; redact the complete value first.
@@ -229,14 +306,17 @@ func redactPlain(s string) (string, int) {
 			s = string(append(out, s[end:]...))
 		}
 	}
-	if at := reTwoColumns.FindStringIndex(s); at != nil {
-		s = s[:at[1]] + aiSecretRow.ReplaceAllStringFunc(s[at[1]:], func(row string) string {
-			if strings.Contains(row, aiRedacted) {
-				return row
-			}
-			n++
-			return aiSecretRow.ReplaceAllString(row, "${1}${2}${3}"+aiRedacted)
-		})
+	for _, more := range []func(string) (string, int){
+		redactPairs,
+		func(s string) (string, int) {
+			return redactBelow(s, reTwoColumns, aiSecretRow, "${1}${2}${3}"+aiRedacted)
+		},
+		func(s string) (string, int) {
+			return redactBelow(s, reTwoCSV, aiSecretCSV, "${1}${2}${3}"+aiRedacted+`"`)
+		},
+	} {
+		out, k := more(s)
+		s, n = out, n+k
 	}
 	return s, n
 }

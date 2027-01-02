@@ -53,7 +53,7 @@ func roUnitEnv(then func(*roState, *roCall) string) func(*roState, *roCall) stri
 		props := strings.ToLower(strings.Join(c.vals("-p", "--property", "-P"), ","))
 		shows := c.pos(0) == "show-environment" || c.pos(0) == "show" && (props == "" || strings.Contains(props, "env"))
 		if shows && !st.namesStay() {
-			return "variables may hold secrets, and WRM cannot recognise them without their names"
+			return "variables may hold secrets, and WRM cannot recognise them without their names: name the properties with -p"
 		}
 		if shows && c.has("-P") {
 			return "the value is shown without its name"
@@ -62,18 +62,50 @@ func roUnitEnv(then func(*roState, *roCall) string) func(*roState, *roCall) stri
 	}
 }
 
-// jqPath reports whether the output goes only through jq with a plain path (jq '.[0].State'),
-// which leaves the text of a value whole.
+// jqPath reports whether the output of docker inspect goes to a jq that leaves the text of the
+// variables whole: a plain path alone (jq '.[0].Config'), or one that leads away from them, and
+// then anything may follow (jq '.[0].State | {Status, ExitCode}' | head).
 func (st *roState) jqPath() bool {
-	if len(st.sinks) != 1 || len(st.sinks[0].Words) == 0 || st.sinks[0].Words[0] != "jq" {
+	if len(st.sinks) == 0 || len(st.sinks[0].Words) == 0 || st.sinks[0].Words[0] != "jq" {
 		return false
 	}
+	prog := ""
 	for _, w := range st.sinks[0].Words[1:] {
-		if !oneOf(w, "-r", "-c", "-C", "-M", "-S") && !reJQPath.MatchString(w) {
+		if oneOf(w, "-r", "-c", "-C", "-M", "-S") {
+			continue
+		}
+		if prog != "" {
 			return false
 		}
+		prog = w
 	}
-	return true
+	if len(st.sinks) == 1 && reJQPath.MatchString(prog) {
+		return true
+	}
+	if strings.Contains(prog, "$") || strings.Contains(prog, "input") {
+		return false
+	}
+	// .[0] | .State is .[0].State
+	stages := strings.Split(strings.ReplaceAll(prog, " ", ""), "|")
+	first := stages[0]
+	if reJQItem.MatchString(first) && len(stages) > 1 {
+		first += stages[1]
+	}
+	m := reJQAway.FindStringSubmatch(first)
+	if m == nil {
+		return false
+	}
+	// A list of what holds no variables: Spec, ContainerConfig, Settings and, with podman,
+	// Config.CreateCommand hold them as Config.Env does.
+	below := strings.FieldsFunc(m[2], func(r rune) bool { return r == '.' || r == '[' })
+	switch m[1] {
+	case "Config":
+		return len(below) > 0 && oneOf(below[0], "Image", "User", "WorkingDir", "Cmd", "Entrypoint", "Labels", "ExposedPorts", "Healthcheck", "Hostname", "Volumes", "StopSignal", "Tty")
+	case "Spec":
+		return len(below) > 0 && oneOf(below[0], "Name", "Mode", "Labels", "EndpointSpec", "UpdateConfig", "RollbackConfig")
+	}
+	return oneOf(m[1], "State", "Mounts", "NetworkSettings", "HostConfig", "Name", "Id", "ID", "Image", "ImageName", "Created", "CreatedAt", "UpdatedAt", "RestartCount", "Platform", "Driver",
+		"LogPath", "GraphDriver", "SizeRw", "SizeRootFs", "RepoTags", "RepoDigests", "Size", "Architecture", "Os", "RootFS", "Endpoint", "UpdateStatus", "Version")
 }
 
 // roNeeds asks for at least one of the options.
@@ -577,6 +609,8 @@ var (
 	reShowsEnv = regexp.MustCompile(`(?i)env|\.Config\b[^.]|[\s{(]\.[\s})]`)
 	// jsonpath {..env[*].*} and {{range $k, $v := .}} print values without names
 	reAllFields = regexp.MustCompile(`(?i)\benv\b|\.\*|:=|\[\*\]\[\*\]`)
+	reJQItem    = regexp.MustCompile(`^\.\[-?\d*\]$`)
+	reJQAway    = regexp.MustCompile(`^\.\[-?\d*\](?:\.|\["|\.\[")([A-Za-z]\w*)(?:"\])?((?:\[-?\d*\]|\.[A-Za-z]\w*(?:\[-?\d*\])*)*)$`)
 	reJQPath    = regexp.MustCompile(`^(\.\[\d*\]|\.)?(\.?[A-Za-z]\w*(\[\d*\])?)?(\.[A-Za-z]\w*(\[\d*\])?)*$`)
 	reCutsText  = regexp.MustCompile(`\b(slice|split|truncate|printf|js|html|urlquery)\b`)
 	reJQModule  = regexp.MustCompile(`\b(import|include)\b`)
@@ -927,7 +961,10 @@ func psReadsBSD(c *roCall) bool {
 		return w
 	}
 	x, e, h, m := c.has("-k"), false, c.has("--forest"), false
-	for _, a := range c.Args {
+	for i, a := range c.Args {
+		if i > 0 && strings.HasPrefix(c.Args[i-1].Text, "--") && oneOf(a.Text, c.vals(c.Args[i-1].Text)...) {
+			continue // --sort -rss
+		}
 		if w := a.Text; len(w) > 1 && w[0] == '-' && w[1] != '-' {
 			x = x || strings.ContainsAny(letters(w[1:]), "xXSvr")
 			e = e || strings.Contains(letters(w[1:]), "e")
@@ -1050,10 +1087,12 @@ func partedOnlyPrints(pos []roWord) bool {
 
 func roDocker() *roSpec {
 	ls := ro("-aqlsHp -n: -f: --all --quiet --last= --latest --size --filter= --format= --no-trunc --digests --tree --pod --sort= --noheading --ns --no-resolve --human=?", roWords, nil)
+	// networks and volumes have no variables
+	plainInspect := ro("+inert -v -f: --format= --verbose --pretty", roWords, nil)
 	inspect := ro("+inert -s -v -f: --format= --size --type= --verbose --pretty", roWords, func(st *roState, c *roCall) string {
 		formats := strings.Join(c.vals("-f", "--format"), " ")
 		if (formats == "" || reShowsEnv.MatchString(formats)) && !st.namesStay() && !st.jqPath() {
-			return "the variables of a container may hold secrets, and WRM cannot recognise them without their names"
+			return "the variables of a container may hold secrets, and WRM cannot recognise them without their names: pick the part with -f '{{.State.Status}}' or jq '.[0].State'"
 		}
 		for _, f := range c.vals("-f", "--format") {
 			if reCutsText.MatchString(f) || strings.Contains(strings.ToLower(f), "env") && strings.Contains(f, "index") {
@@ -1072,7 +1111,9 @@ func roDocker() *roSpec {
 		}
 		return st.run(roCommands["ps"], c.Pos[1:]) // docker top hands the rest to ps
 	})
-	group := roSubs(map[string]*roSpec{"ls": ls, "list": ls, "ps": ls, "history": ls, "inspect": inspect, "logs": logs, "top": top, "port": plain, "diff": plain, "stats": stats, "services": ls})
+	group := func(inspect *roSpec) func(*roState, *roCall) string {
+		return roSubs(map[string]*roSpec{"ls": ls, "list": ls, "ps": ls, "history": ls, "inspect": inspect, "logs": logs, "top": top, "port": plain, "diff": plain, "stats": stats, "services": ls})
+	}
 	subs := map[string]*roSpec{
 		"ps": ls, "images": ls, "history": ls, "inspect": inspect, "logs": logs, "version": info, "info": info, "top": top, "port": plain, "diff": plain, "stats": stats,
 		"search": ro("-f: --filter= --format= --limit= --no-trunc", roWords, func(_ *roState, c *roCall) string {
@@ -1093,8 +1134,11 @@ func roDocker() *roSpec {
 				"-q", "--quiet", "--services", "--volumes", "--images", "--profiles", "--networks", "--hash")),
 		})),
 	}
-	for _, g := range []string{"image", "network", "volume", "container", "context", "node", "service", "stack", "plugin", "config", "pod"} {
-		subs[g] = ro("+first", roWords, group)
+	for _, g := range []string{"image", "container", "service", "stack", "plugin", "config", "pod"} {
+		subs[g] = ro("+first", roWords, group(inspect))
+	}
+	for _, g := range []string{"network", "volume", "context", "node"} {
+		subs[g] = ro("+first", roWords, group(plainInspect))
 	}
 	return ro("+first -c: -l: -n: --context= --log-level= --namespace= --version", roWords, func(st *roState, c *roCall) string {
 		if c.has("--version") { // docker --version rm -f web removes the container
