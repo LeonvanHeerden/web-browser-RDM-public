@@ -291,14 +291,26 @@ func TestV14637GitMediumProductionServerConfirmation(t *testing.T) {
 	if code := u.jsonDo("POST", "/api/git/medium/native/engine", map[string]interface{}{"project": "demo-api", "engine": "native"}, nil); code != 200 {
 		t.Fatalf("engine %d", code)
 	}
+	var started map[string]interface{}
 	rollback := func(confirm string) int {
-		return u.jsonDo("POST", "/api/git/medium/native/rollback", map[string]interface{}{"project": "demo-api", "environment": "dev", "deploy_id": "20261001-120000-0000001", "servers": []string{"app-01"}, "confirm": confirm}, nil)
+		return u.jsonDo("POST", "/api/git/medium/native/rollback", map[string]interface{}{"project": "demo-api", "environment": "dev", "deploy_id": "20261001-120000-0000001", "servers": []string{"app-01"}, "confirm": confirm}, &started)
 	}
 	if code := rollback(""); code != 400 {
 		t.Fatalf("rollback without the name: %d", code)
 	}
 	if code := rollback("dev"); code != 200 {
 		t.Fatalf("rollback with the name: %d", code)
+	}
+	// The job uses what the test puts back at its end, so it has to be over by then.
+	var job struct {
+		Done bool `json:"done"`
+	}
+	for i := 0; i < 400 && !job.Done; i++ {
+		time.Sleep(25 * time.Millisecond)
+		u.jsonDo("GET", "/api/git/medium/native/jobs/"+fmt.Sprint(started["job_id"]), nil, &job)
+	}
+	if !job.Done {
+		t.Fatal("the rollback did not end")
 	}
 }
 
