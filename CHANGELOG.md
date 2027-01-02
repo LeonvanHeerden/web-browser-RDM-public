@@ -19,11 +19,12 @@ The first part of a new security audit: what the AI assistant and MCP clients ma
 - `docker compose -f` with a file on another machine, the network files of gawk (`/inet/tcp/…`) and `Win32_PingStatus` ask first.
 - A command with control characters is refused in every mode, because neither WRM nor the person who approves it sees what runs.
 - **Redaction** also finds a secret whose name and value stand apart: `name: DB_PASSWORD` with `value: …` below it (Kubernetes), JSON, CSV and the table of `Get-ChildItem env:`.
-- **Automatic mode:** after a `cd`, a command that runs what the folder holds (`./deploy.sh`, `make build`) asks, because the allow list meant another folder. Use a full path such as `make -C /srv/app build`. A pattern that allows every argument (`docker *`) works as before.
+- **Automatic mode:** after a `cd`, a command that runs what the folder holds (`./deploy.sh`, `make build`) asks, because the allow list meant another folder. Use a full path such as `make -C /srv/app build`. A pattern that allows every argument (`docker *`) works as before, except for programs of the folder itself (`./tool.sh *`).
 - **AI rookie profile:** "never deletes" also holds for quoted words and for options before the verb (`kubectl -n prod delete`).
 
 ### Changed
 
+- `docker inspect` and `systemctl show` without named properties ask when their output goes to `awk`, `sed` or `cut`, because that can show a variable without its name. `docker inspect -f`, `jq '.[0].State'` and `systemctl show -p` need no question.
 - The AI asks for a few harmless spellings too: options of `kubectl` and `zypper` other than the namespace, context and similar ones belong after the subcommand (`kubectl get pods -A`), options of `xxd` before the file, and `awk` and `sed` scripts and values of options with a wildcard need quotes.
 
 ### Database
