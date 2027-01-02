@@ -28,16 +28,16 @@ Otvorite **SSH** vezu koju posjedujete i proširite **Sudo pristup**. Polje je s
   - **Sistemske promjene** — ponovno pokretanje servisa nakon Git deploya;
   - **Monitoring provjere** — monitoring provjere koje čitaju privilegirano stanje.
   Upravitelj datoteka koristi spremljene podatke za privilegirane operacije nad datotekama (poput `chmod` na datoteku koju ne posjedujete) dok je sudo uključen, ako pravo imate.
-- **Porodica operativnog sustava** govori WRM-u koje poruke o potrebi za rootom očekivati u terminalu. **Auto (detekcija)** radi za automatske tokove; terminalski savjet traži odabranu porodicu (Linux, macOS, FreeBSD ili Windows). Uz **Windows** sudo se nikad ne koristi.
+- **Porodica operativnog sustava** govori WRM-u koje poruke o potrebi za rootom očekivati u terminalu. Uz **Auto (detekcija)** WRM pri spajanju terminala čita vrstu sustava s poslužitelja (`uname -s`, bez `sudo`). Možete odabrati i Linux, macOS, FreeBSD ili Windows. Uz **Windows** sudo se nikad ne koristi.
 
 ## Što se događa u terminalu
-WRM nikad ne upisuje spremljenu lozinku u terminal. Program na poslužitelju ne može to natjerati, jer terminal ne odgovara ni na jedan upit za lozinku. Kad naredba kaže da treba root (na primjer *you cannot perform this operation unless you are root*), WRM jednom po sesiji prikaže savjet. Za naredbu kao root u terminalu upišite `sudo` sami i odgovorite na upit vlastitom lozinkom.
+WRM nikad ne upisuje spremljenu lozinku u terminal. Program na poslužitelju ne može to natjerati, jer terminal ne odgovara ni na jedan upit za lozinku. Kad naredba kaže da treba root (na primjer *you cannot perform this operation unless you are root* ili *sudo: nužna je lozinka*, na jeziku poslužitelja), WRM jednom po sesiji prikaže savjet. Za naredbu kao root u terminalu upišite `sudo` sami i odgovorite na upit vlastitom lozinkom.
 
 Spremljenu lozinku koriste samo WRM-ovi tokovi (AI naredbe, dopuštenja u upravitelju datoteka, skripte i ostale mogućnosti iznad). Šalje se samo `sudo`-u i to samo kad ga on traži. Skripta je nikad ne dobije.
 
 ## Sigurnost
 - Specifična lozinka šifrirana je na poslužitelju (isto spremište kao i sve ostale tajne) i nikad se ne vraća u preglednik; sučelje zna samo je li spremljena.
-- Svaka promjena piše audit zapis; svaka uporaba (AI, terminalski odgovor, postavljanje CA-a, stvaranje jedinice, ponovno pokretanje servisa, monitoring provjera) također se auditira, bez lozinke u detaljima.
+- Svaka promjena piše audit zapis; svaka uporaba (AI, postavljanje CA-a, stvaranje jedinice, ponovno pokretanje servisa, monitoring provjera) također se auditira, bez lozinke u detaljima.
 - Ako je uključena *Potvrda opasnih radnji (step-up)*, promjena postavki najprije traži vašu lozinku, kao i druge osjetljive promjene.
 - Poslužitelj provjerava pravo ponovno na svaki zahtjev: spremljena postavka koristi se samo za račun koji ima sudo pristup i posjeduje vezu.
 - **Izvoz i uvoz:** sudo postavke putuju s vezom. Specifična lozinka ide samo u izvoz koji nosi tajne i čija veza tada nije zaključana; uvoz vraća postavke samo računu koji ima sudo pristup, a nevaljane postavke se preskaču.

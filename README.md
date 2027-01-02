@@ -17,7 +17,7 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 
 ## What's new in v14.65.0
 
-**Sudo, without typing it every time.** Some work on a server needs root: changing file permissions, restarting services, installing software. An administrator can give an account the *sudo access* permission. On connections it owns, a **Sudo** box then stores a password (the connection's login password, a specific one encrypted on the server, or none) and chooses which facilities may use it — AI commands, the terminal (which answers the server's password prompt for you), security checks, software installations, system changes and monitoring checks. The terminal only answers prompts of the operating system family you choose, so it never types into the wrong question. Passwords never reach the browser, every use is audited, and an export carries one only when it carries secrets.
+**Sudo, without typing it every time.** Some work on a server needs root: changing file permissions, restarting services, installing software. An administrator can give an account the *sudo access* permission. On connections it owns, a **Sudo** box then stores a password (the connection's login password, a specific one encrypted on the server, or none) and chooses which facilities may use it — AI commands, the terminal (which shows a hint when a command needs root), security checks, software installations, system changes and monitoring checks. WRM never types the stored password into a terminal, so a program on the server cannot trick it into sending it. Passwords never reach the browser, every use is audited, and an export carries one only when it carries secrets.
 
 ## What's new in v14.63.4
 
@@ -3254,7 +3254,7 @@ remote-manager/
   security.go     server secret, encryption key management, security headers, CSRF, self-signed TLS, validation
   users.go        sign-in, 2FA step, sessions, password change, account administration
   sudo.go         per-connection sudo access: stored settings, who may use them, sudo wrapping for scripts
-  sudo_prompts.go which sudo password prompts belong to which operating system
+  sudo_prompts.go the "needs root" messages of the terminal hint, per operating system
   totp.go         TOTP (RFC 6238), QR code, recovery codes
   passkeys.go     passkeys: adding, sign-in, second step, unlock and step-up
   webauthn_core.go  WebAuthn verification (CBOR, COSE keys, signatures) without dependencies

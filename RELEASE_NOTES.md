@@ -2,8 +2,8 @@
 
 ### Added
 
-- **Sudo access.** An administrator can give an account the *sudo access* permission; administrators always have it. On connections an account owns, the connection dialog then shows a **Sudo** box where the account stores a sudo password — the connection's login password, a specific one encrypted on the server, or none — and chooses which facilities may use it: AI assistant commands, the terminal (which answers the server's password prompt for you), security checks, software installations, system changes and monitoring checks.
-- **The operating system family** (Linux, macOS, FreeBSD, Windows, or Auto) tells the terminal helper which password prompts to answer, so it never types into a prompt that belongs to another system; on Windows sudo is never used.
+- **Sudo access.** An administrator can give an account the *sudo access* permission; administrators always have it. On connections an account owns, the connection dialog then shows a **Sudo** box where the account stores a sudo password — the connection's login password, a specific one encrypted on the server, or none — and chooses which facilities may use it: AI assistant commands, the terminal (which shows a hint when a command needs root), security checks, software installations, system changes and monitoring checks.
+- **The operating system family** (Linux, macOS, FreeBSD, Windows, or Auto) tells the terminal hint which "needs root" messages to recognise; with Auto, WRM reads it from the server. WRM never types the stored password into a terminal. On Windows sudo is never used.
 - The file manager uses the stored data for privileged file operations, like `chmod` on a file the user does not own.
 - Sudo settings travel with a connection in exports and imports: the specific password only in an export that carries secrets for a connection that is not locked, and an import restores them only for an importer that has sudo access.
 - Help article *Sudo access* in English and Croatian.
