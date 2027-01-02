@@ -1257,7 +1257,7 @@ func oidcRevalidateOnce() {
 func oidcEndOff(r *http.Request, p *oidcProvider) error {
 	const reason = "the identity provider is turned off"
 	ids, err := readIDs(db, `SELECT i.id FROM user_identities i JOIN users u ON u.id=i.user_id WHERE i.provider_id=? AND i.revoked=0
-		AND (u.sso_only=1 OR EXISTS (SELECT 1 FROM auth_sessions a WHERE a.identity_id=i.id)) AND NOT `+enabledOIDCSQL+` AND NOT `+enabledLDAPSQL, p.ID)
+		AND (NOT `+localSignInSQL+` OR EXISTS (SELECT 1 FROM auth_sessions a WHERE a.identity_id=i.id)) AND NOT `+enabledOIDCSQL+` AND NOT `+enabledLDAPSQL, p.ID, localLoginPolicy())
 	if err != nil {
 		logLine("OIDC %s: read the accounts of a provider that is off: %v", p.Name, err)
 		return err
@@ -1269,7 +1269,11 @@ func oidcEndOff(r *http.Request, p *oidcProvider) error {
 		if err == nil {
 			u, err = loadUser("id=?", id.UserID)
 		}
-		if err == nil && u.SSOOnly {
+		local := false
+		if err == nil {
+			local, err = signsInLocally(db, id.UserID, 0)
+		}
+		if err == nil && !local {
 			err = oidcEndIdentityBy(r, id.ID, id.UserID, "the identity provider you sign in through was turned off")
 		} else if err == nil {
 			err = inTx(func(tx *allOrNothing) {
@@ -1508,8 +1512,7 @@ func apiAdminOIDCHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		// Off first: nobody signs in through it while its accounts are unlinked.
 		if err := inTx(func(tx *allOrNothing) {
-			tx.Exec(`UPDATE oidc_providers SET enabled=0 WHERE id=?`, p.ID)
-			tx.keepsAdmin()
+			tx.keepsAdmin(func() { tx.Exec(`UPDATE oidc_providers SET enabled=0 WHERE id=?`, p.ID) })
 		}); errors.Is(err, errLastAdmin) {
 			noAdminLeft(w)
 			return
@@ -1554,14 +1557,15 @@ func oidcUnlink(r *http.Request, adminID int, id *oidcIdentity) error {
 	if err != nil {
 		return err
 	}
-	ends := u != nil && u.SSOOnly && !other
+	local, err := signsInLocally(db, id.UserID, 0)
+	if err != nil {
+		return err
+	}
+	ends := u != nil && !local && !other
 	unlink := func(tx *allOrNothing) {
-		tx.Exec(`DELETE FROM user_identities WHERE id=?`, id.ID)
+		tx.keepsAdmin(func() { tx.Exec(`DELETE FROM user_identities WHERE id=?`, id.ID) })
 		if ends {
 			revokeOffIdentities(tx, id.UserID)
-		}
-		if u != nil && u.IsAdmin && !u.Disabled {
-			tx.keepsAdmin()
 		}
 	}
 	if ends {
@@ -1727,24 +1731,21 @@ func saveOIDCProvider(w http.ResponseWriter, r *http.Request, adminID, id int) {
 	now := nowRFC()
 	var err error
 	if id == 0 {
-		var res sql.Result
-		res, err = db.Exec(`INSERT INTO oidc_providers (name, issuer, client_id, client_secret, scopes, redirect_uri, username_claim, require_mfa, mfa_values, require_context, accept_no_auth_time, jit, rules, enabled, created_at, updated_at)
+		err = inTx(func(tx *allOrNothing) {
+			tx.keepsAdmin(func() {
+				id = tx.insert(`INSERT INTO oidc_providers (name, issuer, client_id, client_secret, scopes, redirect_uri, username_claim, require_mfa, mfa_values, require_context, accept_no_auth_time, jit, rules, enabled, created_at, updated_at)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.Name, p.Issuer, p.ClientID, secret, p.Scopes, p.RedirectURI, p.UsernameClaim,
-			boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.RequireContext), boolToInt(p.AcceptNoAuthTime), boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, now)
-		if err == nil {
-			nid, _ := res.LastInsertId()
-			id = int(nid)
-		}
+					boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.RequireContext), boolToInt(p.AcceptNoAuthTime), boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, now)
+			})
+		})
 	} else {
 		// What was seen of auth_time belongs to this issuer and application.
 		err = inTx(func(tx *allOrNothing) {
-			off := !p.Enabled && tx.count(`UPDATE oidc_providers SET enabled=0 WHERE id=? AND enabled=1`, id) > 0
-			tx.Exec(`UPDATE oidc_providers SET auth_time_seen=CASE WHEN issuer=? AND client_id=? THEN auth_time_seen ELSE '' END,
+			tx.keepsAdmin(func() {
+				tx.Exec(`UPDATE oidc_providers SET auth_time_seen=CASE WHEN issuer=? AND client_id=? THEN auth_time_seen ELSE '' END,
 			name=?, issuer=?, client_id=?, client_secret=?, scopes=?, redirect_uri=?, username_claim=?, require_mfa=?, mfa_values=?, require_context=?, accept_no_auth_time=?, jit=?, rules=?, enabled=?, updated_at=? WHERE id=?`,
-				p.Issuer, p.ClientID, p.Name, p.Issuer, p.ClientID, secret, p.Scopes, p.RedirectURI, p.UsernameClaim, boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.RequireContext), boolToInt(p.AcceptNoAuthTime), boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, id)
-			if off {
-				tx.keepsAdmin()
-			}
+					p.Issuer, p.ClientID, p.Name, p.Issuer, p.ClientID, secret, p.Scopes, p.RedirectURI, p.UsernameClaim, boolToInt(p.RequireMFA), p.MFAValues, boolToInt(p.RequireContext), boolToInt(p.AcceptNoAuthTime), boolToInt(p.JIT), string(rules), boolToInt(p.Enabled), now, id)
+			})
 		})
 	}
 	if errors.Is(err, errLastAdmin) {

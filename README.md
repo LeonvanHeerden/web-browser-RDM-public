@@ -13,7 +13,11 @@
 
 Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git service comparison and deployment, jump hosts, proxies, tunnels, BMC and serial consoles, keys and credentials, inventory imports, server-to-server transfers, notifications and collaboration with voice. AI tools can inspect logs and services, diagnose problems, run permitted commands and propose file changes with read-only, approval or limited automatic modes. WRM also provides sharing roles, 2FA, audit logs and session recordings. Run WRM as one self-hosted binary, a Docker container or a Linux AppImage.
 
-**Current version: v14.63.6** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+**Current version: v14.63.7** · [Download](https://github.com/vedranius/web-browser-RDM-public/releases/latest) · [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Wiki](https://github.com/vedranius/web-browser-RDM-public/wiki) · [Security](SECURITY.md) · [Architecture](ARCHITECTURE.md) · [For organisations](docs/WRM-FOR-ORGANISATIONS.md)
+
+## What's new in v14.63.7
+
+- **Security audit, second part:** shared Git sources need your consent before a deployment uses them, production deployments always need the typed name, a directory that is turned off ends the access through it, and WRM keeps an administrator who can sign in. Members of shared Git sources: see [Upgrading](docs/UPGRADING.md).
 
 ## What's new in v14.63.6
 
@@ -30,10 +34,6 @@ Manage **SSH terminals, SFTP / FTP / FTPS files and RDP / VNC desktops**, Git se
 ## What's new in v14.63.3
 
 **Tried on real servers.** WRM was run against OpenLDAP, Active Directory, S3, Vault, syslog, RDP, VNC and others, and this is now repeated every week. What that showed is fixed: saving at the same moment, or during a flood of audit entries, no longer ends with "database is locked", a directory that is down is not a wrong password, `@` and `€` arrive in remote desktops, and large Git updates work. Dialogs keep what you typed, imports are complete or not stored at all, self-signed certificates renew themselves, and assistants ask before a lookup that could carry data out. It also closes a gap in the AI guard: `find -- …` could change a server in read-only mode. With LDAP, read [Upgrading](docs/UPGRADING.md) first.
-
-## What's new in v14.63.1
-
-**The second part of the review.** When you edit a command before you approve it, the edited one runs, checked by the same rules. Installing the service again keeps its settings, key and database. A failed FTP upload leaves the existing file alone, a planned restart waits for its Git update, and linking an account to LDAP cannot lock out an administrator. More secrets are hidden from assistants, and a small Excel file can no longer fill the memory. Details: [changelog](CHANGELOG.md).
 
 ## 📜 License: free for personal use and as a work tool in companies
 
@@ -215,21 +215,21 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
 
    **Linux / macOS / FreeBSD / OpenBSD**
    ```bash
-   chmod +x wrm-pro-v14.63.6-linux-amd64
-   ./wrm-pro-v14.63.6-linux-amd64
+   chmod +x wrm-pro-v14.63.7-linux-amd64
+   ./wrm-pro-v14.63.7-linux-amd64
    ```
    On macOS, if Gatekeeper blocks the file: `xattr -d com.apple.quarantine wrm-pro-*-darwin-*`.
 
    **Windows** (PowerShell), or just double-click the `.exe`:
    ```powershell
-   .\wrm-pro-v14.63.6-windows-amd64.exe
+   .\wrm-pro-v14.63.7-windows-amd64.exe
    ```
 
    **Linux AppImage (x86_64 / ARM64)**
    ```bash
-   chmod +x wrm-pro-v14.63.6-linux-amd64.AppImage
-   ./wrm-pro-v14.63.6-linux-amd64.AppImage
-   # On ARM64 use wrm-pro-v14.63.6-linux-arm64.AppImage instead.
+   chmod +x wrm-pro-v14.63.7-linux-amd64.AppImage
+   ./wrm-pro-v14.63.7-linux-amd64.AppImage
+   # On ARM64 use wrm-pro-v14.63.7-linux-arm64.AppImage instead.
    ```
    Open **http://localhost:8080**. The AppImage runs in a terminal and binds to localhost by default; use `PORT` or `LISTEN_ADDR` to change that. Stop it with Ctrl+C. If FUSE is unavailable, run with `--appimage-extract-and-run`.
 
@@ -238,8 +238,8 @@ A short, fair comparison with tools sysadmins often use for the same job. It is 
    **Android (Termux)**
    ```bash
    pkg install wget
-   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.63.6/wrm-pro-v14.63.6-android-arm64
-   chmod +x wrm-pro-v14.63.6-android-arm64 && ./wrm-pro-v14.63.6-android-arm64
+   wget https://github.com/vedranius/web-browser-RDM-public/releases/download/v14.63.7/wrm-pro-v14.63.7-android-arm64
+   chmod +x wrm-pro-v14.63.7-android-arm64 && ./wrm-pro-v14.63.7-android-arm64
    ```
 
    **Docker**
@@ -306,7 +306,7 @@ Whoever can run WRM's executable against its database on the server can reset an
 |---|---|---|
 | `alert` (default) | Home | Resets at once and prints a temporary password the user must change. Every administrator gets a security alert. |
 | `stopped` | Business | As `alert`, but refused while a WRM server uses the database (it writes a heartbeat every 20 s). Stop the service, run the command, start WRM. A refused attempt is reported too. |
-| `confirm` | Enterprise | Files a request and reports it. The reset takes effect when the command is run again and another administrator approved it in *Admin panel → Security* (with a fresh password/2FA confirmation; nobody approves a reset of their own account), or at once with the user's own current 2FA or recovery code (`-reset-code 123456`), or after one hour unless an administrator rejected it. A request without `-reset-2fa` cannot be used to turn off 2FA. |
+| `confirm` | Enterprise | Files a request and reports it. The reset takes effect when the command is run again and another administrator approved it in *Admin panel → Security* (with a fresh password/2FA confirmation; nobody approves a reset of their own account), or at once with the user's own current 2FA or recovery code (`-reset-code 123456`), or after one hour unless an administrator rejected it. A request ends after 24 hours and is used once. A request without `-reset-2fa` cannot be used to turn off 2FA. |
 
 - Every reset, refused attempt, request and wrong 2FA code is a `security.alert` (rule `alert_cli_reset`, on by default) with the server's host name: it reaches every administrator's inbox and notification channels, the audit log and the SIEM. The reset itself is audited as `admin.user_password_reset` with `cli` and the mode; requests and decisions as `admin.cli_reset_requested`, `admin.cli_reset_approved`, `admin.cli_reset_rejected`.
 - The command runs in its caller's environment, so `WRM_CLI_PASSWORD_RESET` and `WRM_ALERT_CLI_RESET` set there can only make it stricter than what the server stores, never looser.

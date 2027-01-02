@@ -708,3 +708,90 @@ func TestV14637AuthAnAdministratorCanSignIn(t *testing.T) {
 		t.Errorf("without a provider a WRM password is enough: %d", code)
 	}
 }
+
+// A change is refused only when it is the one that takes the last way in.
+func TestV14637AuthLastAdministratorOtherWays(t *testing.T) {
+	w := newV14637aWays(t)
+	w.exec(`UPDATE users SET sso_only=1 WHERE id=?`, w.admin.userID) // the only administrator signs in through A
+	w.identity(w.admin.userID, "a")
+	self, a := "/api/admin/users/"+itoa(w.admin.userID), "/api/admin/oidc/"+itoa(w.a)
+	code := func(c *testClient, method, path string, body interface{}) (int, string) {
+		t.Helper()
+		var out struct{ Code string }
+		n := c.jsonDo(method, path, body, &out)
+		return n, out.Code
+	}
+	// Directories do not let break-glass accounts in, and this one has no WRM password.
+	if n, why := code(w.admin, "PUT", self, map[string]interface{}{"break_glass": true}); n != 409 || why != "break_glass_password" {
+		t.Errorf("break-glass without a password: %d %q", n, why)
+	}
+	if w.num(`SELECT break_glass FROM users WHERE id=?`, w.admin.userID) != 0 || w.admin.jsonDo("GET", "/api/auth/me", nil, nil) != 200 {
+		t.Fatal("the refused change was stored")
+	}
+	w.exec(`UPDATE users SET sso_only=0 WHERE id=?`, w.admin.userID)
+	w.exec(`DELETE FROM user_identities WHERE user_id=?`, w.admin.userID)
+
+	// The policy would leave nobody while a provider is on, and so would a provider under the policy.
+	if n, why := code(w.admin, "PUT", "/api/admin/settings", map[string]interface{}{"local_login": "break_glass"}); n != 409 || why != "no_admin_left" {
+		t.Errorf("the policy: %d %q", n, why)
+	}
+	w.exec(`UPDATE oidc_providers SET enabled=0`)
+	w.exec(`UPDATE ldap_directories SET enabled=0`)
+	if n, _ := code(w.admin, "PUT", "/api/admin/settings", map[string]interface{}{"local_login": "break_glass"}); n != 200 {
+		t.Errorf("the policy without a provider: %d", n)
+	}
+	t.Cleanup(func() { setSetting("local_login", "all") })
+	if n, why := code(w.admin, "PUT", a, map[string]interface{}{"enabled": true}); n != 409 || why != "no_admin_left" {
+		t.Errorf("turn a provider on: %d %q", n, why)
+	}
+
+	// Nobody can sign in any more, but the sessions are open: a second administrator can be stopped.
+	w.exec(`UPDATE oidc_providers SET enabled=1 WHERE id=?`, w.b)
+	second, third := w.user("v14637a-second", true, ""), w.user("v14637a-third", true, "")
+	if n, _ := code(w.admin, "POST", "/api/admin/users/"+itoa(second.userID)+"/stop", map[string]string{}); n != 200 {
+		t.Errorf("stop another administrator: %d", n)
+	}
+	if n, _ := code(w.admin, "PUT", "/api/admin/users/"+itoa(third.userID), map[string]interface{}{"role": "user"}); n != 200 {
+		t.Errorf("demote another administrator: %d", n)
+	}
+	if n, why := code(w.admin, "DELETE", a, nil); n != 200 {
+		t.Errorf("delete a provider that was off: %d %q", n, why)
+	}
+	if n, _ := code(w.admin, "PUT", self, map[string]interface{}{"break_glass": true}); n != 200 {
+		t.Errorf("break-glass with a WRM password: %d", n)
+	}
+	if n, err := activeAdminCount(db); n != 1 || err != nil {
+		t.Errorf("%d administrators can sign in (%v), want 1", n, err)
+	}
+}
+
+// A WRM password that the policy does not accept is no way in: the access ends with the provider.
+func TestV14637AuthPasswordThePolicyRefuses(t *testing.T) {
+	w := newV14637aWays(t)
+	w.exec(`UPDATE users SET break_glass=1, totp_enabled=1 WHERE id=?`, w.admin.userID)
+	v1454Setting(t, "local_login", "break_glass")
+	people := map[string]int{}
+	for name, way := range map[string]string{"off": "a", "unlinked": "b", "directory": "l", "both": "ab"} {
+		id := w.person("policy-"+name, way)
+		w.exec(`UPDATE users SET sso_only=0 WHERE id=?`, id)
+		people[name] = id
+	}
+	for _, x := range []struct{ method, path string }{
+		{"PUT", "/api/admin/oidc/" + itoa(w.a)},
+		{"PUT", "/api/admin/ldap/" + itoa(w.ldap)},
+		{"DELETE", "/api/admin/oidc/identities/" + w.str(`SELECT id FROM user_identities WHERE user_id=?`, people["unlinked"])},
+	} {
+		if code := w.admin.jsonDo(x.method, x.path, map[string]interface{}{"enabled": false}, nil); code != 200 {
+			t.Fatalf("%s %s: %d", x.method, x.path, code)
+		}
+	}
+	for name, id := range people {
+		want := 0
+		if name == "both" {
+			want = 1
+		}
+		if n := w.num(`SELECT COUNT(*) FROM mcp_tokens WHERE user_id=? AND revoked_at=''`, id); n != want {
+			t.Errorf("%s: %d AI connections, want %d", name, n, want)
+		}
+	}
+}

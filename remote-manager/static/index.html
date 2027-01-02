@@ -8208,8 +8208,10 @@ Object.assign(LANGS.hr, { auth_created_sign_in:'Račun je stvoren, ali vas WRM t
   auth_exists_sign_in:'Administratorski račun već postoji. Ako ste ga upravo stvorili, prijavite se odabranim korisničkim imenom i lozinkom.' });
 // v14.63.7
 Object.assign(LANGS.en, { no_admin_left:'Nothing was changed: no administrator could sign in to WRM afterwards. First set up an administrator with a local WRM password, best a break-glass administrator, then try again.',
+  break_glass_password:'Nothing was changed: a break-glass administrator signs in with a WRM password, and this account signs in through a directory. Set a WRM password for it and remove its LDAP link first, or use another account.',
   share_role_now:'now: {r}', share_role_now_tip:'The role this person really has. A team with a higher role raises it; a lower role set in the room keeps it down.' });
 Object.assign(LANGS.hr, { no_admin_left:'Ništa nije promijenjeno: nakon toga se nijedan administrator ne bi mogao prijaviti u WRM. Prvo postavite administratora s lokalnom WRM lozinkom, najbolje break-glass administratora, pa pokušajte ponovno.',
+  break_glass_password:'Ništa nije promijenjeno: break-glass administrator prijavljuje se WRM lozinkom, a ovaj se račun prijavljuje preko direktorija. Prvo mu postavite WRM lozinku i uklonite LDAP vezu, ili odaberite drugi račun.',
   share_role_now:'sada: {r}', share_role_now_tip:'Uloga koju ova osoba stvarno ima. Tim s višom ulogom je podiže, a niža uloga postavljena u sobi je ograničava.' });
 
 function t(k) { return (LANGS[currentLang] && LANGS[currentLang][k]) || (LANGS.en && LANGS.en[k]) || k; }
@@ -18864,7 +18866,7 @@ function isFtpConn(c) { return c && (c.protocol === 'FTP' || c.protocol === 'FTP
 
 async function apiError(res) {
   const txt = await res.text().catch(() => '');
-  try { const j = JSON.parse(txt); if (j && j.read_only) return t('auditor_read_only'); if (j && j.code === 'no_admin_left') return t('no_admin_left'); if (j && j.error) return j.error; } catch(_) {}
+  try { const j = JSON.parse(txt); if (j && j.read_only) return t('auditor_read_only'); if (j && (j.code === 'no_admin_left' || j.code === 'break_glass_password')) return t(j.code); if (j && j.error) return j.error; } catch(_) {}
   return (txt || res.statusText || ('HTTP ' + res.status)).trim();
 }
 

@@ -2,6 +2,16 @@
 
 In general: replace the executable, AppImage or container image and keep the database and the encryption key. Database changes are additive, so the previous version still starts on the database after an upgrade. The notes below list what changes per version, newest first; see also the [changelog](../CHANGELOG.md).
 
+## Upgrading from v14.63.6
+
+- **Database:** two new columns, added at the first start. The previous version still starts on the database. No new settings.
+- **Shared Git sources:** members accept each shared source once (the offer is shown in Git) and choose it in their Git settings. Until then deployments do not use it, and targets that were made from it deploy nothing.
+- **Production:** scripts that start environment or Medium deployments over the API on servers tagged `env:prod` must send the typed environment name.
+- **LDAP or OIDC that is turned off:** at the first start the access of people who can sign in only through it ends, including AI connections. When all administrators depend on it, turn it on again before the update, or run `wrm -reset-password USER` on the server afterwards.
+- **Local sign-in only for break-glass administrators** (`local_login`): first make an administrator with a WRM password break-glass; WRM refuses the setting, and a provider that is turned on under it, when nobody could sign in.
+- **Single sign-on:** people who share or use AI connections are checked every `oidc_revalidate_minutes`, also without an open session. Without a refresh token (scope `offline_access`) this ends after `oidc_unverified_hours`; they sign in again.
+- **Password reset on the server** with `confirm`: a request ends after 24 hours.
+
 ## Upgrading from v14.63.5
 
 - **Database and settings:** no change.

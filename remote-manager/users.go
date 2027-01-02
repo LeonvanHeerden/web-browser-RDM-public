@@ -1514,7 +1514,12 @@ func apiUsersHandler(w http.ResponseWriter, r *http.Request) {
 // the policy allows it, or through a directory that is on (these refuse break-glass accounts).
 // except leaves accounts out.
 func activeAdminCount(d dbHandle, except ...int) (int, error) {
-	q, args := `SELECT COUNT(*) FROM users u WHERE u.is_admin=1 AND u.disabled=0 AND (`+localSignInSQL+` OR COALESCE(u.break_glass,0)=0 AND (`+enabledOIDCSQL+` OR `+enabledLDAPSQL+`))`, []interface{}{localLoginPolicy()}
+	return activeAdminCountUnder(d, localLoginPolicy(), except...)
+}
+
+// activeAdminCountUnder counts as if localLoginPolicy() were policy.
+func activeAdminCountUnder(d dbHandle, policy int, except ...int) (int, error) {
+	q, args := `SELECT COUNT(*) FROM users u WHERE u.is_admin=1 AND u.disabled=0 AND (`+localSignInSQL+` OR COALESCE(u.break_glass,0)=0 AND (`+enabledOIDCSQL+` OR `+enabledLDAPSQL+`))`, []interface{}{policy}
 	for _, id := range except {
 		q += ` AND u.id<>?`
 		args = append(args, id)
@@ -1526,16 +1531,46 @@ func activeAdminCount(d dbHandle, except ...int) (int, error) {
 
 var errLastAdmin = errors.New("this is the last active administrator who can sign in")
 
-// keepsAdmin ends the transaction when what it wrote leaves WRM without an administrator who can sign in.
-// Two of them can remove each other at the same time; only one of these changes may be stored.
-func (t *allOrNothing) keepsAdmin() {
+// keepsAdmin runs change and ends the transaction when it takes away the last administrator who
+// can sign in, or the last one that is active. When nobody could sign in before, the change is not
+// the reason: an administrator with an open session may still stop another one. Two can remove
+// each other at the same time; only one of these changes may be stored.
+func (t *allOrNothing) keepsAdmin(change func()) {
 	if t.err != nil {
 		return
 	}
-	n, err := activeAdminCount(t)
-	if t.err = err; err == nil && n == 0 {
+	signIn, active := t.adminCounts()
+	if t.err == nil {
+		change()
+	}
+	signInNow, activeNow := t.adminCounts()
+	if t.err == nil && (signIn > 0 && signInNow == 0 || active > 0 && activeNow == 0) {
 		t.err = errLastAdmin
 	}
+}
+
+func (t *allOrNothing) adminCounts() (signIn, active int) {
+	if t.err == nil {
+		signIn, t.err = activeAdminCount(t)
+	}
+	t.scan(`SELECT COUNT(*) FROM users WHERE is_admin=1 AND disabled=0`, nil, &active)
+	return signIn, active
+}
+
+// isLastAdmin: would WRM lose the last administrator who can sign in, or the last active one,
+// with this account?
+func isLastAdmin(id int) (bool, error) {
+	others, err := activeAdminCount(db, id)
+	if err != nil || others > 0 {
+		return false, err
+	}
+	all, err := activeAdminCount(db)
+	if err != nil || all > 0 {
+		return true, err
+	}
+	var active int
+	err = db.QueryRow(`SELECT COUNT(*) FROM users WHERE is_admin=1 AND disabled=0 AND id<>?`, id).Scan(&active)
+	return active == 0, err
 }
 
 // ensureAdminExists promotes the oldest account when no active administrator is left. It is one
@@ -1722,12 +1757,10 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	lastAdmin := false
 	if target.IsAdmin && !target.Disabled {
-		others, err := activeAdminCount(db, id)
-		if err != nil {
+		if lastAdmin, err = isLastAdmin(id); err != nil {
 			databaseDown(w, "count the administrators", err)
 			return
 		}
-		lastAdmin = others == 0
 	}
 	switch {
 	case action == "" && r.Method == http.MethodPut:
@@ -1782,7 +1815,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		changes := map[string]interface{}{}
 		signOut := false
-		store := func(tx *allOrNothing) {
+		change := func(tx *allOrNothing) {
 			if newRole != target.Role {
 				tx.Exec(`UPDATE users SET is_admin=?, role=?, break_glass=CASE WHEN ?=1 THEN break_glass ELSE 0 END WHERE id=?`, boolToInt(isAdmin), storedRole(newRole), boolToInt(isAdmin), id)
 				changes["role"] = newRole
@@ -1813,12 +1846,29 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 				tx.Exec(`UPDATE users SET recording_level=? WHERE id=?`, *p.RecordingLevel, id)
 				changes["recording_level"] = *p.RecordingLevel
 			}
-			if target.IsAdmin && (disable || !isAdmin || p.BreakGlass != nil && !*p.BreakGlass && target.BreakGlass) {
-				tx.keepsAdmin()
+		}
+		breakGlass := p.BreakGlass != nil && *p.BreakGlass != target.BreakGlass
+		store := func(tx *allOrNothing) {
+			if !target.IsAdmin || !disable && isAdmin && !breakGlass {
+				change(tx)
+			} else {
+				tx.keepsAdmin(func() { change(tx) })
+			}
+			// Directories do not let a break-glass account in.
+			if breakGlass && *p.BreakGlass && (tx.err == nil || errors.Is(tx.err, errLastAdmin)) {
+				if local, err := signsInLocally(tx, id, 0); err != nil {
+					tx.err = err
+				} else if !local {
+					tx.err = errBreakGlassPassword
+				}
 			}
 		}
 		if disable {
 			ended, err := endUserAccess(r, id, adminID, "the account was disabled", store)
+			if errors.Is(err, errBreakGlassPassword) {
+				breakGlassNeedsPassword(w)
+				return
+			}
 			if errors.Is(err, errLastAdmin) {
 				jsonError(w, "You cannot disable yourself or the last administrator who can sign in", 400)
 				return
@@ -1836,7 +1886,10 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 				if store(tx); signOut {
 					sessions = endUserSessions(tx, id, 0)
 				}
-			}); errors.Is(err, errLastAdmin) && isAdmin { // break-glass was taken away
+			}); errors.Is(err, errBreakGlassPassword) {
+				breakGlassNeedsPassword(w)
+				return
+			} else if errors.Is(err, errLastAdmin) && isAdmin { // break-glass was taken away
 				noAdminLeft(w)
 				return
 			} else if errors.Is(err, errLastAdmin) {
@@ -1990,10 +2043,7 @@ func apiAdminUserByIDHandler(w http.ResponseWriter, r *http.Request) {
 func deleteUserCompletely(id int) error {
 	// Stopped first, so nothing opens while its data is removed.
 	if err := inTx(func(tx *allOrNothing) {
-		if tx.count(`UPDATE users SET disabled=1 WHERE id=? AND is_admin=1 AND disabled=0`, id) > 0 {
-			tx.keepsAdmin()
-		}
-		tx.Exec(`UPDATE users SET disabled=1 WHERE id=?`, id)
+		tx.keepsAdmin(func() { tx.Exec(`UPDATE users SET disabled=1 WHERE id=?`, id) })
 	}); err != nil {
 		return err
 	}

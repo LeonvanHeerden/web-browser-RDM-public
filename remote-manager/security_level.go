@@ -576,6 +576,11 @@ func apiAdminSecurityHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		for _, c := range plan.Changes {
+			if c.Key == "local_login" && keep[c.Key] == "" && !adminUnderBreakGlassPolicy(w) {
+				return
+			}
+		}
 		from := securityLevel()
 		if level != from {
 			if _, err := setSetting("security_level", level); err != nil {

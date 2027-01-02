@@ -977,6 +977,9 @@ func apiAdminSettingsHandler(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "The personal profile keeps the main interface on localhost; open WRM on this computer to choose it, or choose the server profile.", 400)
 			return
 		}
+		if values["local_login"] == "break_glass" && !adminUnderBreakGlassPolicy(w) {
+			return
+		}
 		changed := map[string]string{}
 		var failed error // what was stored before it counts, so it is recorded and applied
 		for k, v := range values {

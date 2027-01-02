@@ -938,8 +938,8 @@ func ldapSyncLoop() {
 // can also sign in through a directory or provider that is on keeps the access; it is checked there.
 // With an error some still have access, and ldapSyncLoop repeats it.
 func ldapEndOff(r *http.Request, d *ldapDirectory) error {
-	ids, err := readIDs(db, `SELECT i.id FROM ldap_identities i JOIN users u ON u.id=i.user_id WHERE i.directory_id=? AND i.revoked=0 AND u.sso_only=1
-		AND NOT `+enabledOIDCSQL+` AND NOT `+enabledLDAPSQL, d.ID)
+	ids, err := readIDs(db, `SELECT i.id FROM ldap_identities i JOIN users u ON u.id=i.user_id WHERE i.directory_id=? AND i.revoked=0 AND NOT `+localSignInSQL+`
+		AND NOT `+enabledOIDCSQL+` AND NOT `+enabledLDAPSQL, d.ID, localLoginPolicy())
 	if err != nil {
 		logLine("LDAP %s: read the accounts of a directory that is off: %v", d.Name, err)
 		return err
@@ -1367,8 +1367,7 @@ func apiAdminLDAPHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		// Off first: nobody signs in through it while its accounts are unlinked.
 		if err := inTx(func(tx *allOrNothing) {
-			tx.Exec(`UPDATE ldap_directories SET enabled=0 WHERE id=?`, d.ID)
-			tx.keepsAdmin()
+			tx.keepsAdmin(func() { tx.Exec(`UPDATE ldap_directories SET enabled=0 WHERE id=?`, d.ID) })
 		}); errors.Is(err, errLastAdmin) {
 			noAdminLeft(w)
 			return
@@ -1435,24 +1434,28 @@ func saveLDAPDirectory(w http.ResponseWriter, r *http.Request, adminID int, d *l
 	rules, _ := json.Marshal(d.Rules)
 	now := nowRFC()
 	if d.ID == 0 {
-		res, err := db.Exec(`INSERT INTO ldap_directories (name, kind, url, ca_pem, bind_dn, bind_password, base_dn, user_filter, login_attr, id_attr, group_base, nested, jit, rules, enabled, created_at, updated_at)
+		err := inTx(func(tx *allOrNothing) {
+			tx.keepsAdmin(func() {
+				d.ID = tx.insert(`INSERT INTO ldap_directories (name, kind, url, ca_pem, bind_dn, bind_password, base_dn, user_filter, login_attr, id_attr, group_base, nested, jit, rules, enabled, created_at, updated_at)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, d.Name, d.Kind, d.URL, d.CAPEM, d.BindDN, enc, d.BaseDN, d.UserFilter, d.LoginAttr, d.IDAttr, d.GroupBase,
-			boolToInt(d.Nested), boolToInt(d.JIT), string(rules), boolToInt(d.Enabled), now, now)
+					boolToInt(d.Nested), boolToInt(d.JIT), string(rules), boolToInt(d.Enabled), now, now)
+			})
+		})
+		if errors.Is(err, errLastAdmin) {
+			noAdminLeft(w)
+			return
+		}
 		if err != nil {
 			jsonError(w, "A directory with this name already exists", 400)
 			return
 		}
-		nid, _ := res.LastInsertId()
-		d.ID = int(nid)
 		auditLog(r, adminID, "ldap.directory_created", d.Name, map[string]interface{}{"url": d.URL, "enabled": d.Enabled, "rules": len(d.Rules)})
 	} else {
 		if err := inTx(func(tx *allOrNothing) {
-			off := !d.Enabled && tx.count(`UPDATE ldap_directories SET enabled=0 WHERE id=? AND enabled=1`, d.ID) > 0
-			tx.Exec(`UPDATE ldap_directories SET name=?, kind=?, url=?, ca_pem=?, bind_dn=?, bind_password=?, base_dn=?, user_filter=?, login_attr=?, id_attr=?, group_base=?, nested=?, jit=?, rules=?, enabled=?, updated_at=? WHERE id=?`,
-				d.Name, d.Kind, d.URL, d.CAPEM, d.BindDN, enc, d.BaseDN, d.UserFilter, d.LoginAttr, d.IDAttr, d.GroupBase, boolToInt(d.Nested), boolToInt(d.JIT), string(rules), boolToInt(d.Enabled), now, d.ID)
-			if off {
-				tx.keepsAdmin()
-			}
+			tx.keepsAdmin(func() {
+				tx.Exec(`UPDATE ldap_directories SET name=?, kind=?, url=?, ca_pem=?, bind_dn=?, bind_password=?, base_dn=?, user_filter=?, login_attr=?, id_attr=?, group_base=?, nested=?, jit=?, rules=?, enabled=?, updated_at=? WHERE id=?`,
+					d.Name, d.Kind, d.URL, d.CAPEM, d.BindDN, enc, d.BaseDN, d.UserFilter, d.LoginAttr, d.IDAttr, d.GroupBase, boolToInt(d.Nested), boolToInt(d.JIT), string(rules), boolToInt(d.Enabled), now, d.ID)
+			})
 		}); errors.Is(err, errLastAdmin) {
 			noAdminLeft(w)
 			return
@@ -1488,14 +1491,15 @@ func ldapUnlink(r *http.Request, adminID int, id *ldapIdentity) error {
 	if err != nil {
 		return err
 	}
-	ends := u != nil && u.SSOOnly && !other
+	local, err := signsInLocally(db, id.UserID, id.ID)
+	if err != nil {
+		return err
+	}
+	ends := u != nil && !local && !other
 	unlink := func(tx *allOrNothing) {
-		tx.Exec(`DELETE FROM ldap_identities WHERE id=?`, id.ID)
+		tx.keepsAdmin(func() { tx.Exec(`DELETE FROM ldap_identities WHERE id=?`, id.ID) })
 		if ends {
 			revokeOffIdentities(tx, id.UserID)
-		}
-		if u != nil && u.IsAdmin && !u.Disabled {
-			tx.keepsAdmin()
 		}
 	}
 	if ends {

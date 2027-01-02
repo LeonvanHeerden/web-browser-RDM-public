@@ -9,8 +9,8 @@ services:
     build:
       context: .
       args:
-        VERSION: v14.63.6
-    image: wrm-pro:v14.63.6
+        VERSION: v14.63.7
+    image: wrm-pro:v14.63.7
     restart: unless-stopped
     ports:
       - "8080:8080"              # web UI (HTTPS with the self-signed certificate below)

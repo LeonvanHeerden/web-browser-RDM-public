@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -74,7 +75,20 @@ const (
 // apiAuthLoginHandler and localLoginLimited decide it. Its parameter is localLoginPolicy().
 const localSignInSQL = `(COALESCE(u.sso_only,0)=0
 	AND NOT EXISTS (SELECT 1 FROM ldap_identities wi JOIN ldap_directories wd ON wd.id=wi.directory_id WHERE wi.user_id=u.id AND wd.enabled=1)
-	AND (COALESCE(u.break_glass,0)=1 OR ?=0 OR NOT EXISTS (SELECT 1 FROM oidc_providers WHERE enabled=1) AND NOT EXISTS (SELECT 1 FROM ldap_directories WHERE enabled=1)))`
+	AND ` + localPolicySQL + `)`
+
+// localPolicySQL is the part of localSignInSQL that the policy decides, with the same parameter.
+const localPolicySQL = `(COALESCE(u.break_glass,0)=1 OR ?=0 OR NOT EXISTS (SELECT 1 FROM oidc_providers WHERE enabled=1) AND NOT EXISTS (SELECT 1 FROM ldap_directories WHERE enabled=1))`
+
+// signsInLocally: may the account sign in with its WRM password once the LDAP identity without is
+// gone (0 = none)? An identity at a directory that is on asks for the directory password instead.
+func signsInLocally(d dbHandle, userID, without int) (bool, error) {
+	var n int
+	err := d.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM users u WHERE u.id=? AND COALESCE(u.sso_only,0)=0
+		AND NOT EXISTS (SELECT 1 FROM ldap_identities wi JOIN ldap_directories wd ON wd.id=wi.directory_id WHERE wi.user_id=u.id AND wi.id<>? AND wd.enabled=1)
+		AND `+localPolicySQL, userID, without, localLoginPolicy()).Scan(&n)
+	return n > 0, err
+}
 
 // localLoginPolicy is 1 when the policy (local_login) keeps password sign-in for break-glass
 // administrators. Transactions ask for it, so unlike getSetting it never reads the database.
@@ -104,6 +118,8 @@ func revokeOffIdentities(tx *allOrNothing, userID int) {
 	tx.Exec(`UPDATE ldap_identities SET revoked=1 WHERE user_id=? AND directory_id IN (SELECT id FROM ldap_directories WHERE enabled=0)`, userID)
 }
 
+var errBreakGlassPassword = errors.New("a break-glass account signs in with a WRM password, and this one has none that counts")
+
 // noAdminLeft answers a change after which no administrator could sign in. The page shows its own
 // text for the code.
 func noAdminLeft(w http.ResponseWriter) {
@@ -111,4 +127,32 @@ func noAdminLeft(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusConflict)
 	json.NewEncoder(w).Encode(map[string]string{"code": "no_admin_left",
 		"error": "Nothing was changed: no administrator could sign in to WRM afterwards. First set up an administrator with a local WRM password, best a break-glass administrator, then try again."})
+}
+
+// breakGlassNeedsPassword answers when an account should become a break-glass account that could
+// not sign in as one.
+func breakGlassNeedsPassword(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+	json.NewEncoder(w).Encode(map[string]string{"code": "break_glass_password",
+		"error": "Nothing was changed: a break-glass administrator signs in with a WRM password, and this account signs in through a directory. Set a WRM password for it and remove its LDAP link first, or use another account."})
+}
+
+// adminUnderBreakGlassPolicy answers the request and is false when the setting local_login =
+// break_glass would leave no administrator who can sign in, although one can now.
+func adminUnderBreakGlassPolicy(w http.ResponseWriter) bool {
+	now, err := activeAdminCount(db)
+	then := 0
+	if err == nil {
+		then, err = activeAdminCountUnder(db, 1)
+	}
+	if err != nil {
+		databaseDown(w, "count the administrators", err)
+		return false
+	}
+	if now > 0 && then == 0 {
+		noAdminLeft(w)
+		return false
+	}
+	return true
 }

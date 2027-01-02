@@ -685,16 +685,11 @@ const scimRefusedAction = "scim.disable_refused"
 // gets an error (so that it asks again) and the administrators an alert.
 func scimDisable(r *http.Request, userID int, reason string, store func(*allOrNothing)) error {
 	username := usernameOf(userID)
-	admin, err := readIsAdmin(userID)
-	if err != nil {
-		return err
-	}
 	ended, err := endUserAccess(r, userID, 0, reason, func(tx *allOrNothing) {
-		store(tx)
-		tx.Exec(`UPDATE users SET disabled=1 WHERE id=?`, userID)
-		if admin {
-			tx.keepsAdmin()
-		}
+		tx.keepsAdmin(func() {
+			store(tx)
+			tx.Exec(`UPDATE users SET disabled=1 WHERE id=?`, userID)
+		})
 	})
 	if errors.Is(err, errLastAdmin) {
 		auditLogAs(r, userID, username, scimRefusedAction, username, map[string]string{"reason": "last active administrator"})
